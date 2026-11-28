@@ -101,6 +101,11 @@ pub fn seven_zip_list(file: &Path) -> Option<Result<Vec<(String, bool, u64, i64)
     }))
 }
 
+/// Whether the 7-Zip here knows a format by this name (as `7z i` lists them, such as "APFS").
+pub fn seven_zip_reads(format: &str) -> bool {
+    rar::seven_zip().is_some_and(|exe| rar::says(&exe, "i", &format!(" {format} ")))
+}
+
 /// Whether Extract Here and Extract To… apply to a file of this name.
 pub fn can_extract(name: &str) -> bool {
     is_archive(name) || packed_of(name).is_some()
@@ -606,7 +611,7 @@ mod rar {
         c
     }
 
-    fn says(exe: &Path, arg: &str, what: &str) -> bool {
+    pub(super) fn says(exe: &Path, arg: &str, what: &str) -> bool {
         command(exe).arg(arg).stderr(Stdio::null()).output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains(what))
     }
 

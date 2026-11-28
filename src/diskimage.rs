@@ -1080,6 +1080,12 @@ mod dmgfiles {
         if items.is_empty() {
             return Ok(None);
         }
+        // A 7-Zip that can't read the file system inside lists only the image's partitions,
+        // as "0.MBR", "4.Apple_APFS" and so on.
+        let partitions = items.iter().all(|i| !i.is_dir && !i.path.contains('/') && i.path.split_once('.').is_some_and(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())));
+        if partitions {
+            return Err("the 7-Zip on this computer can't read the file system inside it (APFS needs 7-Zip 22 or later)".into());
+        }
         Ok(Some((items, vec![("Files listed by", "7-Zip".into())])))
     }
 
@@ -1436,12 +1442,22 @@ mod tests {
             return;
         }
         let want = ["Demo.app/", "Demo.app/Contents/", "Demo.app/Contents/MacOS/", "Demo.app/Contents/MacOS/Demo", "Docs/", "Docs/Nested/", "Docs/Nested/notes.md", "Empty/", "Hello.txt"];
-        let (apfs, facts) = dmg_files(DMG_APFS, "a.dmg").unwrap();
-        assert_eq!(apfs, want);
-        assert!(facts.iter().any(|f| f.0 == "Format"));
-        let (hfs, _) = dmg_files(DMG_HFS, "h.dmg").unwrap();
-        // 7-Zip puts an HFS+ volume's files in a folder named after it; the system lists them at the top.
-        let hfs: Vec<String> = hfs.iter().filter(|p| *p != "Sample/").map(|p| p.strip_prefix("Sample/").unwrap_or(p).to_string()).collect();
-        assert_eq!(hfs, want);
+        // Older 7-Zips (p7zip 16) read HFS+ but not APFS: those show the details, saying why.
+        let mac = cfg!(target_os = "macos");
+        match dmg_files(DMG_APFS, "a.dmg") {
+            Some((apfs, facts)) => {
+                assert_eq!(apfs, want);
+                assert!(facts.iter().any(|f| f.0 == "Format"));
+            }
+            None => assert!(!mac && !crate::fsys::archive::seven_zip_reads("APFS"), "APFS wasn't listed"),
+        }
+        match dmg_files(DMG_HFS, "h.dmg") {
+            Some((hfs, _)) => {
+                // 7-Zip puts an HFS+ volume's files in a folder named after it; the system lists them at the top.
+                let hfs: Vec<String> = hfs.iter().filter(|p| *p != "Sample/").map(|p| p.strip_prefix("Sample/").unwrap_or(p).to_string()).collect();
+                assert_eq!(hfs, want);
+            }
+            None => assert!(!mac && !crate::fsys::archive::seven_zip_reads("HFS"), "HFS+ wasn't listed"),
+        }
     }
 }
