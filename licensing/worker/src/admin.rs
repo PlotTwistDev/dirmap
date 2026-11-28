@@ -1,6 +1,7 @@
 //! admin.filescape.app: licences, Create Temporary Licence, revoke, reset activations, limits,
 //! contact form messages (read, reply, close),
-//! the Activations page and settings. Signed in through Cloudflare Access ([`crate::access`]);
+//! the Activations page, Reports and settings. Signed in through Cloudflare Access ([`crate::access`]);
+//! owners (`ADMIN_OWNERS`) may change money and licences, other admins are support ([`owner_only`]);
 //! every change is recorded in the licence's history with the admin's email.
 
 use crate::db::LicenceRow;
@@ -18,14 +19,32 @@ use filescape_licence::{DEFAULT_MAX_ACTIVATIONS, DEFAULT_TEMPORARY_DAYS, SHARING
 struct A<'a> {
     base: &'a str,
     actor: &'a str,
+    /// May use the owner-only parts ([`owner_only`]); everyone else is support.
+    owner: bool,
+}
+
+/// Licence actions only an owner may take: anything that changes what was paid for or how much a
+/// licence allows, and revealing a serial.
+const OWNER_ACTIONS: &[&str] = &["revoke", "reinstate", "limit", "owner", "extend", "reverse-grant", "clear-refund", "reveal"];
+
+/// Whether a request is for an owner-only part of the admin site: the price and limit settings,
+/// bulk maintenance, releases, the customer export and [`OWNER_ACTIONS`].
+fn owner_only(method: &str, segs: &[&str]) -> bool {
+    match (method, segs) {
+        ("POST", ["renewals" | "maintenance" | "releases" | "settings"]) => true,
+        ("POST", ["licence", _, action]) => OWNER_ACTIONS.contains(action),
+        ("GET", ["reports", "customers.csv"]) => true,
+        _ => false,
+    }
 }
 
 impl A<'_> {
     fn nav(&self) -> String {
         let b = self.base;
         format!(
-            "<b>Filescape admin</b><a href=\"{b}/\">Licences</a><a href=\"{b}/issue\">Create temporary licence</a><a href=\"{b}/activations\">Activations</a><a href=\"{b}/maintenance\">Maintenance</a><a href=\"{b}/renewals\">Renewals</a><a href=\"{b}/messages\">Messages</a><a href=\"{b}/releases\">Releases</a><a href=\"{b}/settings\">Settings</a><span class=\"mute\" style=\"margin-left:auto\">{}</span>",
-            esc(self.actor)
+            "<b>Filescape admin</b><a href=\"{b}/\">Licences</a><a href=\"{b}/issue\">Create temporary licence</a><a href=\"{b}/activations\">Activations</a><a href=\"{b}/maintenance\">Maintenance</a><a href=\"{b}/renewals\">Renewals</a><a href=\"{b}/messages\">Messages</a><a href=\"{b}/releases\">Releases</a><a href=\"{b}/reports\">Reports</a><a href=\"{b}/settings\">Settings</a><span class=\"mute\" style=\"margin-left:auto\">{} · {}</span>",
+            esc(self.actor),
+            if self.owner { "owner" } else { "support" }
         )
     }
 
@@ -35,10 +54,22 @@ impl A<'_> {
 }
 
 pub async fn route<D: Db, N: Net>(cx: &Ctx<'_, D, N>, req: &Req, path: &str, base: &str, actor: &str) -> Result<Resp, String> {
-    let a = A { base, actor };
+    let a = A { base, actor, owner: cx.cfg.is_owner(actor) };
     let segs: Vec<&str> = path.trim_matches('/').split('/').filter(|s| !s.is_empty()).collect();
     let form = Form::parse(&req.text());
+    if !a.owner && owner_only(&req.method, &segs) {
+        return Ok(Resp::html(
+            403,
+            page(
+                "Owners only · Filescape admin",
+                &a.nav(),
+                "<h1>Only an owner can do that</h1><p>You're signed in as support. Prices, limits, maintenance, releases, revoking, revealing serials and the customer export are for the owners listed in ADMIN_OWNERS. You can still look things up, create temporary licences, reset or void computers, resend licence emails and answer messages.</p>",
+            ),
+        ));
+    }
     match (req.method.as_str(), segs.as_slice()) {
+        ("GET", ["reports"]) => reports(cx, &a).await,
+        ("GET", ["reports", "customers.csv"]) => customers_csv(cx).await,
         ("GET", []) => home(cx, &a, req).await,
         ("GET", ["licence", id]) => licence(cx, &a, id, req.query_param("msg").as_deref()).await,
         ("POST", ["licence", id, action]) => licence_action(cx, &a, id, action, &form).await,
@@ -980,4 +1011,109 @@ async fn renewals<D: Db, N: Net>(cx: &Ctx<'_, D, N>, a: &A<'_>, msg: Option<&str
         body.push_str("</table></div>");
     }
     Ok(a.page("Renewals", &body))
+}
+
+/// The Reports page: totals, maintenance ending soon, sales by month and customers.
+async fn reports<D: Db, N: Net>(cx: &Ctx<'_, D, N>, a: &A<'_>) -> Result<Resp, String> {
+    use crate::reports::money_text;
+    let s = cx.report_summary().await?;
+    let b = a.base;
+    let rate = match s.renewal_rate() {
+        Some(p) => format!("<b>{p}%</b>renewed after the first year <span class=\"mute\">({} of {})</span>", s.renewed_after_first_year, s.first_year_over),
+        None => "<b>—</b>renewed after the first year <span class=\"mute\">(no first years have ended yet)</span>".into(),
+    };
+    let mut body = format!(
+        "<h1>Reports</h1><div class=\"stats\"><div><b>{}</b>customers</div><div><b>{}</b>perpetual licences</div><div><b>{}</b>maintenance running</div><div><b>{}</b>maintenance ended</div><div><b>{}</b>paid renewals</div><div>{rate}</div></div>",
+        s.customers, s.licences, s.maintained, s.lapsed, s.renewals
+    );
+    body.push_str(&format!(
+        "<h2>Maintenance ending</h2><div class=\"stats\"><div><b>{}</b>in 30 days</div><div><b>{}</b>in 60 days</div><div><b>{}</b>in 90 days</div></div>",
+        s.ending[0], s.ending[1], s.ending[2]
+    ));
+    let ending = cx.maintenance_ending(90, 200).await?;
+    if !ending.is_empty() {
+        body.push_str("<div class=\"scroll\"><table><tr><th>Ends</th><th>Licence</th><th>Owner</th></tr>");
+        for r in &ending {
+            body.push_str(&format!(
+                "<tr><td>{}</td><td><a class=\"mono\" href=\"{b}/licence/{}\">…{}</a></td><td>{}<br><span class=\"mute\">{}</span></td></tr>",
+                ends(r),
+                encode(&r.lic.id),
+                esc(&r.lic.serial_hint),
+                esc(r.lic.owner.as_deref().unwrap_or("")),
+                esc(r.lic.email.as_deref().unwrap_or("")),
+            ));
+        }
+        body.push_str("</table></div>");
+    }
+    body.push_str("<h2>Sales, last 12 months</h2><p class=\"mute\">Money is what Paddle reported, per currency, after refunds, chargebacks and reversed renewals. Purchases made before amounts were recorded show as counts only.</p>");
+    let months = cx.sales_by_month(365).await?;
+    if months.is_empty() {
+        body.push_str("<p class=\"mute\">No sales yet.</p>");
+    } else {
+        body.push_str("<div class=\"scroll\"><table><tr><th>Month</th><th>Purchases</th><th>Purchase money</th><th>Renewals</th><th>Renewal money</th></tr>");
+        let undone = |n: i64, what: &str| if n > 0 { format!(" <span class=\"warn\">({n} {what})</span>") } else { String::new() };
+        for m in &months {
+            body.push_str(&format!(
+                "<tr><td>{}</td><td>{}{}</td><td>{}</td><td>{}{}</td><td>{}</td></tr>",
+                esc(&m.month),
+                m.purchases,
+                undone(m.purchases_refunded, "refunded"),
+                money_text(&m.purchase_money),
+                m.renewals,
+                undone(m.renewals_reversed, "reversed"),
+                money_text(&m.renewal_money),
+            ));
+        }
+        body.push_str("</table></div>");
+    }
+    let customers = cx.customers(300).await?;
+    body.push_str(&format!("<h2>Customers</h2>{}", if a.owner { format!("<p><a href=\"{b}/reports/customers.csv\">Download all customers (CSV)</a></p>") } else { String::new() }));
+    if customers.is_empty() {
+        body.push_str("<p class=\"mute\">No customers yet.</p>");
+    } else {
+        body.push_str("<div class=\"scroll\"><table><tr><th>Customer</th><th>Licences</th><th>Computers</th><th>Renewals</th><th>Maintenance until</th><th>Paid</th><th>Last purchase</th></tr>");
+        for c in &customers {
+            body.push_str(&format!(
+                "<tr><td><a href=\"{b}/?q={}\">{}</a><br><span class=\"mute\">{}</span></td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                encode(&c.email),
+                esc(&c.email),
+                esc(c.name.as_deref().unwrap_or("")),
+                c.licences,
+                c.computers,
+                c.renewals,
+                c.until.map(day).unwrap_or_else(|| "—".into()),
+                money_text(&c.paid),
+                day(c.last),
+            ));
+        }
+        body.push_str("</table></div>");
+        if customers.len() == 300 {
+            body.push_str("<p class=\"mute\">Showing the 300 most recent. The CSV has everyone.</p>");
+        }
+    }
+    Ok(a.page("Reports", &body))
+}
+
+/// Every customer as CSV (owners only).
+async fn customers_csv<D: Db, N: Net>(cx: &Ctx<'_, D, N>) -> Result<Resp, String> {
+    use crate::reports::{csv_field, money_text};
+    let mut out = String::from("email,name,licences,computers,renewals,maintenance_until,paid,first_purchase,last_purchase\r\n");
+    for c in cx.customers(100_000).await? {
+        let row = [
+            c.email.clone(),
+            c.name.clone().unwrap_or_default(),
+            c.licences.to_string(),
+            c.computers.to_string(),
+            c.renewals.to_string(),
+            c.until.map(iso_day).unwrap_or_default(),
+            money_text(&c.paid).replace('—', ""),
+            iso_day(c.first),
+            iso_day(c.last),
+        ];
+        out.push_str(&row.iter().map(|f| csv_field(f)).collect::<Vec<_>>().join(","));
+        out.push_str("\r\n");
+    }
+    let mut r = Resp::new(200, "text/csv; charset=utf-8", out);
+    r.headers.push(("content-disposition".into(), format!("attachment; filename=\"filescape-customers-{}.csv\"", iso_day(cx.now))));
+    Ok(r)
 }

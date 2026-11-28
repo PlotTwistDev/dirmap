@@ -28,6 +28,7 @@ pub mod portal;
 pub mod profile;
 pub mod reminders;
 pub mod renewal;
+pub mod reports;
 pub mod secret;
 pub mod store;
 pub mod web;
@@ -61,6 +62,18 @@ pub struct Config {
     pub dev: bool,
     pub hosts: Hosts,
     pub contact: ContactConfig,
+    /// Admin emails that may change money, limits and licences (`ADMIN_OWNERS`, comma-separated,
+    /// lower case). Everyone else Cloudflare Access lets in is support: they can look, issue
+    /// temporary licences, reset or void computers, resend emails and answer messages. Empty: every
+    /// admin is an owner.
+    pub admin_owners: Vec<String>,
+}
+
+impl Config {
+    /// Whether `actor` (the Access email) may use the owner-only parts of the admin site.
+    pub fn is_owner(&self, actor: &str) -> bool {
+        self.admin_owners.is_empty() || self.admin_owners.iter().any(|o| o.eq_ignore_ascii_case(actor.trim()))
+    }
 }
 
 /// The contact form ([`contact`]).

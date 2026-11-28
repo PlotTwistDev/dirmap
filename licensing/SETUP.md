@@ -389,6 +389,29 @@ page. Renewals already send their own confirmation.
 Each reminder is noted in the licence's event log in admin. Licences ending in the next 30 days
 get their first reminder on the first run after deploying.
 
+## Admin reports and owners
+
+Stage 7 (28 Nov 2026) adds **Reports** to the admin site: customers, perpetual licences,
+maintenance running and ended, the renewal rate after the first year, maintenance ending in 30, 60
+and 90 days (with the list), purchases and renewals by month with the money Paddle reported, and a
+customer list with a CSV download. Purchase amounts are recorded from this deploy on; earlier
+purchases show as counts.
+
+It also adds **owners**. Set the admin emails that may change money and licences:
+
+```
+npx wrangler@4 secret put ADMIN_OWNERS     # e.g. you@example.com,partner@example.com
+```
+
+It's a secret so the addresses stay out of the repository and deploys don't clear it. Anyone else
+Cloudflare Access lets into the admin site is **support**: they can look things up, create temporary
+licences, reset or void computers, resend licence emails and answer contact messages, but not change
+prices, limits or maintenance, publish releases, revoke or reinstate, reveal serials, change owners
+or download the customer CSV. Until `ADMIN_OWNERS` is set, every admin is an owner (as before). The
+signed-in role shows next to your email at the top of every admin page.
+
+No migration is needed. Deploy the Worker (step 6).
+
 ## Local development
 
 ```
