@@ -958,6 +958,35 @@ pub fn list() -> Vec<Drive> {
     Vec::new()
 }
 
+/// A drive's size, free space and data in use, read again (one quick system call, no
+/// daemons), so the sidebar keeps up after deletes and copies. `None` if it's gone.
+pub fn space(root: &std::path::Path) -> Option<(u64, u64, Option<u64>)> {
+    #[cfg(target_os = "macos")]
+    {
+        mac::statfs(root).map(|s| (s.total, s.free, s.info.data))
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        statvfs(root).map(|(t, f, d)| (t, f, Some(d)))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+        let wide: Vec<u16> = root.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+        let (mut avail, mut total, mut free) = (0u64, 0u64, 0u64);
+        if unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut avail, &mut total, &mut free) } == 0 {
+            return None;
+        }
+        Some((total, avail, None))
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = root;
+        None
+    }
+}
+
 #[cfg(not(any(windows, unix)))]
 fn phones_imp() -> Vec<Phone> {
     Vec::new()

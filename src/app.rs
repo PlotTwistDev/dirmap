@@ -293,6 +293,9 @@ pub struct App {
     /// Drives being ejected, and the questions ejecting asks.
     eject: ejectui::EjectState,
     drives_rx: Option<mpsc::Receiver<(Vec<Drive>, Vec<PathBuf>, Vec<drives::Phone>)>>,
+    /// Free space being read again for the local drives, and when that was last done.
+    space_rx: Option<mpsc::Receiver<Vec<(PathBuf, u64, u64, Option<u64>)>>>,
+    space_at: Instant,
     /// Phones and cameras plugged in, listed with the drives.
     phones: Vec<drives::Phone>,
     /// WSL distributions (Windows), shown under Linux in the File Manager's sidebar.
@@ -453,6 +456,8 @@ impl App {
             drives: Vec::new(),
             eject: Default::default(),
             drives_rx: None,
+            space_rx: None,
+            space_at: Instant::now(),
             wsl: Vec::new(),
             phones: Vec::new(),
             hwnd: window_handle(cc),
@@ -940,6 +945,25 @@ impl App {
 
     /// Enumerate drives on a background thread: a slow or disconnected network share must not
     /// freeze the window.
+    /// Read the local drives' free space again in the background (after a file operation,
+    /// and every half minute for changes made elsewhere). Servers are left out: asking one
+    /// can hang.
+    fn refresh_space(&mut self) {
+        self.space_at = Instant::now();
+        if self.space_rx.is_some() || self.drives_rx.is_some() {
+            return;
+        }
+        let roots: Vec<PathBuf> = self.drives.iter().filter(|d| !d.network).map(|d| d.root.clone()).collect();
+        if roots.is_empty() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(roots.into_iter().filter_map(|r| drives::space(&r).map(|(t, f, d)| (r, t, f, d))).collect());
+        });
+        self.space_rx = Some(rx);
+    }
+
     fn refresh_drives(&mut self) {
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
@@ -2878,6 +2902,26 @@ impl eframe::App for App {
                 }
                 Err(_) => ctx.request_repaint_after(Duration::from_millis(100)),
             }
+        }
+        if let Some(rx) = &self.space_rx {
+            match rx.try_recv() {
+                Ok(fresh) => {
+                    for (root, total, free, data) in fresh {
+                        if let Some(d) = self.drives.iter_mut().find(|d| d.root == root) {
+                            (d.total, d.free) = (total, free);
+                            if data.is_some() {
+                                d.info.data = data;
+                            }
+                        }
+                    }
+                    self.space_rx = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(100)),
+                Err(mpsc::TryRecvError::Disconnected) => self.space_rx = None,
+            }
+        }
+        if self.space_at.elapsed() > Duration::from_secs(30) {
+            self.refresh_space();
         }
         // Scanning a whole drive: its used space gives an estimate of how far along we are.
         // Checked every frame because the drive list may arrive after the scan starts.

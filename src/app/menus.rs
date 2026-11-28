@@ -115,6 +115,8 @@ pub(super) struct Confirm {
     pub files: u64,
     /// The size is known (folders from the Files list have no size until they're analysed).
     pub sized: bool,
+    /// Why this is being asked again: moving them to the bin failed.
+    pub why: Option<String>,
 }
 
 /// The Rename box.
@@ -173,6 +175,9 @@ pub(super) struct Ops {
     pub clash: Option<ClashAsk>,
     /// Copies and moves waiting for the running one.
     pub queued: std::collections::VecDeque<Queued>,
+    /// What a running move to the bin hasn't managed to move, for offering to delete it for
+    /// good instead when it fails.
+    pub trash_left: Option<Arc<Mutex<Vec<PathBuf>>>>,
 }
 
 /// Something that can be undone: what to call it, and the steps to play back.
@@ -477,7 +482,7 @@ impl App {
                 Ok(())
             }
             TreeAction::Delete | TreeAction::Recycle | TreeAction::Empty => {
-                self.ops.confirm = Some(Confirm { action: a, paths: vec![disk], is_dir: n.is_dir, size: n.size, files: n.files, sized: true });
+                self.ops.confirm = Some(Confirm { action: a, paths: vec![disk], is_dir: n.is_dir, size: n.size, files: n.files, sized: true, why: None });
                 Ok(())
             }
             TreeAction::Refresh if path.is_empty() => {
@@ -557,15 +562,27 @@ impl App {
     /// Move items to the bin now (asked about already, or dropped on the Trash), noting where
     /// each went so Undo can put it back. `name` is how the progress line calls them.
     pub(super) fn trash_paths(&mut self, name: String, paths: Vec<PathBuf>) {
+        if self.ops.job.is_some() {
+            return;
+        }
+        // A disk image that's open as a drive: the confirm window says to eject it first.
+        if !self.images_in(&paths).is_empty() {
+            let is_dir = paths.iter().any(|p| p.is_dir());
+            self.ops.confirm = Some(Confirm { action: TreeAction::Recycle, paths, is_dir, size: 0, files: 0, sized: false, why: None });
+            return;
+        }
         let rec = self.ops.record();
+        let left = Arc::new(Mutex::new(Vec::new()));
+        self.ops.trash_left = Some(left.clone());
         self.run_op(format!("Moving {name} to the {}", actions::BIN), move || {
             let mut steps = Vec::new();
             let mut r = Ok(None);
-            for p in &paths {
+            for (i, p) in paths.iter().enumerate() {
                 match actions::trash_keep(p) {
                     Ok(receipt) => steps.push(Step::Trashed { original: p.clone(), receipt }),
                     Err(e) => {
                         r = Err(e);
+                        *left.lock().unwrap() = paths[i..].iter().filter(|p| p.symlink_metadata().is_ok()).cloned().collect();
                         break;
                     }
                 }
@@ -573,6 +590,12 @@ impl App {
             *rec.lock().unwrap() = steps;
             (r, paths)
         })
+    }
+
+    /// Mounted disk images whose file is one of `paths` or inside one of them. Deleting the
+    /// file of an image that's open as a drive would pull the drive out from under it.
+    pub(super) fn images_in(&self, paths: &[PathBuf]) -> Vec<&crate::drives::Drive> {
+        self.drives.iter().filter(|d| d.info.image.as_ref().is_some_and(|img| paths.iter().any(|p| img.starts_with(p)))).collect()
     }
 
     /// Run a file operation on a background thread. `work` returns its outcome (an optional
@@ -660,6 +683,19 @@ impl App {
                         }
                     }
                     self.apply_updates(done.updates);
+                    // Deletes and copies change free space: show it in the drive list.
+                    self.refresh_space();
+                    // Moving to the bin failed: offer to delete what's left for good instead
+                    // (not when the user cancelled, and never for something on a server).
+                    let left = self.ops.trash_left.take().map(|l| std::mem::take(&mut *l.lock().unwrap())).unwrap_or_default();
+                    if let Some(e) = &done.error
+                        && !left.is_empty()
+                        && !e.contains("cancelled")
+                        && !left.iter().any(|p| crate::fsys::remote::is_remote(p))
+                    {
+                        let is_dir = left.iter().any(|p| p.is_dir());
+                        self.ops.confirm = Some(Confirm { action: TreeAction::Delete, paths: left, is_dir, size: 0, files: 0, sized: false, why: Some(e.clone()) });
+                    }
                     self.ops.notice = done.error.map(|e| (e, true)).or(done.note.map(|n| (n, false)));
                     // A renamed item, a new folder or pasted items get selected.
                     let mut then = done.select;
@@ -729,7 +765,8 @@ impl App {
             .response
             .on_hover_text("Copies and moves run one at a time, in the order you asked for them");
         }
-        if ui.add_enabled(!stopping, egui::Button::new("Stop").small()).on_hover_text("Stop after the file being copied; what's done so far stays (Undo removes it)").clicked() {
+        let stop_tip = if label.starts_with("Deleting") { "Stop deleting; what's already deleted can't be put back" } else { "Stop after the file being copied; what's done so far stays (Undo removes it)" };
+        if ui.add_enabled(!stopping, egui::Button::new("Stop").small()).on_hover_text(stop_tip).clicked() {
             ctl.stop.store(true, Ordering::Relaxed);
             ctl.paused.store(false, Ordering::Relaxed);
         }
@@ -870,6 +907,9 @@ impl App {
             _ => ("Empty folder", "Empty Folder", format!("Everything inside this folder will be deleted for good. It won't go to the {}.", actions::BIN)),
         };
         let warn = if many { warn.replacen("This ", "These ", 1) } else { warn };
+        // Open as a drive: say so, and offer Eject in place of Delete.
+        let open: Vec<(PathBuf, String)> = self.images_in(&c.paths).into_iter().map(|d| (d.root.clone(), crate::eject::name_of(d))).collect();
+        let why = c.why.clone();
         let amount = if !c.sized {
             String::new()
         } else if c.is_dir || many {
@@ -879,6 +919,7 @@ impl App {
         };
         let mut go = false;
         let mut cancel = false;
+        let mut eject = None;
         egui::Modal::new(egui::Id::new("confirm-delete")).show(ctx, |ui| {
             ui.set_max_width(460.0);
             ui.heading(title);
@@ -893,13 +934,42 @@ impl App {
                 ui.label(&amount);
             }
             ui.add_space(6.0);
+            if let Some(why) = &why {
+                ui.colored_label(ui.visuals().error_fg_color, why);
+                ui.add_space(4.0);
+                ui.label(format!("You can delete it permanently instead. It won't go to the {}, so it can't be put back.", actions::BIN));
+                ui.add_space(6.0);
+            }
+            if !open.is_empty() {
+                let names: Vec<&str> = open.iter().map(|o| o.1.as_str()).collect();
+                let (it, is) = if open.len() == 1 { ("it", "is") } else { ("them", "are") };
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    format!("This disk image {is} open as {}. Eject {it} before deleting, or the drive will be cut off while in use.", names.join(", ")),
+                );
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    for (root, name) in &open {
+                        if ui.button(format!("⏏ Eject {name}")).clicked() {
+                            eject = Some(root.clone());
+                        }
+                    }
+                    cancel = ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
+                });
+                return;
+            }
             ui.colored_label(if c.action == TreeAction::Recycle { ui.visuals().text_color() } else { ui.visuals().warn_fg_color }, warn);
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                go = ui.button(verb).clicked();
+                go = ui.button(if why.is_some() { "Delete Permanently" } else { verb }).clicked();
                 cancel = ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
             });
         });
+        if let Some(root) = eject {
+            self.ops.confirm = None;
+            self.ask_eject(&root);
+            return;
+        }
         if cancel || go {
             ctx.input_mut(|i| {
                 i.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
@@ -916,10 +986,30 @@ impl App {
             };
             let paths = c.paths;
             match c.action {
-                TreeAction::Delete => self.run_op(format!("Deleting {name}"), move || {
-                    let r = paths.iter().try_for_each(|p| actions::delete(p)).map(|_| None).map_err(|e| format!("Couldn't delete everything: {e}"));
-                    (r, paths)
-                }),
+                TreeAction::Delete => {
+                    // Counted first, then a progress bar with Stop: thousands of files on a
+                    // slow drive (exFAT, USB, a network share) can take minutes.
+                    let ctl = Arc::new(transfer::Ctl::default());
+                    let c = ctl.clone();
+                    ctl.counting.store(true, Ordering::Relaxed);
+                    self.run_op(format!("Deleting {name}"), move || {
+                        let total = paths.iter().map(|p| actions::count_items(p, &c)).sum();
+                        c.items_total.store(total, Ordering::Relaxed);
+                        c.counting.store(false, Ordering::Relaxed);
+                        let r = paths.iter().try_for_each(|p| actions::delete_with(p, Some(&c))).map(|_| None).map_err(|e| {
+                            if e.kind() == std::io::ErrorKind::Interrupted {
+                                let n = c.items_done.load(Ordering::Relaxed);
+                                format!("Stopped after deleting {n} item{}. The rest is still there.", if n == 1 { "" } else { "s" })
+                            } else {
+                                format!("Couldn't delete everything: {e}")
+                            }
+                        });
+                        (r, paths)
+                    });
+                    if let Some(j) = &mut self.ops.job {
+                        j.ctl = Some(ctl);
+                    }
+                }
                 TreeAction::Recycle => self.trash_paths(name, paths),
                 _ => self.run_op(format!("Emptying {name}"), move || {
                     let r = paths.iter().try_for_each(|p| actions::empty_folder(p)).map(|_| None).map_err(|e| format!("Couldn't delete everything: {e}"));

@@ -279,21 +279,109 @@ fn trash_inner(path: &Path) -> Result<Option<PathBuf>, String> {
 }
 
 /// Delete for good, folder contents and all. Never follows links out of the folder.
+///
+/// Something that's already gone counts as deleted: on exFAT, FAT and other drives without
+/// Mac metadata support, macOS keeps each item's extra data in a hidden `._name` file beside
+/// it and removes that itself when `name` goes, so a folder listing read beforehand names
+/// files that have vanished by the time their turn comes. A failure names the item it
+/// failed on.
 pub fn delete(path: &Path) -> io::Result<()> {
+    delete_with(path, None)
+}
+
+/// `delete`, counting each item removed in `ctl.items_done` and stopping between items when
+/// `ctl` is stopped (what's gone stays gone).
+pub fn delete_with(path: &Path, ctl: Option<&crate::transfer::Ctl>) -> io::Result<()> {
     if crate::fsys::remote::is_remote(path) {
         return crate::fsys::remote::delete(path);
     }
-    let md = fs::symlink_metadata(path)?;
-    if md.is_dir() && !is_link(&md) {
-        for e in fs::read_dir(path)? {
-            delete(&e?.path())?;
+    use crate::fsys::PathShow;
+    delete_local(path, None, ctl).map_err(|(at, e)| io::Error::new(e.kind(), format!("{}: {}", at.shown(), plain(&e))))
+}
+
+/// How many items `delete` would remove at `path`, itself included. Reads folder listings
+/// only (no per-file lookups), so it's quick even on slow drives.
+pub fn count_items(path: &Path, ctl: &crate::transfer::Ctl) -> u64 {
+    fn walk(p: &Path, ctl: &crate::transfer::Ctl) -> u64 {
+        let Ok(rd) = fs::read_dir(p) else { return 0 };
+        let mut n = 0;
+        for e in rd.flatten() {
+            if ctl.stop.load(std::sync::atomic::Ordering::Relaxed) {
+                break;
+            }
+            n += 1;
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                n += walk(&e.path(), ctl);
+            }
         }
-        remove(path, |p| fs::remove_dir(p))
+        n
+    }
+    match fs::symlink_metadata(path) {
+        Ok(md) if md.is_dir() && !is_link(&md) => 1 + walk(path, ctl),
+        Ok(_) => 1,
+        Err(_) => 0,
+    }
+}
+
+/// The system's message without Rust's "(os error N)" on the end.
+fn plain(e: &io::Error) -> String {
+    let s = e.to_string();
+    match s.rfind(" (os error ") {
+        Some(i) if s.ends_with(')') => s[..i].to_string(),
+        _ => s,
+    }
+}
+
+/// `known`: the item's type from its folder listing, which saves looking each file up again
+/// (on exFAT every lookup scans the whole folder, so this matters with thousands of files).
+fn delete_local(path: &Path, known: Option<fs::FileType>, ctl: Option<&crate::transfer::Ctl>) -> Result<(), (PathBuf, io::Error)> {
+    let at = |e: io::Error| (path.to_path_buf(), e);
+    let gone = |r: io::Result<()>| match r {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        r => r,
+    };
+    let done = |r: Result<(), (PathBuf, io::Error)>| {
+        if r.is_ok()
+            && let Some(c) = ctl
+        {
+            c.items_done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        r
+    };
+    if let Some(c) = ctl
+        && !c.go_on()
+    {
+        return Err(at(io::Error::new(io::ErrorKind::Interrupted, "stopped")));
+    }
+    // A plain file from the listing: remove it straight away. (Windows junctions don't show
+    // as links in a listing's type, so there the item is always looked up.)
+    if !cfg!(windows)
+        && let Some(t) = known
+        && t.is_file()
+    {
+        return done(gone(remove(path, |p| fs::remove_file(p))).map_err(at));
+    }
+    let md = match fs::symlink_metadata(path) {
+        Ok(md) => md,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return done(Ok(())),
+        Err(e) => return Err(at(e)),
+    };
+    if md.is_dir() && !is_link(&md) {
+        // Read the whole listing first: removing entries while reading can skip some.
+        let entries: Vec<(PathBuf, Option<fs::FileType>)> = match fs::read_dir(path) {
+            Ok(rd) => rd.filter_map(|e| e.ok().map(|e| (e.path(), e.file_type().ok()))).collect(),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return done(Ok(())),
+            Err(e) => return Err(at(e)),
+        };
+        for (e, t) in entries {
+            delete_local(&e, t, ctl)?;
+        }
+        done(gone(remove(path, |p| fs::remove_dir(p))).map_err(at))
     } else if md.is_dir() {
         // A directory symlink or junction: remove the link only.
-        remove(path, |p| fs::remove_dir(p)).or_else(|_| remove(path, |p| fs::remove_file(p)))
+        done(gone(remove(path, |p| fs::remove_dir(p)).or_else(|_| remove(path, |p| fs::remove_file(p)))).map_err(at))
     } else {
-        remove(path, |p| fs::remove_file(p))
+        done(gone(remove(path, |p| fs::remove_file(p))).map_err(at))
     }
 }
 
@@ -333,8 +421,9 @@ pub fn empty_folder(dir: &Path) -> io::Result<()> {
     if crate::fsys::remote::is_remote(dir) {
         return crate::fsys::remote::read_dir(dir)?.iter().try_for_each(|p| crate::fsys::remote::delete(p));
     }
-    for e in fs::read_dir(dir)? {
-        delete(&e?.path())?;
+    let entries: Vec<PathBuf> = fs::read_dir(dir)?.filter_map(|e| e.ok().map(|e| e.path())).collect();
+    for e in entries {
+        delete(&e)?;
     }
     Ok(())
 }
@@ -555,6 +644,52 @@ mod tests {
         assert!(d.join("a").exists() && fs::read_dir(d.join("a")).unwrap().next().is_none());
         delete(&d).unwrap();
         assert!(!d.exists());
+    }
+
+    #[test]
+    fn delete_counts_what_is_already_gone_as_deleted() {
+        let d = tmp("gone");
+        assert!(delete(&d.join("never-there")).is_ok());
+        // What macOS does on exFAT: removing `band` takes `._band` with it, after the folder
+        // listing already named both. Simulated by deleting a listed file before its turn.
+        fs::create_dir_all(d.join("b.sparsebundle/bands")).unwrap();
+        for n in ["0", "._0", "1", "._1"] {
+            fs::write(d.join("b.sparsebundle/bands").join(n), "x").unwrap();
+        }
+        let listed: Vec<PathBuf> = fs::read_dir(d.join("b.sparsebundle/bands")).unwrap().map(|e| e.unwrap().path()).collect();
+        fs::remove_file(&listed[listed.len() - 1]).unwrap();
+        for p in &listed {
+            delete(p).unwrap();
+        }
+        delete(&d).unwrap();
+        assert!(!d.exists());
+    }
+
+    #[test]
+    fn delete_counts_progress_and_stops() {
+        let d = tmp("progress");
+        fs::create_dir_all(d.join("a/b")).unwrap();
+        for n in ["a/1", "a/2", "a/b/3"] {
+            fs::write(d.join(n), "x").unwrap();
+        }
+        let ctl = crate::transfer::Ctl::default();
+        assert_eq!(count_items(&d, &ctl), 6);
+        delete_with(&d, Some(&ctl)).unwrap();
+        assert_eq!(ctl.items_done.load(std::sync::atomic::Ordering::Relaxed), 6);
+        assert!(!d.exists());
+        let d = tmp("stopped");
+        fs::write(d.join("f"), "x").unwrap();
+        let ctl = crate::transfer::Ctl::default();
+        ctl.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(delete_with(&d, Some(&ctl)).unwrap_err().kind(), io::ErrorKind::Interrupted);
+        assert!(d.join("f").exists());
+        delete(&d).unwrap();
+    }
+
+    #[test]
+    fn delete_errors_name_the_item_without_the_os_error_number() {
+        let e = io::Error::from_raw_os_error(2);
+        assert!(!plain(&e).contains("os error") && !plain(&e).is_empty());
     }
 
     #[test]
