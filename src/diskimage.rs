@@ -1023,7 +1023,9 @@ mod dmgfiles {
 
     /// The file system's own bookkeeping at the top of a volume, not the image's contents.
     fn bookkeeping(name: &str) -> bool {
-        matches!(name.trim_end_matches('\r'), ".fseventsd" | ".Trashes" | ".journal" | ".journal_info_block" | ".HFS+ Private Directory Data" | "[HFS+ Private Data]" | ".Spotlight-V100")
+        // HFS+ ends that folder's name with a carriage return, which 7-Zip on Windows shows as "_".
+        name.starts_with(".HFS+ Private Directory Data")
+            || matches!(name, ".fseventsd" | ".Trashes" | ".journal" | ".journal_info_block" | "[HFS+ Private Data]" | ".Spotlight-V100")
     }
 
     /// Walk the folders of mounted volumes into items, one volume's name in front of each path
