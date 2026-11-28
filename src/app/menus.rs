@@ -663,6 +663,8 @@ impl App {
                         }
                     }
                     self.apply_updates(done.updates);
+                    // Deletes and copies change free space: show it in the drive list.
+                    self.refresh_space();
                     // Moving to the bin failed: offer to delete what's left for good instead
                     // (not when the user cancelled, and never for something on a server).
                     let left = self.ops.trash_left.take().map(|l| std::mem::take(&mut *l.lock().unwrap())).unwrap_or_default();
@@ -743,7 +745,8 @@ impl App {
             .response
             .on_hover_text("Copies and moves run one at a time, in the order you asked for them");
         }
-        if ui.add_enabled(!stopping, egui::Button::new("Stop").small()).on_hover_text("Stop after the file being copied; what's done so far stays (Undo removes it)").clicked() {
+        let stop_tip = if label.starts_with("Deleting") { "Stop deleting; what's already deleted can't be put back" } else { "Stop after the file being copied; what's done so far stays (Undo removes it)" };
+        if ui.add_enabled(!stopping, egui::Button::new("Stop").small()).on_hover_text(stop_tip).clicked() {
             ctl.stop.store(true, Ordering::Relaxed);
             ctl.paused.store(false, Ordering::Relaxed);
         }
@@ -963,10 +966,30 @@ impl App {
             };
             let paths = c.paths;
             match c.action {
-                TreeAction::Delete => self.run_op(format!("Deleting {name}"), move || {
-                    let r = paths.iter().try_for_each(|p| actions::delete(p)).map(|_| None).map_err(|e| format!("Couldn't delete everything: {e}"));
-                    (r, paths)
-                }),
+                TreeAction::Delete => {
+                    // Counted first, then a progress bar with Stop: thousands of files on a
+                    // slow drive (exFAT, USB, a network share) can take minutes.
+                    let ctl = Arc::new(transfer::Ctl::default());
+                    let c = ctl.clone();
+                    ctl.counting.store(true, Ordering::Relaxed);
+                    self.run_op(format!("Deleting {name}"), move || {
+                        let total = paths.iter().map(|p| actions::count_items(p, &c)).sum();
+                        c.items_total.store(total, Ordering::Relaxed);
+                        c.counting.store(false, Ordering::Relaxed);
+                        let r = paths.iter().try_for_each(|p| actions::delete_with(p, Some(&c))).map(|_| None).map_err(|e| {
+                            if e.kind() == std::io::ErrorKind::Interrupted {
+                                let n = c.items_done.load(Ordering::Relaxed);
+                                format!("Stopped after deleting {n} item{}. The rest is still there.", if n == 1 { "" } else { "s" })
+                            } else {
+                                format!("Couldn't delete everything: {e}")
+                            }
+                        });
+                        (r, paths)
+                    });
+                    if let Some(j) = &mut self.ops.job {
+                        j.ctl = Some(ctl);
+                    }
+                }
                 TreeAction::Recycle => self.trash_paths(name, paths),
                 _ => self.run_op(format!("Emptying {name}"), move || {
                     let r = paths.iter().try_for_each(|p| actions::empty_folder(p)).map(|_| None).map_err(|e| format!("Couldn't delete everything: {e}"));
