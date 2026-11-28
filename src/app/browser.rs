@@ -1820,6 +1820,7 @@ impl App {
             can_paste: self.browser.clip.is_some(),
             cloud: cloud::manageable(n),
             known: crate::known::about(&self.full_path(path)).is_some(),
+            extract: !n.is_dir && crate::fsys::archive::can_extract(&n.name),
         };
         resp.context_menu(|ui| {
             if let Some(a) = Self::tree_menu(ui, &info) {

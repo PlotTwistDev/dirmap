@@ -1327,6 +1327,9 @@ impl App {
                     app.files.look.open = true;
                     app.files.look.from_map = false;
                 }
+                if !e.is_dir {
+                    app.extract_button(ui, &path);
+                }
                 if app.ask_in_files() && local && kit::button(ui, K::Secondary, Some(Icon::Ai), "Ask AI").on_hover_text("Ask a model running on this computer about it").clicked() {
                     app.open_files_ask(Some(path.clone()));
                 }

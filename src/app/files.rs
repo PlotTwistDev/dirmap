@@ -3599,10 +3599,8 @@ impl App {
                 if crate::apps::launches(e.bundle) && !archive::inside(&path) && !remote::is_remote(&path) {
                     self.launch_apps(vec![path]);
                 } else if e.is_dir || (archive::is_archive(&e.name) && !archive::inside(&path)) {
-                    // Archives open like folders (with a licence).
-                    if e.is_dir || self.premium(crate::licence::Feature::Archives) {
-                        self.files.go(Location::Dir(path));
-                    }
+                    // Archives open like folders.
+                    self.files.go(Location::Dir(path));
                 } else {
                     self.open_file(path);
                 }
@@ -3648,15 +3646,14 @@ impl App {
         let archive = !is_dir && disk.file_name().is_some_and(|n| archive::is_archive(&n.to_string_lossy()));
         let colour = self.files.marks.get(disk).and_then(|m| m.colour);
         let caps = crate::fsys::remote::is_remote(disk).then(|| crate::fsys::remote::caps(disk));
-        let m = RowMenu { is_dir, app: false, linux_app: false, count: 1, seq: false, play: false, colour, pinned: self.files.is_pinned(disk), two: self.files.panes.len() > 1, can_paste: self.can_paste(), archive, read_only: false, server: caps.is_some(), ssh: caps.is_some_and(|c| c.ssh), cloud: caps.is_none() && crate::cloudops::supported() && super::cloud::on_demand_dir(disk), known: caps.is_none() && crate::known::about(disk).is_some(), splats: false };
+        let m = RowMenu { is_dir, app: false, linux_app: false, count: 1, seq: false, play: false, colour, pinned: self.files.is_pinned(disk), two: self.files.panes.len() > 1, can_paste: self.can_paste(), archive, packed: !is_dir && caps.is_none() && disk.file_name().is_some_and(|n| archive::packed_of(&n.to_string_lossy()).is_some()), read_only: false, server: caps.is_some(), ssh: caps.is_some_and(|c| c.ssh), cloud: caps.is_none() && crate::cloudops::supported() && super::cloud::on_demand_dir(disk), known: caps.is_none() && crate::known::about(disk).is_some(), splats: false };
         let ext = disk
             .file_name()
             .map(|n| crate::scan::ext_of(&n.to_string_lossy()).to_string())
             .unwrap_or_default();
         let Some(a) = item_menu(ui, &m, &self.files.prefs, &self.settings.open_with, &[disk.to_path_buf()], &ext) else { return };
         match a {
-            FAction::Open if is_dir || (archive && self.premium(crate::licence::Feature::Archives)) => self.files.go(Location::Dir(disk.to_path_buf())),
-            FAction::Open if archive => {}
+            FAction::Open if is_dir || archive => self.files.go(Location::Dir(disk.to_path_buf())),
             FAction::Open => self.open_file(disk.to_path_buf()),
             a => self.files_action(a, vec![disk.to_path_buf()]),
         }
@@ -3713,9 +3710,40 @@ impl App {
         });
     }
 
-    /// Take archives apart into new folders named after them: beside each archive, or in `dest`.
+    /// The preview's Extract button for an archive or compressed file on this computer:
+    /// Extract Here on the button, Extract To… on its arrow. Nothing for other files.
+    pub(super) fn extract_button(&mut self, ui: &mut egui::Ui, path: &Path) {
+        use crate::kit::{self, Icon};
+        let ok = path.file_name().is_some_and(|n| archive::can_extract(&n.to_string_lossy())) && !archive::inside(path) && !remote::is_remote(path);
+        if !ok {
+            return;
+        }
+        let (main, arrow) = kit::split_button(ui, Some(Icon::Unpack), "Extract", "Extract to another folder");
+        let what = if path.file_name().is_some_and(|n| archive::packed_of(&n.to_string_lossy()).is_some()) { "Unpack it beside the original" } else { "Extract everything into a new folder beside it" };
+        if main.on_hover_text(what).clicked() {
+            self.extract_archives(vec![path.to_path_buf()], None);
+        }
+        let mut to = false;
+        egui::Popup::menu(&arrow).show(|ui| {
+            if ui.button(style::mi("Extract Here")).clicked() {
+                self.extract_archives(vec![path.to_path_buf()], None);
+                ui.close();
+            }
+            if ui.button(style::mi("Extract To…")).clicked() {
+                to = true;
+                ui.close();
+            }
+        });
+        if to {
+            self.files_action(FAction::ExtractTo, vec![path.to_path_buf()]);
+        }
+    }
+
+    /// Take archives apart into new folders named after them, and unpack compressed files
+    /// (`log.txt.gz` → `log.txt`): beside each one, or in `dest`.
     pub(super) fn extract_archives(&mut self, archives: Vec<PathBuf>, dest: Option<PathBuf>) {
-        if !self.premium(crate::licence::Feature::Archives) {
+        let archives: Vec<PathBuf> = archives.into_iter().filter(|a| a.file_name().is_some_and(|n| archive::can_extract(&n.to_string_lossy()))).collect();
+        if archives.is_empty() {
             return;
         }
         if self.ops.job.is_some() {
@@ -3733,14 +3761,20 @@ impl App {
         self.run_op_select(label, move || {
             let ctl = c2;
             ctl.items_total.store(archives.len() as u64, std::sync::atomic::Ordering::Relaxed);
-            let total: u64 = archives.iter().filter_map(|a| archive::index(a).ok()).map(|ix| ix.items.iter().map(|i| i.size).sum::<u64>()).sum();
+            let packed = |a: &Path| a.file_name().is_some_and(|n| archive::packed_of(&n.to_string_lossy()).is_some());
+            // Compressed files count what's read of them; archives what's written.
+            let total: u64 = archives
+                .iter()
+                .map(|a| if packed(a) { std::fs::metadata(a).map_or(0, |m| m.len()) } else { archive::index(a).map_or(0, |ix| ix.items.iter().map(|i| i.size).sum::<u64>()) })
+                .sum();
             ctl.bytes_total.store(total, std::sync::atomic::Ordering::Relaxed);
             let (mut made, mut errors, mut steps, mut touched) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
             for a in &archives {
                 let Some(dir) = dest.clone().or_else(|| a.parent().map(Path::to_path_buf)) else { continue };
-                let name = a.file_name().map(|n| archive::stem(&n.to_string_lossy())).unwrap_or_else(|| "Extracted".into());
+                let name = a.file_name().map(|n| archive::extracted_name(&n.to_string_lossy())).unwrap_or_else(|| "Extracted".into());
                 let to = actions::free_name(&dir, &name, "");
-                match archive::extract_path(a, &to, &ctl) {
+                let r = if packed(a) { archive::decompress(a, &to, &ctl) } else { archive::extract_path(a, &to, &ctl) };
+                match r {
                     Ok(()) => {
                         steps.push(crate::transfer::Step::Created(to.clone()));
                         touched.push(to.clone());
@@ -4008,6 +4042,8 @@ pub(super) struct RowMenu {
     pub can_paste: bool,
     /// The item is an archive (Open goes inside; Extract).
     pub archive: bool,
+    /// The item is a single compressed file such as `log.txt.gz` (Extract unpacks it).
+    pub packed: bool,
     /// The item is inside an archive: it can be copied out but not changed.
     pub read_only: bool,
     /// The item is on a server (no Explorer, system menu or local terminal), and whether an SSH
@@ -4092,7 +4128,7 @@ pub(super) fn item_actions(ui: &egui::Ui, resp: egui::Response, i: u32, c: &Item
     let colour = c.marks.get(&path).and_then(|m| m.colour);
     let caps = crate::fsys::remote::is_remote(dir).then(|| crate::fsys::remote::caps(dir));
     let server = caps.is_some();
-    let ctx_menu = RowMenu { is_dir, app: !server && !read_only && crate::apps::is_app(e.bundle), linux_app: !server && !read_only && matches!(crate::apps::of(e.bundle), Some(crate::apps::Bundle::Launcher | crate::apps::Bundle::AppImage)), count, seq, play, colour, pinned, two: c.two, can_paste: c.can_paste && !read_only, archive: !is_dir && archive::is_archive(&e.name) && !read_only, read_only, server, ssh: caps.is_some_and(|c| c.ssh), cloud: false, known: !server && !read_only && crate::known::about(&path).is_some(), splats: false };
+    let ctx_menu = RowMenu { is_dir, app: !server && !read_only && crate::apps::is_app(e.bundle), linux_app: !server && !read_only && matches!(crate::apps::of(e.bundle), Some(crate::apps::Bundle::Launcher | crate::apps::Bundle::AppImage)), count, seq, play, colour, pinned, two: c.two, can_paste: c.can_paste && !read_only, archive: !is_dir && archive::is_archive(&e.name) && !read_only, packed: !is_dir && !server && !read_only && archive::packed_of(&e.name).is_some(), read_only, server, ssh: caps.is_some_and(|c| c.ssh), cloud: false, known: !server && !read_only && crate::known::about(&path).is_some(), splats: false };
     let ctx_menu = RowMenu {
         cloud: !server && !read_only && crate::cloudops::supported() && (e.flags & scan::store::ON_DEMAND != 0 || (e.is_dir && super::cloud::on_demand_dir(&path))),
         // By name only here (it's worked out every frame); Compare Scenes looks inside.
@@ -4166,6 +4202,10 @@ fn item_menu(ui: &mut egui::Ui, m: &RowMenu, prefs: &FilesPrefs, chosen: &crate:
         if !many {
             item(ui, true, "Open with Its App", String::new(), FAction::OpenWithApp);
         }
+        ui.separator();
+        item(ui, true, "Extract Here", String::new(), FAction::ExtractHere);
+        item(ui, true, "Extract To…", String::new(), FAction::ExtractTo);
+    } else if m.packed {
         ui.separator();
         item(ui, true, "Extract Here", String::new(), FAction::ExtractHere);
         item(ui, true, "Extract To…", String::new(), FAction::ExtractTo);

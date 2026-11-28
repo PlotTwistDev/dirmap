@@ -56,6 +56,15 @@ Released 28 November 2026.
 - Every Ask AI conversation ends with the same note: **Private · Local processing · Read-only**,
   "Local AI models can make mistakes…", and an **ⓘ** that explains the limits.
 
+### Extract archives, now free
+
+- Browsing into archives, **Extract Here** and **Extract To…** are free.
+- RAR archives open like folders and extract, through 7-Zip or the bsdtar that comes with macOS
+  and Windows (on Linux: 7-Zip, bsdtar or unar). tar.zst archives work too.
+- Single compressed files (`.gz`, `.xz`, `.bz2`, `.zst`) can be unpacked with **Extract Here**.
+- An **Extract** button under the preview, in Files and in Storage Analysis, and **Extract Here**
+  and **Extract To…** on Storage Analysis's right-click menu. See [Archives](../views/file-manager.md#archives).
+
 ### Numbered data files aren't treated as frames
 
 - Numbered files that aren't pictures, such as NumPy `.npz` archives, still group into one row in

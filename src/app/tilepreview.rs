@@ -557,6 +557,9 @@ impl App {
                 self.files.look.open = true;
                 self.files.look.from_map = true;
             }
+            if !is_dir {
+                self.extract_button(ui, path);
+            }
             if kit::button(ui, Kind::Secondary, Some(Icon::Folder), "Reveal in Files").on_hover_text("Show it in the Files workspace, selected in its folder").clicked() {
                 self.reveal_in_files(sel);
             }

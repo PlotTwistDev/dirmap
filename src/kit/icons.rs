@@ -93,6 +93,8 @@ pub enum Icon {
     Sparkle,
     /// Ask AI, wherever it appears: a sparkle with a small star beside it.
     Ai,
+    /// Extract an archive: an arrow rising out of an open tray.
+    Unpack,
 }
 
 /// Draw `icon` filling `rect` (best square), in `color`.
@@ -326,6 +328,11 @@ pub fn paint(p: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
         Icon::ArrowRight => {
             line((2.5, 8.0), (13.2, 8.0));
             poly(&[(9.0, 3.8), (13.2, 8.0), (9.0, 12.2)], false);
+        }
+        Icon::Unpack => {
+            poly(&[(2.0, 8.6), (2.0, 14.0), (14.0, 14.0), (14.0, 8.6)], false);
+            line((8.0, 11.2), (8.0, 1.8));
+            poly(&[(4.8, 5.0), (8.0, 1.8), (11.2, 5.0)], false);
         }
         Icon::ArrowUp => {
             line((8.0, 13.5), (8.0, 2.8));
