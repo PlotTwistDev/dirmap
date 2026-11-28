@@ -83,6 +83,8 @@ impl Tree {
                 F::TarGz => "Tar, gzip compressed",
                 F::TarXz => "Tar, xz compressed",
                 F::TarBz2 => "Tar, bzip2 compressed",
+                F::TarZst => "Tar, Zstandard compressed",
+                F::Rar => "RAR (read by a tool on this computer)",
             };
             facts.push(("Format", name.into()));
         }

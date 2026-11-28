@@ -1352,6 +1352,7 @@ impl App {
                     can_paste: false,
                     cloud: cloud::manageable(n),
                     known: crate::known::about(&full).is_some(),
+                    extract: !n.is_dir && crate::fsys::archive::can_extract(&n.name),
                 };
                 resp.context_menu(|ui| {
                     if let Some(a) = Self::tree_menu(ui, &info) {

@@ -71,6 +71,7 @@ for the settings.
 | Mailbox | `.mbox` `.mbx` | A list of the messages: date, sender and subject | Filescape |
 | Contact cards (vCard) | `.vcf` `.vcard` | A contact card, or a list of contacts | Filescape |
 | Calendar (iCalendar) | `.ics` `.ical` `.ifb` | An event's time, place and details, or a list of events and to-dos | Filescape |
-| Archives | `.zip` `.7z` `.tar` `.tar.gz` `.tgz` `.tar.xz` `.txz` `.tar.bz2` `.tbz2` | A tree of what's inside, with sizes and how much was saved | Filescape (zip, sevenz-rust2, tar) |
+| Archives | `.zip` `.7z` `.rar` `.tar` `.tar.gz` `.tgz` `.tar.xz` `.txz` `.tar.bz2` `.tbz2` `.tar.zst` `.tzst` | A tree of what's inside, with sizes and how much was saved | Filescape (zip, sevenz-rust2, tar); RAR through 7-Zip, bsdtar or unar on the computer |
+| Compressed files | `.gz` `.xz` `.bz2` `.zst` | Not shown inside; **Extract** unpacks the file beside the original | Filescape (flate2, lzma-rust2, bzip2, ruzstd) |
 
 <!-- END GENERATED -->

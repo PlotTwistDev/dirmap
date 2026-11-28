@@ -838,26 +838,40 @@ How applications behave can be changed under **Settings › Files**: see
 
 ## Archives
 
-Filescape opens zip, 7z, tar, tar.gz (`.tgz`), tar.xz and tar.bz2 archives like folders. Double-click
-an archive (or press **Enter**) to look inside, and go into its folders as usual: every view,
-Quick Look and the preview work there. **Open with Its App** on the right-click menu opens the
-archive in the program the system uses for it instead.
+Filescape opens zip, 7z, RAR, tar, tar.gz (`.tgz`), tar.xz, tar.bz2 and tar.zst archives like
+folders. Double-click an archive (or press **Enter**) to look inside, and go into its folders as
+usual: every view, Quick Look and the preview work there. **Open with Its App** on the right-click
+menu opens the archive in the program the system uses for it instead. Browsing and extracting
+archives are free.
 
 To take things out:
 
 - **Extract Here** (right-click an archive) makes a folder named after the archive beside it, with
-  everything in it. **Extract To…** asks where to put that folder.
+  everything in it. **Extract To…** asks where to put that folder. Both are also on the right-click
+  menu in Storage Analysis, and on the **Extract** button under the preview (the button extracts
+  here; its arrow offers **Extract To…**).
 - Inside an archive, copy items (**Ctrl+C**) and paste them in a folder, drag them to a folder or
   the other pane, or right-click and choose **Extract To…**. Taking items out of an archive always
   copies them, and asks as usual if a name is taken.
 - Double-clicking a file inside an archive opens it in its app, from a temporary copy.
 
+A single compressed file (`.gz`, `.xz`, `.bz2` or `.zst`, such as `server.log.gz`) isn't an
+archive of several files, so it doesn't open like a folder. **Extract Here** unpacks it beside the
+original (`server.log`), and **Extract To…** unpacks it into a folder you pick.
+
 Extracting shows its progress in the status bar, can be paused and stopped, and **Undo** removes
 what it made. Names in an archive that would put files outside the folder you extract to (such as
 `../`) are refused.
 
+**RAR archives** are read by a tool the computer already has, because the RAR decoder's licence
+doesn't allow Filescape to include it. Filescape uses 7-Zip if it's installed, and otherwise bsdtar,
+which comes with macOS and with Windows 10 and later (as `tar.exe`). On Linux, install `7zip`,
+`libarchive-tools` (bsdtar) or `unar`. Windows 10's bsdtar is older and reads only RAR 4 archives,
+so install 7-Zip for newer ones. Symbolic links in a RAR archive that point outside the folder it's
+extracted to are removed.
+
 Archives are only read: Filescape doesn't add to them, rename or delete inside them, and says so if
-you try. Password-protected archives and RAR aren't supported yet.
+you try. Password-protected archives aren't supported yet.
 
 ## Image sequences
 

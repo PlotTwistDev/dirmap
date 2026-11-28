@@ -147,6 +147,7 @@ def formats_table():
         r'Format\s*\{\s*id:\s*"([^"]+)",\s*name:\s*"([^"]+)",\s*category:\s*Category::(\w+)',
         (REPO / "src/formats.rs").read_text())}
     registry.setdefault("Archives", ("archive", None))  # archives are browsed, not in the registry
+    registry.setdefault("Compressed files", ("archive", None))  # single .gz/.xz/.bz2/.zst files: extracted, not previewed
     out, exts = [], 0
 
     def inline(text):
@@ -197,7 +198,7 @@ FEATURE_TEXT = {
     "SplatCompare": "Compare two Gaussian splat scenes side by side",
     "SplatProjects": "Breakdowns of splat training projects and their saved scenes",
     "Duplicates": "Find duplicate files across a scan",
-    "Archives": "Browse into ZIP, 7z and tar archives and extract them",
+    "Archives": "Browse into ZIP, 7z, RAR and tar archives and extract them",
     "SavedSearches": "Save a search to run again",
     "Snapshots": "Save a scan and compare later scans with it",
     "CloudManagement": "Free up or keep whole cloud folders at once, and the Reclaimable view",

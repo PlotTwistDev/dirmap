@@ -111,7 +111,7 @@ pub const MATRIX: [Entitlement; 24] = [
     row(F::SplatProjects, Pro, A::Files, "Splat training project breakdowns",
         "What a Gaussian splat training project or capture folder takes, part by part, and its timeline of saved scenes. Recognising the project and opening its scenes is free."),
     row(F::Duplicates, Pro, A::Storage, "The duplicate finder", "Finding duplicate files across a scan."),
-    row(F::Archives, Pro, A::Files, "Archives", "Browsing into and extracting archives."),
+    row(F::Archives, Free, A::Files, "Archives", "Browsing into and extracting archives."),
     row(F::SavedSearches, Pro, A::Files, "Saved searches", "Saving a search to run again."),
     row(F::Snapshots, Pro, A::Storage, "Snapshots", "Saving a scan as a snapshot, in the app or from the command line, and comparing with one."),
     row(F::CloudManagement, Pro, A::Cloud, "Managing cloud storage",
@@ -187,9 +187,10 @@ mod tests {
     }
 
     /// Changing who gets a feature is a pricing decision: update this list only with Rich's approval.
+    /// (Archives made free by Rich, 28 Nov 2026.)
     #[test]
     fn the_free_features_are_the_approved_ones() {
         let free: Vec<Feature> = Feature::ALL.into_iter().filter(|f| f.is_free()).collect();
-        assert_eq!(free, [Feature::FileBrowser, Feature::DiskMap, Feature::AiModels, Feature::AskAi, Feature::ModelLab]);
+        assert_eq!(free, [Feature::FileBrowser, Feature::DiskMap, Feature::Archives, Feature::AiModels, Feature::AskAi, Feature::ModelLab]);
     }
 }

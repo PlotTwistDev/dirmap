@@ -42,6 +42,9 @@ pub(super) enum TreeAction {
     Explain,
     /// Ask AI about the item, with what the scan knows about it.
     AskAi,
+    /// An archive or compressed file: extract it beside itself, or somewhere picked.
+    ExtractHere,
+    ExtractTo,
 }
 
 /// Something to do with a row of the extension list.
@@ -74,6 +77,8 @@ pub(super) struct ItemInfo {
     pub cloud: bool,
     /// A system file or folder Filescape can explain, or one inside such a folder.
     pub known: bool,
+    /// An archive or compressed file that Extract Here and Extract To… apply to.
+    pub extract: bool,
 }
 
 /// A file operation running in the background.
@@ -271,6 +276,12 @@ impl App {
         }
         set(item(ui, can_change, "Refresh Selected", &k(M::NONE, Key::F5)), TreeAction::Refresh);
         set(item(ui, true, "Properties", &k(M::ALT, Key::Enter)), TreeAction::Properties);
+        if info.extract && info.count <= 1 {
+            ui.separator();
+            set(item(ui, can_change, "Extract Here", ""), TreeAction::ExtractHere);
+            set(item(ui, can_change, "Extract To…", ""), TreeAction::ExtractTo);
+            ui.separator();
+        }
         if info.known && info.count <= 1 {
             set(item(ui, true, "What Is This?", ""), TreeAction::Explain);
         }
@@ -335,6 +346,7 @@ impl App {
             can_paste: false,
             cloud: super::cloud::manageable(n),
             known: crate::known::about(&self.full_path(path)).is_some(),
+            extract: !n.is_dir && crate::fsys::archive::can_extract(&n.name),
         })
     }
 
@@ -430,6 +442,14 @@ impl App {
             }
             TreeAction::AskAi => {
                 self.ask_about_node(tree.clone(), path.clone(), disk.clone());
+                Ok(())
+            }
+            TreeAction::ExtractHere => {
+                self.extract_archives(vec![disk.clone()], None);
+                Ok(())
+            }
+            TreeAction::ExtractTo => {
+                self.files_action(super::files::FAction::ExtractTo, vec![disk.clone()]);
                 Ok(())
             }
             TreeAction::Properties => {

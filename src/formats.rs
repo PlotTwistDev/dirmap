@@ -144,8 +144,12 @@ pub fn markdown() -> String {
         out.push_str(&format!("| {} | {} | {see} | {by} |\n", f.name, exts(f.exts)));
     }
     out.push_str(&format!(
-        "| Archives | {} | A tree of what's inside, with sizes and how much was saved | Filescape (zip, sevenz-rust2, tar) |\n",
-        exts(&["zip", "7z", "tar", "tar.gz", "tgz", "tar.xz", "txz", "tar.bz2", "tbz2"])
+        "| Archives | {} | A tree of what's inside, with sizes and how much was saved | Filescape (zip, sevenz-rust2, tar); RAR through 7-Zip, bsdtar or unar on the computer |\n",
+        exts(&["zip", "7z", "rar", "tar", "tar.gz", "tgz", "tar.xz", "txz", "tar.bz2", "tbz2", "tar.zst", "tzst"])
+    ));
+    out.push_str(&format!(
+        "| Compressed files | {} | Not shown inside; **Extract** unpacks the file beside the original | Filescape (flate2, lzma-rust2, bzip2, ruzstd) |\n",
+        exts(&["gz", "xz", "bz2", "zst"])
     ));
     out
 }
