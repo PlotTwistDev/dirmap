@@ -279,21 +279,56 @@ fn trash_inner(path: &Path) -> Result<Option<PathBuf>, String> {
 }
 
 /// Delete for good, folder contents and all. Never follows links out of the folder.
+///
+/// Something that's already gone counts as deleted: on exFAT, FAT and other drives without
+/// Mac metadata support, macOS keeps each item's extra data in a hidden `._name` file beside
+/// it and removes that itself when `name` goes, so a folder listing read beforehand names
+/// files that have vanished by the time their turn comes. A failure names the item it
+/// failed on.
 pub fn delete(path: &Path) -> io::Result<()> {
     if crate::fsys::remote::is_remote(path) {
         return crate::fsys::remote::delete(path);
     }
-    let md = fs::symlink_metadata(path)?;
+    use crate::fsys::PathShow;
+    delete_local(path).map_err(|(at, e)| io::Error::new(e.kind(), format!("{}: {}", at.shown(), plain(&e))))
+}
+
+/// The system's message without Rust's "(os error N)" on the end.
+fn plain(e: &io::Error) -> String {
+    let s = e.to_string();
+    match s.rfind(" (os error ") {
+        Some(i) if s.ends_with(')') => s[..i].to_string(),
+        _ => s,
+    }
+}
+
+fn delete_local(path: &Path) -> Result<(), (PathBuf, io::Error)> {
+    let at = |e: io::Error| (path.to_path_buf(), e);
+    let gone = |r: io::Result<()>| match r {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        r => r,
+    };
+    let md = match fs::symlink_metadata(path) {
+        Ok(md) => md,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(at(e)),
+    };
     if md.is_dir() && !is_link(&md) {
-        for e in fs::read_dir(path)? {
-            delete(&e?.path())?;
+        // Read the whole listing first: removing entries while reading can skip some.
+        let entries: Vec<PathBuf> = match fs::read_dir(path) {
+            Ok(rd) => rd.filter_map(|e| e.ok().map(|e| e.path())).collect(),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(at(e)),
+        };
+        for e in entries {
+            delete_local(&e)?;
         }
-        remove(path, |p| fs::remove_dir(p))
+        gone(remove(path, |p| fs::remove_dir(p))).map_err(at)
     } else if md.is_dir() {
         // A directory symlink or junction: remove the link only.
-        remove(path, |p| fs::remove_dir(p)).or_else(|_| remove(path, |p| fs::remove_file(p)))
+        gone(remove(path, |p| fs::remove_dir(p)).or_else(|_| remove(path, |p| fs::remove_file(p)))).map_err(at)
     } else {
-        remove(path, |p| fs::remove_file(p))
+        gone(remove(path, |p| fs::remove_file(p))).map_err(at)
     }
 }
 
@@ -333,8 +368,9 @@ pub fn empty_folder(dir: &Path) -> io::Result<()> {
     if crate::fsys::remote::is_remote(dir) {
         return crate::fsys::remote::read_dir(dir)?.iter().try_for_each(|p| crate::fsys::remote::delete(p));
     }
-    for e in fs::read_dir(dir)? {
-        delete(&e?.path())?;
+    let entries: Vec<PathBuf> = fs::read_dir(dir)?.filter_map(|e| e.ok().map(|e| e.path())).collect();
+    for e in entries {
+        delete(&e)?;
     }
     Ok(())
 }
@@ -555,6 +591,31 @@ mod tests {
         assert!(d.join("a").exists() && fs::read_dir(d.join("a")).unwrap().next().is_none());
         delete(&d).unwrap();
         assert!(!d.exists());
+    }
+
+    #[test]
+    fn delete_counts_what_is_already_gone_as_deleted() {
+        let d = tmp("gone");
+        assert!(delete(&d.join("never-there")).is_ok());
+        // What macOS does on exFAT: removing `band` takes `._band` with it, after the folder
+        // listing already named both. Simulated by deleting a listed file before its turn.
+        fs::create_dir_all(d.join("b.sparsebundle/bands")).unwrap();
+        for n in ["0", "._0", "1", "._1"] {
+            fs::write(d.join("b.sparsebundle/bands").join(n), "x").unwrap();
+        }
+        let listed: Vec<PathBuf> = fs::read_dir(d.join("b.sparsebundle/bands")).unwrap().map(|e| e.unwrap().path()).collect();
+        fs::remove_file(&listed[listed.len() - 1]).unwrap();
+        for p in &listed {
+            delete(p).unwrap();
+        }
+        delete(&d).unwrap();
+        assert!(!d.exists());
+    }
+
+    #[test]
+    fn delete_errors_name_the_item_without_the_os_error_number() {
+        let e = io::Error::from_raw_os_error(2);
+        assert!(!plain(&e).contains("os error") && !plain(&e).is_empty());
     }
 
     #[test]

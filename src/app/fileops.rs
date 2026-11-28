@@ -98,7 +98,7 @@ impl App {
         // Servers have no bin.
         let permanent = permanent || paths.iter().any(|p| crate::fsys::remote::is_remote(p));
         let action = if permanent { menus::TreeAction::Delete } else { menus::TreeAction::Recycle };
-        self.ops.confirm = Some(menus::Confirm { action, paths, is_dir: any_dir, size, files, sized });
+        self.ops.confirm = Some(menus::Confirm { action, paths, is_dir: any_dir, size, files, sized, why: None });
     }
 
     /// A new folder in `dir`, then the Rename box for it.

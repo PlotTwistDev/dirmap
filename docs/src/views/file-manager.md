@@ -753,6 +753,10 @@ right-click menu of empty space in the list has **Undo**.
   can't be found there (it was emptied, or the drive has no bin, as on a network share), Filescape
   says so and you can restore it yourself.
 - **Delete Permanently** can't be undone, which is why it asks first.
+- If an item can't go to the Recycle Bin or Trash, Filescape says why and offers **Delete
+  Permanently** instead.
+- A disk image (such as a `.sparsebundle` or `.dmg`) that's open as a drive can't be deleted until
+  it's ejected: Filescape says so and offers **Eject** in place of **Delete**.
 
 **Ctrl+Y** or **Ctrl+Shift+Z** (**⇧⌘Z** on a Mac) redoes what you just undid, and the right-click
 menu of empty space has **Redo** too. Making another change clears what can be redone.

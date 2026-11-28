@@ -756,6 +756,7 @@ impl App {
                     size: nodes.iter().map(|n| n.size).sum(),
                     files: nodes.iter().map(|n| n.files).sum(),
                     sized: true,
+                    why: None,
                 });
             }
             TreeAction::MoveTo => {
