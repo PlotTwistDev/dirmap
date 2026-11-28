@@ -2267,7 +2267,7 @@ fn model_view(ui: &mut egui::Ui, path: &Path, mesh: &crate::model3d::Mesh, tex: 
     }
     ui.data_mut(|d| d.insert_temp(angle_id, angle));
     let ppp = ui.ctx().pixels_per_point();
-    let px = [((r.width() * ppp) as usize).clamp(16, 1600), ((r.height() * ppp) as usize).clamp(16, 1600)];
+    let px = picture_px(r.size(), ppp);
     // While it's turning, fewer triangles in big models so it keeps up.
     let step = if turning { (mesh.tris.len() / 150_000).max(1) } else { 1 };
     if *drawn != Some((angle, px, step)) || tex.is_none() {
@@ -2288,6 +2288,24 @@ fn model_view(ui: &mut egui::Ui, path: &Path, mesh: &crate::model3d::Mesh, tex: 
         p.image(t.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
     }
     resp.on_hover_cursor(egui::CursorIcon::Grab).on_hover_text("Drag to turn it, double-click to put it back");
+}
+
+/// The size in pixels to draw a 3D picture for a view of `size` points: the view's own shape,
+/// scaled down as a whole when it's bigger than `PICTURE_MAX` on either side. Clamping each
+/// side alone made a wide Quick Look window's picture square, then stretched it to fit.
+pub(super) fn picture_px(size: Vec2, ppp: f32) -> [usize; 2] {
+    const PICTURE_MAX: f32 = 2048.0;
+    let (w, h) = ((size.x * ppp).max(1.0), (size.y * ppp).max(1.0));
+    let k = (PICTURE_MAX / w.max(h)).min(1.0);
+    [((w * k) as usize).clamp(16, PICTURE_MAX as usize), ((h * k) as usize).clamp(16, PICTURE_MAX as usize)]
+}
+
+/// The part of a `tex`-sized picture that fills a `rect`-sized space at the picture's own
+/// shape, trimming the sides or the top and bottom equally.
+pub(super) fn cover_uv(tex: [usize; 2], rect: Vec2) -> Rect {
+    let (ta, ra) = (tex[0].max(1) as f32 / tex[1].max(1) as f32, rect.x.max(1.0) / rect.y.max(1.0));
+    let (u, v) = if ta > ra { (ra / ta, 1.0) } else { (1.0, ta / ra) };
+    Rect::from_center_size(pos2(0.5, 0.5), vec2(u, v))
 }
 
 /// What the splat preview's texture shows, and the picture it's waiting for from the GPU.
@@ -2334,7 +2352,7 @@ fn splat_view(ui: &mut egui::Ui, path: &Path, scene: &Arc<crate::splat::Scene>, 
     let mut view: View = ui.data(|d| d.get_temp(view_id)).unwrap_or_default();
     let (r, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
     let ppp = ui.ctx().pixels_per_point();
-    let px = [((r.width() * ppp) as usize).clamp(16, 1600), ((r.height() * ppp) as usize).clamp(16, 1600)];
+    let px = picture_px(r.size(), ppp);
     let busy = steer_splat_view(ui, &resp, r, &mut view);
     let bounds_id = egui::Id::new(("splat-bounds", path));
     let mut show_bounds: bool = ui.data(|d| d.get_temp(bounds_id)).unwrap_or(false);
@@ -2416,7 +2434,9 @@ fn splat_view(ui: &mut egui::Ui, path: &Path, scene: &Arc<crate::splat::Scene>, 
     let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
     p.rect_filled(r, style::RADIUS, pal.well);
     if let Some(t) = tex {
-        p.image(t.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        // Another view's picture (or one from before a resize) can be a different shape:
+        // show its middle at the right shape rather than stretching it.
+        p.image(t.id(), r, cover_uv(t.size(), r.size()), Color32::WHITE);
     }
     let real = drawn.shown.is_some_and(|s| s.2);
     let what = if scene.kind == SceneKind::PointCloud {
@@ -3080,6 +3100,21 @@ fn checkerboard(p: &egui::Painter, r: Rect, pal: style::Pal) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pictures_keep_the_views_shape() {
+        // A wide Quick Look window on a Retina screen: 1573 x 851 points at 2x.
+        let px = picture_px(vec2(1573.0, 851.0), 2.0);
+        assert!(px[0] <= 2048 && px[1] <= 2048);
+        let (want, got) = (1573.0 / 851.0, px[0] as f32 / px[1] as f32);
+        assert!((want - got).abs() < 0.01, "{px:?}");
+        // Small views keep their own size.
+        assert_eq!(picture_px(vec2(400.0, 300.0), 1.0), [400, 300]);
+        // A square picture shown in a wide space shows its middle band, not a stretch.
+        let uv = cover_uv([1000, 1000], vec2(2000.0, 1000.0));
+        assert!((uv.width() - 1.0).abs() < 1e-6 && (uv.height() - 0.5).abs() < 1e-6);
+        assert_eq!(cover_uv([800, 400], vec2(800.0, 400.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)));
+    }
 
     #[test]
     fn jpeg_xl_decodes() {
