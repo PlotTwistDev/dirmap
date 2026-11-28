@@ -62,6 +62,8 @@ Released 28 November 2026.
 - RAR archives open like folders and extract, through 7-Zip or the bsdtar that comes with macOS
   and Windows (on Linux: 7-Zip, bsdtar or unar). tar.zst archives work too.
 - Single compressed files (`.gz`, `.xz`, `.bz2`, `.zst`) can be unpacked with **Extract Here**.
+- Mac disk images (DMG) show the files inside them in the preview, read through the system on a
+  Mac and through 7-Zip on Windows and Linux.
 - An **Extract** button under the preview, in Files and in Storage Analysis, and **Extract Here**
   and **Extract To…** on Storage Analysis's right-click menu. See [Archives](../views/file-manager.md#archives).
 

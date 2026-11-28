@@ -1,6 +1,10 @@
 //! Disk images, read-only: what's on a CD/DVD image (ISO 9660, with Joliet or Rock Ridge
 //! names), and what virtual disks, Mac disk images and Windows images say about themselves
-//! (size, type, partitions, editions). Nothing is mounted and nothing is written.
+//! (size, type, partitions, editions). Nothing is written.
+//!
+//! Mac disk images (DMG) also list their files, read through the system (`dmgfiles`): on a Mac
+//! the image is attached read-only and hidden from Finder for a moment (or read where it's
+//! already open); elsewhere 7-Zip reads it when it's installed.
 
 use crate::fsys::archive::{Index, Item};
 use crate::help::doc::{Block, Span};
@@ -55,7 +59,23 @@ pub fn read(path: &Path) -> Result<Disk, String> {
         return Ok(details("Mac disk image", vec![("Format", "Encrypted Mac disk image (DMG)".into()), ("Size", crate::scan::human(len))], "It's encrypted, so nothing in it can be read without its password."));
     }
     if tail.starts_with(b"koly") {
-        return Ok(dmg(&mut f, &tail, len));
+        let d = dmg(&mut f, &tail, len);
+        let Disk::Details { facts, .. } = &d else { return Ok(d) };
+        return Ok(match dmgfiles::list(path) {
+            Ok(Some((items, mut more))) => {
+                let mut facts = facts.clone();
+                facts.append(&mut more);
+                Disk::Listing { index: Index { items, unsafe_names: 0, encrypted: 0 }, facts }
+            }
+            Ok(None) => d,
+            Err(e) => {
+                let mut d = d;
+                if let Disk::Details { facts, .. } = &mut d {
+                    facts.push(("Files", format!("Couldn't be listed: {e}")));
+                }
+                d
+            }
+        });
     }
     // A raw disk: its partition table, if it has one.
     if let Some((scheme, parts)) = partitions(&mut f, 0, len) {
@@ -924,7 +944,12 @@ fn dmg(f: &mut File, koly: &[u8], len: u64) -> Disk {
     if !kinds.is_empty() {
         facts.push(("File system", kinds.join(", ")));
     }
-    let mut d = details("Mac disk image", facts, "Open it on a Mac to see what's inside. Filescape shows what the image says about itself.");
+    let note = if cfg!(target_os = "macos") {
+        "Filescape shows what the image says about itself."
+    } else {
+        "Filescape shows what the image says about itself. With 7-Zip installed, it lists the files inside too."
+    };
+    let mut d = details("Mac disk image", facts, note);
     if !parts.is_empty()
         && let Disk::Details { blocks, .. } = &mut d
     {
@@ -974,6 +999,207 @@ fn wim(f: &mut File, head: &[u8], len: u64) -> Disk {
         blocks.insert(blocks.len() - 2, Block::Table { head, rows });
     }
     d
+}
+
+/// The files in a Mac disk image, read through the system: hdiutil on a Mac, 7-Zip elsewhere.
+mod dmgfiles {
+    use super::*;
+    use crate::fsys::archive::Item;
+    use std::path::PathBuf;
+
+    type Found = Option<(Vec<Item>, Vec<(&'static str, String)>)>;
+
+    /// The image's files, with facts about its volumes; None when nothing here can read it.
+    pub fn list(path: &Path) -> Result<Found, String> {
+        #[cfg(target_os = "macos")]
+        {
+            mac::list(path).map(Some)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            seven(path)
+        }
+    }
+
+    /// The file system's own bookkeeping at the top of a volume, not the image's contents.
+    fn bookkeeping(name: &str) -> bool {
+        // HFS+ ends that folder's name with a carriage return, which 7-Zip on Windows shows as "_".
+        name.starts_with(".HFS+ Private Directory Data")
+            || matches!(name, ".fseventsd" | ".Trashes" | ".journal" | ".journal_info_block" | "[HFS+ Private Data]" | ".Spotlight-V100")
+    }
+
+    /// Walk the folders of mounted volumes into items, one volume's name in front of each path
+    /// when there are several.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(super) fn walk(volumes: &[(String, PathBuf)]) -> Vec<Item> {
+        let mut items = Vec::new();
+        let several = volumes.len() > 1;
+        for (name, root) in volumes {
+            let prefix = if several { name.replace('/', ":") } else { String::new() };
+            if several {
+                items.push(Item { path: prefix.clone(), is_dir: true, size: 0, modified: 0, packed: None });
+            }
+            let mut stack = vec![(root.clone(), prefix)];
+            while let Some((dir, at)) = stack.pop() {
+                let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+                for e in rd.flatten() {
+                    if items.len() >= ITEMS_MAX {
+                        return items;
+                    }
+                    let name = e.file_name().to_string_lossy().to_string();
+                    if at.is_empty() && bookkeeping(&name) {
+                        continue;
+                    }
+                    let Ok(md) = e.path().symlink_metadata() else { continue };
+                    let path = if at.is_empty() { name.clone() } else { format!("{at}/{name}") };
+                    let modified = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
+                    if md.is_dir() {
+                        stack.push((e.path(), path.clone()));
+                        items.push(Item { path, is_dir: true, size: 0, modified, packed: None });
+                    } else if md.is_file() {
+                        items.push(Item { path, is_dir: false, size: md.len(), modified, packed: None });
+                    }
+                }
+            }
+        }
+        items
+    }
+
+    /// 7-Zip's listing of the image, when 7-Zip is installed.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    pub(super) fn seven(path: &Path) -> Result<Found, String> {
+        let Some(rows) = crate::fsys::archive::seven_zip_list(path) else { return Ok(None) };
+        let rows = rows?;
+        let items: Vec<Item> = rows.into_iter().filter_map(|(p, is_dir, size, modified)| {
+            let p = p.replace('\\', "/");
+            let p = p.trim_matches('/');
+            // 7-Zip shows an HFS+ volume as a folder named after it, with the bookkeeping inside.
+            let hidden = p.split('/').take(2).any(bookkeeping);
+            (!p.is_empty() && !hidden && !p.split('/').any(|c| c == "..")).then(|| Item { path: p.to_string(), is_dir, size: if is_dir { 0 } else { size }, modified, packed: None })
+        }).collect();
+        if items.is_empty() {
+            return Ok(None);
+        }
+        // A 7-Zip that can't read the file system inside lists only the image's partitions,
+        // as "0.MBR", "4.Apple_APFS" and so on.
+        let partitions = items.iter().all(|i| !i.is_dir && !i.path.contains('/') && i.path.split_once('.').is_some_and(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())));
+        if partitions {
+            return Err("the 7-Zip on this computer can't read the file system inside it (APFS needs 7-Zip 22 or later)".into());
+        }
+        Ok(Some((items, vec![("Files listed by", "7-Zip".into())])))
+    }
+
+    #[cfg(target_os = "macos")]
+    mod mac {
+        use super::*;
+        use std::process::{Command, Stdio};
+
+        fn hdiutil(args: &[&std::ffi::OsStr]) -> Result<plist::Value, String> {
+            let mut c = Command::new("/usr/bin/hdiutil");
+            c.args(args).stdin(Stdio::null()).stderr(Stdio::piped()).stdout(Stdio::piped());
+            let child = c.spawn().map_err(|e| e.to_string())?;
+            // A licence agreement or a password prompt would wait for typing: give up after a while.
+            let out = wait(child, std::time::Duration::from_secs(60))?;
+            if !out.status.success() {
+                let err = String::from_utf8_lossy(&out.stderr);
+                return Err(err.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or("hdiutil couldn't read it").trim_start_matches("hdiutil: ").to_string());
+            }
+            plist::Value::from_reader_xml(&out.stdout[..]).map_err(|e| e.to_string())
+        }
+
+        fn wait(mut child: std::process::Child, most: std::time::Duration) -> Result<std::process::Output, String> {
+            let start = std::time::Instant::now();
+            loop {
+                match child.try_wait() {
+                    Ok(Some(_)) => return child.wait_with_output().map_err(|e| e.to_string()),
+                    Ok(None) if start.elapsed() > most => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Err("the system took too long to open it (it may ask for a password or a licence agreement)".into());
+                    }
+                    Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
+                    Err(e) => return Err(e.to_string()),
+                }
+            }
+        }
+
+        /// (device, mount point, volume name) of each mounted volume of an image's entities.
+        fn volumes(entities: Option<&Vec<plist::Value>>) -> (Option<String>, Vec<(String, PathBuf)>) {
+            let mut dev = None;
+            let mut vols = Vec::new();
+            // Whole disks ("/dev/disk9", not "/dev/disk9s1"), by number: the image's own disk is the
+            // lowest, and detaching it also takes down an APFS container made from it.
+            let whole = |e: &str| e.strip_prefix("/dev/disk").and_then(|n| n.parse::<u32>().ok());
+            for e in entities.into_iter().flatten() {
+                let Some(d) = e.as_dictionary() else { continue };
+                if let Some(n) = d.get("dev-entry").and_then(|v| v.as_string()).and_then(whole)
+                    && dev.is_none_or(|old| n < old)
+                {
+                    dev = Some(n);
+                }
+                if let Some(m) = d.get("mount-point").and_then(|v| v.as_string()) {
+                    let name = d.get("volume-name").and_then(|v| v.as_string()).map(str::to_string).or_else(|| volume_name(Path::new(m))).unwrap_or_else(|| "Volume".into());
+                    vols.push((name, PathBuf::from(m)));
+                }
+            }
+            (dev.map(|n| format!("/dev/disk{n}")), vols)
+        }
+
+        /// A mounted volume's own name (its mount point is a random folder in /tmp).
+        fn volume_name(mount: &Path) -> Option<String> {
+            let o = Command::new("/usr/sbin/diskutil").arg("info").arg("-plist").arg(mount).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+            let v = plist::Value::from_reader_xml(&o.stdout[..]).ok()?;
+            v.as_dictionary()?.get("VolumeName")?.as_string().filter(|n| !n.is_empty()).map(str::to_string)
+        }
+
+        pub fn list(path: &Path) -> Result<(Vec<Item>, Vec<(&'static str, String)>), String> {
+            let real = std::fs::canonicalize(path).map_err(|e| e.to_string())?;
+            // Already open: read it where it is, and leave it open.
+            let info = hdiutil(&["info".as_ref(), "-plist".as_ref()])?;
+            for img in info.as_dictionary().and_then(|d| d.get("images")).and_then(|v| v.as_array()).into_iter().flatten() {
+                let Some(d) = img.as_dictionary() else { continue };
+                let same = d.get("image-path").and_then(|v| v.as_string()).is_some_and(|p| std::fs::canonicalize(p).is_ok_and(|p| p == real));
+                if !same {
+                    continue;
+                }
+                let (_, vols) = volumes(d.get("system-entities").and_then(|v| v.as_array()));
+                if !vols.is_empty() {
+                    return Ok((walk(&vols), facts(&vols, true)));
+                }
+            }
+            // Attach it read-only, hidden from Finder and the desktop, read it, and detach it.
+            let tmp = std::env::temp_dir();
+            let args: Vec<&std::ffi::OsStr> = vec!["attach".as_ref(), "-readonly".as_ref(), "-nobrowse".as_ref(), "-noautoopen".as_ref(), "-noverify".as_ref(), "-plist".as_ref(), "-mountrandom".as_ref(), tmp.as_os_str(), real.as_os_str()];
+            let v = hdiutil(&args)?;
+            let (dev, vols) = volumes(v.as_dictionary().and_then(|d| d.get("system-entities")).and_then(|v| v.as_array()));
+            let items = walk(&vols);
+            if let Some(dev) = dev {
+                let quiet = |force: bool| {
+                    let mut c = Command::new("/usr/bin/hdiutil");
+                    c.arg("detach").arg(&dev).arg("-quiet");
+                    if force {
+                        c.arg("-force");
+                    }
+                    c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+                };
+                if !quiet(false) {
+                    quiet(true);
+                }
+            }
+            if vols.is_empty() {
+                return Err("it has no volume the system could open".into());
+            }
+            Ok((items, facts(&vols, false)))
+        }
+
+        fn facts(vols: &[(String, PathBuf)], open: bool) -> Vec<(&'static str, String)> {
+            let mut f = vec![(if vols.len() == 1 { "Volume" } else { "Volumes" }, vols.iter().map(|v| v.0.clone()).collect::<Vec<_>>().join(", "))];
+            if open {
+                f.push(("Open at", vols.iter().map(|v| v.1.display().to_string()).collect::<Vec<_>>().join(", ")));
+            }
+            f
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1182,6 +1408,56 @@ mod tests {
                 Ok(Disk::Details { facts, blocks }) => println!("info {:?} {facts:?} blocks={}", p.file_name().unwrap(), blocks.len()),
                 Err(e) => println!("err  {:?} {e}", p.file_name().unwrap()),
             }
+        }
+    }
+
+    /// Two small DMGs made on a Mac from the same folder (Hello.txt, Demo.app/Contents/MacOS/Demo,
+    /// Docs/Nested/notes.md and an empty folder Empty), as HFS+ (zlib) and APFS (LZFSE).
+    const DMG_HFS: &[u8] = include_bytes!("testdata/sample-hfs.dmg");
+    const DMG_APFS: &[u8] = include_bytes!("testdata/sample-apfs.dmg");
+
+    fn dmg_files(bytes: &[u8], name: &str) -> Option<(Vec<String>, Vec<(&'static str, String)>)> {
+        let p = tmp(name, bytes);
+        let r = read(&p);
+        let _ = std::fs::remove_file(&p);
+        match r.unwrap() {
+            Disk::Listing { index, facts } => {
+                let mut paths: Vec<String> = index.items.iter().map(|i| format!("{}{}", i.path, if i.is_dir { "/" } else { "" })).collect();
+                paths.sort();
+                Some((paths, facts))
+            }
+            Disk::Details { facts, .. } => {
+                assert!(facts.iter().any(|f| f.0 == "Format" && f.1.contains("DMG")));
+                None
+            }
+        }
+    }
+
+    #[test]
+    fn dmg_files_are_listed() {
+        // 7-Zip here (Linux, Windows), the system on a Mac; without either, only the details.
+        if !cfg!(target_os = "macos") && crate::fsys::archive::seven_zip_list(Path::new("/")).is_none() {
+            assert!(dmg_files(DMG_APFS, "a.dmg").is_none());
+            eprintln!("No 7-Zip: only the details were checked.");
+            return;
+        }
+        let want = ["Demo.app/", "Demo.app/Contents/", "Demo.app/Contents/MacOS/", "Demo.app/Contents/MacOS/Demo", "Docs/", "Docs/Nested/", "Docs/Nested/notes.md", "Empty/", "Hello.txt"];
+        // Older 7-Zips (p7zip 16) read HFS+ but not APFS: those show the details, saying why.
+        let mac = cfg!(target_os = "macos");
+        match dmg_files(DMG_APFS, "a.dmg") {
+            Some((apfs, facts)) => {
+                assert_eq!(apfs, want);
+                assert!(facts.iter().any(|f| f.0 == "Format"));
+            }
+            None => assert!(!mac && !crate::fsys::archive::seven_zip_reads("APFS"), "APFS wasn't listed"),
+        }
+        match dmg_files(DMG_HFS, "h.dmg") {
+            Some((hfs, _)) => {
+                // 7-Zip puts an HFS+ volume's files in a folder named after it; the system lists them at the top.
+                let hfs: Vec<String> = hfs.iter().filter(|p| *p != "Sample/").map(|p| p.strip_prefix("Sample/").unwrap_or(p).to_string()).collect();
+                assert_eq!(hfs, want);
+            }
+            None => assert!(!mac && !crate::fsys::archive::seven_zip_reads("HFS"), "HFS+ wasn't listed"),
         }
     }
 }
