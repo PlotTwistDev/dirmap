@@ -92,6 +92,15 @@ pub fn packed_of(name: &str) -> Option<Packed> {
     (name.len() > ext.len()).then_some(p)
 }
 
+/// What 7-Zip lists in a file it can open, such as a Mac disk image: (path, is a folder, size,
+/// modified) for each file and folder, links left out. None when 7-Zip isn't installed.
+pub fn seven_zip_list(file: &Path) -> Option<Result<Vec<(String, bool, u64, i64)>, String>> {
+    let exe = rar::seven_zip()?;
+    Some(rar::seven_listing(&exe, file).map(|text| {
+        rar::seven_list(&text).into_iter().filter(|r| !r.5).map(|(p, dir, size, modified, _, _)| (p, dir, size, modified)).collect()
+    }))
+}
+
 /// Whether Extract Here and Extract To… apply to a file of this name.
 pub fn can_extract(name: &str) -> bool {
     is_archive(name) || packed_of(name).is_some()
@@ -601,20 +610,41 @@ mod rar {
         command(exe).arg(arg).stderr(Stdio::null()).output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains(what))
     }
 
+    /// The 7-Zip programs on this computer, best first.
+    fn sevens() -> Vec<PathBuf> {
+        let mut sevens: Vec<PathBuf> = ["7zz", "7z"].iter().filter_map(|n| on_path(n)).collect();
+        if cfg!(windows) {
+            for v in ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"] {
+                if let Some(d) = std::env::var_os(v) {
+                    sevens.push(PathBuf::from(d).join("7-Zip").join("7z.exe"));
+                }
+            }
+        }
+        sevens.into_iter().filter(|p| p.is_file()).collect()
+    }
+
+    /// Any 7-Zip, looked for once (for disk images, which every build reads).
+    pub(super) fn seven_zip() -> Option<PathBuf> {
+        static SEVEN: OnceLock<Option<PathBuf>> = OnceLock::new();
+        SEVEN.get_or_init(|| sevens().into_iter().next()).clone()
+    }
+
+    /// 7-Zip's `l -slt` listing of a file it can open.
+    pub(super) fn seven_listing(exe: &Path, file: &Path) -> Result<String, String> {
+        let o = command(exe).args(["l", "-slt", "-sccUTF-8", "-p", "--"]).arg(file).output().map_err(|e| e.to_string())?;
+        let text = String::from_utf8_lossy(&o.stdout).replace("\r\n", "\n");
+        if !o.status.success() && !text.contains("\n----------") {
+            return Err(failed(&o));
+        }
+        Ok(text)
+    }
+
     /// The first tool here that reads RAR, looked for once.
     pub(super) fn tool() -> Option<Tool> {
         static TOOL: OnceLock<Option<Tool>> = OnceLock::new();
         TOOL.get_or_init(|| {
-            let mut sevens: Vec<PathBuf> = ["7zz", "7z"].iter().filter_map(|n| on_path(n)).collect();
-            if cfg!(windows) {
-                for v in ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"] {
-                    if let Some(d) = std::env::var_os(v) {
-                        sevens.push(PathBuf::from(d).join("7-Zip").join("7z.exe"));
-                    }
-                }
-            }
             // Some Linux 7-Zips are built without RAR: `7z i` lists the formats it has.
-            if let Some(exe) = sevens.into_iter().filter(|p| p.is_file()).find(|p| says(p, "i", "Rar")) {
+            if let Some(exe) = sevens().into_iter().find(|p| says(p, "i", "Rar")) {
                 return Some(Tool { kind: Kind::SevenZip, exe, lister: None });
             }
             let bsd = if cfg!(windows) {
@@ -711,12 +741,19 @@ mod rar {
                 }
             }
             let Some(path) = kv.get("Path") else { continue };
-            let dir = kv.get("Folder") == Some(&"+");
+            // Resource forks and other named streams ("file:rsrc") aren't files of their own.
+            if kv.get("Alternate Stream") == Some(&"+") {
+                continue;
+            }
+            let mode = kv.get("Mode").copied().unwrap_or("");
+            let dir = kv.get("Folder") == Some(&"+") || mode.starts_with('d');
             let size = kv.get("Size").and_then(|s| s.parse().ok()).unwrap_or(0);
             let modified = kv.get("Modified").and_then(|m| chrono::NaiveDateTime::parse_from_str(m.get(..19).unwrap_or(m), "%Y-%m-%d %H:%M:%S").ok()).map_or(0, local_time);
             let enc = kv.get("Encrypted") == Some(&"+");
             // Symbolic links have an "l" in their Unix attributes ("-rw ... lrwxrwxrwx").
-            let link = kv.get("Attributes").is_some_and(|a| a.split(' ').any(|w| w.starts_with('l') && w.len() == 10));
+            let link = kv.get("Attributes").is_some_and(|a| a.split(' ').any(|w| w.starts_with('l') && w.len() == 10))
+                || mode.starts_with('l')
+                || kv.get("Symbolic Link").is_some_and(|l| !l.is_empty());
             out.push((path.to_string(), dir, size, modified, enc, link));
         }
         out
@@ -731,11 +768,7 @@ mod rar {
         };
         match t.kind {
             Kind::SevenZip => {
-                let o = command(&t.exe).args(["l", "-slt", "-sccUTF-8", "-p", "--"]).arg(archive).output().map_err(|e| e.to_string())?;
-                let text = String::from_utf8_lossy(&o.stdout).replace("\r\n", "\n");
-                if !o.status.success() && !text.contains("\n----------") {
-                    return Err(failed(&o));
-                }
+                let text = seven_listing(&t.exe, archive)?;
                 for (name, dir, size, modified, enc, link) in seven_list(&text) {
                     if link {
                         continue;

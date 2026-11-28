@@ -56,7 +56,7 @@ for the settings.
 | GIMP and Paint.NET pictures | `.xcf` `.xcf.gz` `.pdn` | The picture, drawn from its layers, with its size, colours and layers | craft-xcf, craft-pdn |
 | Music project (Ableton Live, REAPER, FL Studio, Cubase, Nuendo, Logic Pro) | `.als` `.rpp` `.flp` `.cpr` `.npr` `.logicx` | The version that saved it, tempo, tracks, plugins, and the sound files it uses (marking missing ones) | Filescape |
 | DICOM medical image | `.dcm` `.dicom` | The scan (uncompressed, RLE, JPEG including 12-bit, JPEG-LS or JPEG 2000) in its window, and what kind of scan it is; patient details are never shown | Filescape (craft-jpeg for 12-bit JPEG) |
-| Disk image | `.iso` `.img` `.dmg` `.vhd` `.vhdx` `.avhdx` `.vmdk` `.qcow2` `.qcow` `.vdi` `.wim` `.esd` | A disc's files and folders with sizes (ISO 9660 and UDF); a virtual disk's size, type and partitions; a Windows image's editions | Filescape |
+| Disk image | `.iso` `.img` `.dmg` `.vhd` `.vhdx` `.avhdx` `.vmdk` `.qcow2` `.qcow` `.vdi` `.wim` `.esd` | A disc's files and folders with sizes (ISO 9660 and UDF); a Mac disk image's files (DMG); a virtual disk's size, type and partitions; a Windows image's editions | Filescape; DMG files through the system on a Mac, or 7-Zip |
 | FITS astronomy image | `.fits` `.fit` `.fts` | The first picture, stretched so faint detail shows, with the object, telescope and exposure | Filescape |
 | Map data (GeoJSON, GPX, KML) | `.geojson` `.gpx` `.kml` `.kmz` | The shapes, tracks and places drawn (no map behind them), with distance, climb and times for tracks | Filescape |
 | MIDI music | `.mid` `.midi` `.kar` | A piano roll, with tempo and instruments | midly |
