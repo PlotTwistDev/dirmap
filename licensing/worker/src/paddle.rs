@@ -101,6 +101,22 @@ pub fn units(data: &Value, price_ids: &[String]) -> u32 {
         .unwrap_or(0)
 }
 
+/// What one licence cost in a transaction: the Filescape line items' totals (after discount, with
+/// tax), split evenly over the `n` licences, as Paddle-style money text, with the currency.
+pub fn unit_price(data: &Value, price_ids: &[String], n: u32) -> Option<(String, String)> {
+    let currency = data["currency_code"].as_str().filter(|c| !c.is_empty())?.to_string();
+    let lines = data["details"]["line_items"].as_array()?;
+    let total: i64 = lines
+        .iter()
+        .filter(|l| l["price_id"].as_str().is_some_and(|p| price_ids.iter().any(|x| x == p)))
+        .map(|l| l["totals"]["total"].as_str().and_then(|t| t.parse::<i64>().ok()).unwrap_or(0))
+        .sum();
+    if n == 0 || total <= 0 {
+        return None;
+    }
+    Some((crate::renewal::money(&(total / i64::from(n)).to_string(), &currency), currency))
+}
+
 async fn customer<D: Db, N: Net>(cx: &Ctx<'_, D, N>, customer_id: &str) -> Result<(Option<String>, Option<String>), String> {
     let Some(pc) = &cx.cfg.paddle else { return Ok((None, None)) };
     let Some(key) = &pc.api_key else { return Ok((None, None)) };
@@ -147,6 +163,14 @@ async fn completed<D: Db, N: Net>(cx: &Ctx<'_, D, N>, data: &Value) -> Result<Re
         issued.push(cx.issue_perpetual(None, None, &order, "paddle").await?);
     }
     let ids: Vec<String> = issued.iter().map(|(_, r)| r.lic.id.clone()).collect();
+    // What each licence cost, for the admin reports (kept once; a resent notification changes nothing).
+    if let Some((each, currency)) = unit_price(data, &purchase_prices, n) {
+        for id in &ids {
+            cx.db
+                .run("UPDATE maintenance_grants SET amount = ?1, currency = ?2 WHERE licence_id = ?3 AND kind = 'purchase' AND amount IS NULL", vec![(&each).into(), (&currency).into(), id.into()])
+                .await?;
+        }
+    }
     if issued.iter().all(|(_, r)| r.emailed_at.is_some()) {
         return Ok(Ok(format!("{txn}: issued {}", ids.join(", "))));
     }

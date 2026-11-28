@@ -93,7 +93,8 @@ fn config(env: &Env) -> std::result::Result<Config, String> {
         hosts.site = h;
     }
     let contact = ContactConfig { notify_to: opt(env, "CONTACT_NOTIFY_TO"), turnstile_secret: opt(env, "TURNSTILE_SECRET") };
-    Ok(Config { signer, serial_key, paddle, mail, access, dev: opt(env, "DEV").is_some_and(|d| d == "1"), hosts, contact })
+    let admin_owners = opt(env, "ADMIN_OWNERS").map(|s| s.split(',').map(|e| e.trim().to_ascii_lowercase()).filter(|e| !e.is_empty()).collect()).unwrap_or_default();
+    Ok(Config { signer, serial_key, paddle, mail, access, dev: opt(env, "DEV").is_some_and(|d| d == "1"), hosts, contact, admin_owners })
 }
 
 #[event(fetch)]

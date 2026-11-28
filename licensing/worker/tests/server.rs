@@ -155,6 +155,7 @@ fn world() -> World {
             dev: true,
             hosts: Hosts::default(),
             contact: ContactConfig { notify_to: Some("owner@example.net".into()), turnstile_secret: None },
+            admin_owners: Vec::new(),
         },
         now: Cell::new(T0),
     }
@@ -1464,4 +1465,54 @@ fn maintenance_reminders_go_out_once_per_stage_and_can_be_turned_off() {
     assert!(w.call("POST", "account.filescape.app", "/reminders/off", &[("origin", "https://account.filescape.app")], q).body.contains("no more maintenance reminders"));
     w.now.set(new_until - 6 * DAY);
     assert_eq!(run(&w), 0, "turned off");
+}
+
+#[test]
+fn reports_show_customers_sales_and_ending_maintenance_and_owners_guard_money() {
+    use filescape_licence::maintenance::add_months;
+    let w = world();
+    // A purchase of two licences with amounts, and one older-style purchase without.
+    let mut p = purchase("txn_rep1", 2);
+    p["data"]["currency_code"] = "USD".into();
+    p["data"]["details"] = serde_json::json!({ "line_items": [ { "price_id": "pri_filescape", "quantity": 2, "totals": { "total": "998" } }, { "price_id": "pri_other", "quantity": 1, "totals": { "total": "5000" } } ] });
+    assert_eq!(w.webhook(&p).status, 200);
+    let (_, id) = bought(&w, "txn_rep2");
+    let amounts: Vec<Option<String>> = {
+        let mut st = w.db.0.prepare("SELECT amount FROM maintenance_grants WHERE kind = 'purchase' ORDER BY id").unwrap();
+        st.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
+    };
+    assert_eq!(amounts, vec![Some("4.99".to_string()), Some("4.99".to_string()), None]);
+    // Resending the notification doesn't change anything.
+    assert_eq!(w.webhook(&p).status, 200);
+    // One renewal, and time moves to 20 days before the others' maintenance ends.
+    renew(&w, &id, "txn_ren1");
+    w.now.set(add_months(T0, 12) - 20 * DAY);
+    let r = w.call("GET", "localhost", "/admin/reports", &[], "");
+    assert_eq!(r.status, 200, "{}", r.body);
+    let b = &r.body;
+    assert!(b.contains("<b>1</b>customers") && b.contains("<b>3</b>perpetual licences"), "{b}");
+    assert!(b.contains("<b>2</b>in 30 days"), "the renewed licence ends next year: {b}");
+    assert!(b.contains("9.98 USD"), "purchase money: {b}");
+    assert!(b.contains("2.99 USD"), "renewal money: {b}");
+    assert!(b.contains("ada@example.com") && b.contains("customers.csv"));
+    let csv = w.call("GET", "localhost", "/admin/reports/customers.csv", &[], "");
+    assert_eq!(csv.status, 200);
+    assert!(csv.header("content-type").unwrap().starts_with("text/csv"));
+    assert!(csv.body.starts_with("email,name,licences") && csv.body.contains("ada@example.com,Ada Buyer,3,0,1,"), "{}", csv.body);
+    assert!(csv.body.contains("12.97 USD"), "{}", csv.body);
+
+    // With an owner list, other admins are support: they can look and help, not change money.
+    let mut w = w;
+    w.cfg.admin_owners = vec!["rich@filescape.app".into()];
+    let b = w.call("GET", "localhost", "/admin/reports", &[], "").body;
+    assert!(b.contains("dev · support") && !b.contains("customers.csv"), "{b}");
+    assert_eq!(w.call("GET", "localhost", "/admin/reports/customers.csv", &[], "").status, 403);
+    assert_eq!(w.admin("/settings", "perpetual_limit=9").status, 403);
+    assert_eq!(w.admin("/renewals", "enabled=on").status, 403);
+    assert_eq!(w.admin(&format!("/licence/{id}/extend"), "months=12&days=0&reason=x").status, 403);
+    assert_eq!(w.admin(&format!("/licence/{id}/revoke"), "reason=x").status, 403);
+    assert_ne!(w.admin(&format!("/licence/{id}/reset"), "reason=helping").status, 403, "support can reset computers");
+    w.cfg.admin_owners = vec!["DEV".into()];
+    assert!(w.call("GET", "localhost", "/admin/reports", &[], "").body.contains("dev · owner"));
+    assert_ne!(w.admin("/settings", "perpetual_limit=5").status, 403);
 }
