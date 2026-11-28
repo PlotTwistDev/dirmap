@@ -245,7 +245,7 @@ fn views(ui: &mut egui::Ui, c: &mut SceneCompare, scenes: &[Arc<Scene>; 2], size
         c.views[1] = c.views[0];
     }
     let ppp = ui.ctx().pixels_per_point();
-    let px = [((rects[0].width() * ppp) as usize).clamp(16, 1600), ((rects[0].height() * ppp) as usize).clamp(16, 1600)];
+    let px = super::preview::picture_px(rects[0].size(), ppp);
     let gpu_ok = !matches!(gpu::status(), gpu::Status::Unavailable(_)) && scenes.iter().all(|s| s.kind != SceneKind::PointCloud);
     let set = |ui: &egui::Ui, tex: &mut Option<egui::TextureHandle>, name: &str, img: egui::ColorImage| match tex {
         Some(t) => t.set(img, egui::TextureOptions::LINEAR),
