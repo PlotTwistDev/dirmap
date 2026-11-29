@@ -93,7 +93,6 @@ jobs:
           cargo build --release
           New-Item -ItemType Directory dist, dist/Filescape | Out-Null
           Copy-Item target/release/filescape.exe dist/Filescape/Filescape.exe
-          Copy-Item README.md dist/Filescape/
           # The AI engine, beside the program: llama.cpp, and a processor build for each kind of
           # processor plus Vulkan, which Filescape loads when it starts.
           Copy-Item target/release/*.dll dist/Filescape/
