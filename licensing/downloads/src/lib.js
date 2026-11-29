@@ -29,7 +29,9 @@ const RELEASE_URL = "https://api.filescape.app/v1/release";
 // The downloads there are. The key is the R2 object name after `latest/` or `<version>/`. Add a
 // line here (and upload the file under that name) to offer a new one, such as an ARM64 build.
 export const FILES = {
-  windows: { os: "windows", arch: "x64", package: "zip" },
+  // The installer from 0.3.1 on (0.3.0 and earlier: the zip); the zip is windows-portable.
+  windows: { os: "windows", arch: "x64", package: "installer" },
+  "windows-portable": { os: "windows", arch: "x64", package: "zip" },
   "windows-arm64": { os: "windows", arch: "arm64", package: "zip" },
   macos: { os: "macos", arch: "universal", package: "dmg" },
   "linux-appimage": { os: "linux", arch: "x64", package: "appimage" },
