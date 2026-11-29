@@ -459,6 +459,9 @@ impl App {
         };
         let Some(n) = tree.at(&sel) else { return };
         let Some((path, e)) = self.map_target() else { return };
+        if !e.is_dir {
+            ui.horizontal(|ui| self.browse_bar(ui, super::browse::Src::Map, "⏶ / ⏷"));
+        }
         let w = ui.available_width();
         let is_app = crate::apps::own_icon(e.bundle) && !crate::fsys::remote::is_remote(&path);
         let app_info = if is_app { self.files.app_info.get(ui.ctx(), &path, e.modified) } else { None };

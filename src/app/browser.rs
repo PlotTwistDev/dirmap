@@ -131,13 +131,13 @@ pub(super) struct Browser {
     tabs: Vec<Tab>,
     active: usize,
     /// The current folder, as a path in the tree on screen.
-    folder: Vec<u32>,
+    pub(super) folder: Vec<u32>,
     sort: SortKey,
     /// Opposite of the sort's natural direction.
     reversed: bool,
     /// Other items selected along with the selection, in `folder` (child indices). Empty when
     /// just one item is selected.
-    picked: BTreeSet<u32>,
+    pub(super) picked: BTreeSet<u32>,
     /// Items to select once they're in the tree (just pasted, moved or made).
     pick_later: Vec<PathBuf>,
     /// Where Shift-click selection ranges start.
@@ -405,7 +405,7 @@ struct Picks {
 }
 
 impl App {
-    fn browser_order(&mut self, tree: &Arc<Node>, folder: &[u32]) -> Arc<Vec<u32>> {
+    pub(super) fn browser_order(&mut self, tree: &Arc<Node>, folder: &[u32]) -> Arc<Vec<u32>> {
         let b = &mut self.browser;
         let key = (Arc::as_ptr(tree) as usize, b.sort, b.reversed);
         if key != b.order_key {

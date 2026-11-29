@@ -864,6 +864,18 @@ pub fn previews(ui: &mut egui::Ui, cx: &mut PageCx) {
         });
     });
 
+    kit::section(ui, Icon::ArrowRight, "Browsing", f.of("browsing"), |ui| {
+        kit::row(ui, "Previous and next go through", Some("Which files the arrows in the preview pane and Quick Look step through, in the file list's order. Same kind keeps to sound files while you audition samples, or pictures while you look through photos."), |ui| {
+            egui::ComboBox::from_id_salt("settings-browse-scope").width(190.0).selected_text(d.browse_scope.label()).show_ui(ui, |ui| {
+                for s in super::BrowseScope::ALL {
+                    ui.selectable_value(&mut d.browse_scope, s, s.label());
+                }
+            });
+        });
+        kit::divider(ui);
+        kit::toggle_row(ui, "Wrap around at the ends", Some("After the last file, Next goes back to the first, and Previous from the first goes to the last."), &mut d.browse_wrap);
+    });
+
     kit::section(ui, Icon::File, "Videos", f.of("videos"), |ui| {
         kit::toggle_row(ui, "Filmstrip", Some("Under a video's preview, frames from across it; click one to play from there. Needs a system that can play videos here (on Linux, ffmpeg)."), &mut d.video_strip);
         kit::toggle_row(ui, "Better video pictures", Some("When a video's first frame is black or a fade, look at a few frames from across it and show the most telling one instead, in the preview and in Icons view."), &mut d.video_better_poster);
