@@ -69,3 +69,15 @@ the selected tile's folder (←/→ stay with document pages).
   downloads.
 - Shader previews (another thread) must not run a shader because navigation reached it; LUT
   previews should keep their reference picture app-wide, not per file, so it carries over.
+
+## What stage 4 built
+
+- `src/app/tilemedia.rs`: a play/pause button on sound and video tiles at least 120 x 76 points,
+  the playhead over a sound's waveform and a progress bar on a video, both click to seek. Starting
+  from a tile selects it and uses `Look::player` / `Look::video`, so the pane shows the same state;
+  the tile marks the player as seen, so it keeps playing with the pane closed. A video started
+  from the tile draws its frames on the tile (`VideoView::frame`, shared texture) instead of the
+  silent hover video.
+- Follow Selection (`settings.follow_selection`, on): a map step asks for a reveal; after 250 ms
+  of rest, if the tile is off screen or cut off, `MapView::centre_on` pans to it. Only within the
+  folder on screen.

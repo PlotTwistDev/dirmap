@@ -216,7 +216,7 @@ pub(super) struct Look {
     /// The app's frame count, and the frame a preview last drew: a sound or video nothing
     /// shows any more is stopped (see `stop_unseen_media`).
     pub tick: u64,
-    seen: u64,
+    pub seen: u64,
     /// Frames from across the video being previewed.
     strip: Option<StripView>,
     /// Quick Look's own window: where it opened this time (kept while it's open, so the system
@@ -279,6 +279,25 @@ pub(super) struct VideoView {
     serial: u64,
     /// While the time slider is dragged: whether it was playing before, and where it's at.
     scrub: Option<(bool, f64)>,
+}
+
+impl VideoView {
+    /// A view of a video just started elsewhere (a treemap tile).
+    pub(super) fn new(video: crate::video::Video) -> Self {
+        VideoView { video, tex: None, serial: 0, scrub: None }
+    }
+
+    /// The newest frame, as a texture (shared with the preview, whichever draws first).
+    pub(super) fn frame(&mut self, ctx: &egui::Context) -> Option<(egui::TextureId, Vec2)> {
+        if let Some(f) = self.video.take_frame(&mut self.serial) {
+            let img = egui::ColorImage::from_rgba_unmultiplied(f.size, &f.rgba);
+            match &mut self.tex {
+                Some(t) => t.set(img, egui::TextureOptions::LINEAR),
+                None => self.tex = Some(ctx.load_texture("preview-video", img, egui::TextureOptions::LINEAR)),
+            }
+        }
+        self.tex.as_ref().map(|t| (t.id(), t.size_vec2()))
+    }
 }
 
 impl Look {

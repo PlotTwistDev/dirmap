@@ -382,7 +382,8 @@ impl App {
                     self.browser.picked.clear();
                 }
                 let full = self.full_path(&path);
-                self.select(path);
+                self.select(path.clone());
+                self.follow_later(path);
                 full
             }
         };
