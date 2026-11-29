@@ -536,12 +536,16 @@ impl App {
         ui.add_enabled_ui(covered, |ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             let back = ui.add_enabled_ui(treemap && self.map.can_go_back(), |ui| kit::icon_button(ui, Icon::ArrowLeft, &format!("Back on the map ({} over the map)", k(egui::Modifiers::ALT, egui::Key::ArrowLeft)))).inner;
-            if back.clicked() {
-                self.map.back(&feel);
+            if back.clicked()
+                && let Some(tree) = self.shown_tree()
+            {
+                self.map.back(&tree, &feel);
             }
             let fwd = ui.add_enabled_ui(treemap && self.map.can_go_forward(), |ui| kit::icon_button(ui, Icon::ArrowRight, &format!("Forward on the map ({} over the map)", k(egui::Modifiers::ALT, egui::Key::ArrowRight)))).inner;
-            if fwd.clicked() {
-                self.map.forward(&feel);
+            if fwd.clicked()
+                && let Some(tree) = self.shown_tree()
+            {
+                self.map.forward(&tree, &feel);
             }
             let can_up = !self.zoom.is_empty() || (treemap && !self.map.camera.is_full());
             let up = ui.add_enabled_ui(can_up, |ui| kit::icon_button(ui, Icon::ArrowUp, "Up one level: out to the folder around the view, then to the enclosing folder (Backspace after clicking the map)")).inner;
