@@ -13,6 +13,10 @@
 //! in that operation's colour: blue Move, green Copy, violet for transfers to or from a server, red
 //! when it can't go there and amber when the folder can't be written to.
 //!
+//! Holding items over a folder opens it after [`SPRING`] seconds (a ring fills round the card's
+//! sign meanwhile), so they can go deeper without being let go; tabs switch the same way. Near
+//! the edge of a list, [`edge_scroll`] scrolls it.
+//!
 //! Settings → General → Appearance → Drag and drop picks Enhanced (the card), Minimal (a small
 //! label) or System (the system's pointer shapes and a plain tooltip).
 
@@ -23,6 +27,21 @@ use crate::settings::DragLook;
 use std::path::Path;
 use std::sync::Mutex;
 use eframe::egui::{Pos2, Vec2};
+
+/// What kind of drop target: it decides whether holding the items over it opens it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Target {
+    /// A folder (a row, an icon, a crumb, a sidebar place): opens after a moment.
+    Folder,
+    /// The empty part of a list: its own folder. Dropping items back where they came from is
+    /// just letting go there, so it isn't flagged.
+    Background,
+    /// A tab, which switches by itself (see `files_tabs_row`).
+    Tab,
+}
+
+/// How long items are held over a folder before it opens, in seconds.
+pub(super) const SPRING: f64 = 0.8;
 
 /// What a drop here would do.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -185,6 +204,8 @@ struct Offer {
     look: Look,
     title: String,
     hint: String,
+    /// How far the target is to opening by itself (0 to 1), for the ring on it.
+    ring: Option<f32>,
 }
 
 /// The shared drag state (see the module notes).
@@ -197,6 +218,10 @@ pub(super) struct Drag {
     glide: Option<(Rect, Rect, f64)>,
     /// Whether folders can be written to, found out off the UI thread (`None` while asking).
     writable: Arc<Mutex<HashMap<PathBuf, Option<bool>>>>,
+    /// The folder the items are held over, since when, and whether it has opened already.
+    spring: Option<(PathBuf, f64, bool)>,
+    /// A folder that opened by itself, for the view it's in to go to (see [`Drag::take_open`]).
+    open: Option<PathBuf>,
 }
 
 /// How long the highlight takes to move to a new target, in seconds.
@@ -227,7 +252,40 @@ impl Drag {
 
     /// Record what a drop on `rect` would do, for the highlight and the card.
     pub(super) fn offer(&mut self, ui: &egui::Ui, rect: Rect, look: Look, title: String, hint: String) {
-        self.offer = Some(Offer { rect, clip: ui.clip_rect(), look, title, hint });
+        self.offer = Some(Offer { rect, clip: ui.clip_rect(), look, title, hint, ring: None });
+    }
+
+    /// Show how far the offered target is to opening by itself (0 to 1).
+    pub(super) fn set_ring(&mut self, t: f32) {
+        if let Some(o) = &mut self.offer {
+            o.ring = Some(t.clamp(0.0, 1.0));
+        }
+    }
+
+    /// A folder that opened while items were held over it: the view that drew it goes there.
+    pub(super) fn take_open(&mut self) -> Option<PathBuf> {
+        self.open.take()
+    }
+
+    /// Items held over `dest`: after [`SPRING`] it opens (once). Returns how far along it is.
+    fn hold(&mut self, dest: &Path, now: f64) -> f32 {
+        match &mut self.spring {
+            Some((d, since, fired)) if d == dest => {
+                if *fired {
+                    return 1.0;
+                }
+                let t = ((now - *since) / SPRING) as f32;
+                if t >= 1.0 {
+                    *fired = true;
+                    self.open = Some(dest.to_path_buf());
+                }
+                t.min(1.0)
+            }
+            _ => {
+                self.spring = Some((dest.to_path_buf(), now, false));
+                0.0
+            }
+        }
     }
 
     /// Clear the offer without a target (the pointer is over something that takes no drop).
@@ -235,6 +293,8 @@ impl Drag {
         self.session = None;
         self.offer = None;
         self.glide = None;
+        self.spring = None;
+        self.open = None;
         if let Ok(mut m) = self.writable.lock() {
             m.clear();
         }
@@ -258,22 +318,29 @@ impl App {
     /// A folder (row, tab, crumb, sidebar entry) that takes dropped items: offers the drop while
     /// something hovers it, and returns the drop when it's let go (unless it can't go there).
     pub(super) fn folder_drop(&mut self, ui: &egui::Ui, resp: &egui::Response, dest: &Path) -> Option<fileops::Drop> {
-        self.folder_drop_as(ui, resp, dest, false)
+        self.folder_drop_as(ui, resp, dest, Target::Folder)
     }
 
-    /// [`Self::folder_drop`] for the empty part of a list (`background`): dropping items back
-    /// where they came from there is just letting go, so it isn't flagged.
-    pub(super) fn folder_drop_as(&mut self, ui: &egui::Ui, resp: &egui::Response, dest: &Path, background: bool) -> Option<fileops::Drop> {
+    /// [`Self::folder_drop`] for another kind of target (see [`Target`]).
+    pub(super) fn folder_drop_as(&mut self, ui: &egui::Ui, resp: &egui::Response, dest: &Path, kind: Target) -> Option<fileops::Drop> {
         let items = resp.dnd_hover_payload::<DragItems>()?;
         self.files.drop_claimed = true;
         let op = dnd::op_for(&items.0, dest, ui.input(|i| i.modifiers), &self.drives);
         let v = judge(&items.0, dest, op, self.drag.writable(dest, ui.ctx()));
-        if background && v == Verdict::Same {
+        if kind == Target::Background && v == Verdict::Same {
             self.drag.offer = None;
             return None;
         }
         let (look, title, hint) = wording(&items.0, &items.1, dest, v);
         self.drag.offer(ui, resp.rect, look, title, hint);
+        // Held over a folder: it opens after a moment, so items can go deeper without letting go.
+        if kind == Target::Folder && v != Verdict::IntoSelf {
+            let t = self.drag.hold(dest, ui.input(|i| i.time));
+            if t < 1.0 {
+                self.drag.set_ring(t);
+                ui.ctx().request_repaint();
+            }
+        }
         let dropped = resp.dnd_release_payload::<DragItems>()?;
         match v {
             Verdict::Go(op) => Some((dropped.0.clone(), dest.to_path_buf(), op)),
@@ -302,6 +369,10 @@ impl App {
             self.drag.glide = None;
         }
         let offer = self.drag.offer.take();
+        // Off the folder that was opening: start again next time.
+        if offer.as_ref().is_none_or(|o| o.ring.is_none()) && self.drag.spring.as_ref().is_some_and(|s| !s.2) {
+            self.drag.spring = None;
+        }
         let dark = ctx.global_style().visuals.dark_mode;
         let look = self.view().drag_look;
         let now = ctx.input(|i| i.time);
@@ -359,6 +430,51 @@ impl App {
         }
         let ext = if is_dir { String::new() } else { path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default() };
         Face::Icon { is_dir, ext }
+    }
+}
+
+/// A ring filling clockwise from the top as a held folder gets ready to open.
+fn draw_ring(painter: &egui::Painter, c: Pos2, rad: f32, t: f32, colour: Color32) {
+    painter.circle_stroke(c, rad, Stroke::new(2.0, colour.gamma_multiply(0.25)));
+    let n = (t * 32.0).ceil().max(2.0) as usize;
+    let pts: Vec<Pos2> = (0..=n)
+        .map(|i| {
+            let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * t * i as f32 / n as f32;
+            c + vec2(a.cos(), a.sin()) * rad
+        })
+        .collect();
+    painter.add(egui::Shape::line(pts, Stroke::new(2.0, colour)));
+}
+
+/// While items are dragged near an edge of the scroll area `ui` draws in, scroll it, faster the
+/// closer they get. Call from inside the scroll area's contents.
+pub(super) fn edge_scroll(ui: &egui::Ui) {
+    if !egui::DragAndDrop::has_payload_of_type::<DragItems>(ui.ctx()) {
+        return;
+    }
+    let Some(p) = ui.ctx().pointer_latest_pos() else { return };
+    let r = ui.clip_rect();
+    if !r.contains(p) {
+        return;
+    }
+    const BAND: f32 = 28.0;
+    let dt = ui.input(|i| i.stable_dt).min(0.05);
+    let speed = |d: f32| ((BAND - d) / BAND).clamp(0.0, 1.0).powi(2) * 1100.0 * dt;
+    let mut delta = Vec2::ZERO;
+    let (top, bottom, left, right) = (p.y - r.top(), r.bottom() - p.y, p.x - r.left(), r.right() - p.x);
+    if top < BAND {
+        delta.y = speed(top);
+    } else if bottom < BAND {
+        delta.y = -speed(bottom);
+    }
+    if left < BAND {
+        delta.x = speed(left);
+    } else if right < BAND {
+        delta.x = -speed(right);
+    }
+    if delta != Vec2::ZERO {
+        ui.scroll_with_delta(delta);
+        ui.ctx().request_repaint();
     }
 }
 
@@ -464,7 +580,7 @@ fn draw_card(painter: &egui::Painter, icons: &mut crate::icons::Icons, s: &Sessi
     let title_g = painter.layout_no_wrap(clip_text(&title, 46), FontId::proportional(13.0), pal.strong);
     let line2_g = painter.layout_no_wrap(line2, FontId::proportional(11.5), pal.text);
     let hint_g = painter.layout_no_wrap(clip_text(&hint, 56), FontId::proportional(11.0), pal.weak);
-    let sign = if look.is_some() { 20.0 } else { 0.0 };
+    let sign = if look.is_some() { 25.0 } else { 0.0 };
     let text_w = (title_g.size().x + sign).max(line2_g.size().x).max(hint_g.size().x);
     let pad = 9.0;
     let h = (face + fan * (layers - 1) as f32).max(title_g.size().y + line2_g.size().y + hint_g.size().y + 6.0) + pad * 2.0;
@@ -502,7 +618,12 @@ fn draw_card(painter: &egui::Painter, icons: &mut crate::icons::Icons, s: &Sessi
     let total = title_g.size().y + line2_g.size().y + hint_g.size().y + 4.0;
     let mut y = r.center().y - total / 2.0;
     if let Some(l) = look {
-        draw_sign(painter, pos2(x + 8.0, y + title_g.size().y / 2.0), 8.0, l, dark);
+        let c = pos2(x + 10.0, y + title_g.size().y / 2.0);
+        draw_sign(painter, c, 8.0, l, dark);
+        // The folder under the pointer is about to open: a ring fills round the sign.
+        if let Some(t) = offer.and_then(|o| o.ring).filter(|t| *t > 0.05) {
+            draw_ring(painter, c, 10.5, t, l.colour(dark));
+        }
     }
     let th = title_g.size().y;
     painter.galley(pos2(x + sign, y), title_g, if look.is_some_and(|l| !l.accepts()) { look.unwrap().colour(dark) } else { pal.strong });
@@ -532,6 +653,9 @@ fn draw_pill(painter: &egui::Painter, icons: &mut crate::icons::Icons, s: &Sessi
     }
     if let Some(f) = s.faces.first() {
         draw_face(painter, icons, f, Rect::from_min_size(pos2(r.left() + 6.0, r.center().y - icon / 2.0), Vec2::splat(icon)), dark, false);
+    }
+    if let Some(t) = offer.and_then(|o| o.ring).filter(|t| *t > 0.05) {
+        draw_ring(painter, pos2(r.left() + 6.0 + icon / 2.0, r.center().y), icon / 2.0 + 3.0, t, Color32::WHITE);
     }
     painter.galley(pos2(r.left() + 6.0 + icon + 6.0, r.center().y - g.size().y / 2.0), g, Color32::WHITE);
 }
@@ -591,6 +715,21 @@ mod tests {
         assert_eq!(t, "Cannot move a folder into itself");
         let (l, t, _) = wording(&items, &dirs, Path::new("/srv"), Verdict::Locked);
         assert_eq!((l, t.as_str()), (Look::Locked, "Destination is read-only"));
+    }
+
+    #[test]
+    fn held_folders_open_once() {
+        let mut d = Drag::default();
+        let a = Path::new("/x/a");
+        assert_eq!(d.hold(a, 10.0), 0.0);
+        assert!(d.hold(a, 10.4) < 1.0 && d.take_open().is_none());
+        assert_eq!(d.hold(a, 10.0 + SPRING), 1.0);
+        assert_eq!(d.take_open().as_deref(), Some(a));
+        // Still held there: it doesn't open again.
+        d.hold(a, 12.0);
+        assert!(d.take_open().is_none());
+        // Another folder starts over.
+        assert_eq!(d.hold(Path::new("/x/b"), 12.1), 0.0);
     }
 
     #[test]

@@ -1025,7 +1025,7 @@ impl App {
             }
             if picks.drop.is_none() && !self.files.drop_claimed {
                 let dest = self.full_path(&folder);
-                if let Some((items, dest, op)) = self.folder_drop_as(ui, &empty, &dest, true) {
+                if let Some((items, dest, op)) = self.folder_drop_as(ui, &empty, &dest, drag::Target::Background) {
                     picks.drop = Some((items, dest, op == dnd::DropOp::Copy));
                 }
             }
@@ -1062,7 +1062,10 @@ impl App {
         if let Some((p, m)) = picks.select {
             self.click_select(p, m, order);
         }
-        if let Some(p) = picks.go {
+        // A folder held under dragged items opened by itself.
+        if let Some(p) = self.drag.take_open().and_then(|d| self.tree_path_of(&d)) {
+            self.browse_to(p);
+        } else if let Some(p) = picks.go {
             self.browse_to(p);
         }
         if let Some(p) = picks.open {
@@ -1131,7 +1134,7 @@ impl App {
                     }
                 });
                 let dest = if on { self.full_path(&self.browser.folder) } else { self.browser.tabs[i].folder.clone() };
-                if let Some((items, dest, op)) = self.folder_drop(ui, &resp, &dest) {
+                if let Some((items, dest, op)) = self.folder_drop_as(ui, &resp, &dest, drag::Target::Tab) {
                     picks.drop = Some((items, dest, op == dnd::DropOp::Copy));
                 }
                 if n > 1 {
@@ -1643,6 +1646,7 @@ impl App {
         }
         ui.spacing_mut().item_spacing.y = 0.0;
         let out = area.show_rows(ui, ROW, order.len(), |ui, range| {
+            drag::edge_scroll(ui);
             for r in range {
                 let i = order[r];
                 let n = &folder.children[i as usize];
@@ -1838,6 +1842,7 @@ impl App {
         }
         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
         let out = area.show_rows(ui, CELL_H, rows, |ui, range| {
+            drag::edge_scroll(ui);
             for row in range {
                 let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), CELL_H), Sense::hover());
                 for c in 0..per_row {
@@ -1930,7 +1935,7 @@ impl App {
                     cui.set_clip_rect(col_rect.intersect(ui.clip_rect()));
                     ui.painter().vline(col_rect.right(), col_rect.y_range(), ui.visuals().widgets.noninteractive.bg_stroke);
                     let dest = self.full_path(folder_path);
-                    if let Some((items, dest, op)) = self.folder_drop_as(ui, &col_resp, &dest, true) {
+                    if let Some((items, dest, op)) = self.folder_drop_as(ui, &col_resp, &dest, drag::Target::Background) {
                         picks.drop = Some((items, dest, op == dnd::DropOp::Copy));
                     }
                     if order.is_empty() {
@@ -1945,6 +1950,7 @@ impl App {
                     }
                     cui.spacing_mut().item_spacing.y = 0.0;
                     area.show_rows(&mut cui, ROW, order.len(), |ui, range| {
+                        drag::edge_scroll(ui);
                         for r in range {
                             let i = order[r];
                             let n = &folder.children[i as usize];

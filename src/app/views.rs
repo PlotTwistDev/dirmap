@@ -452,6 +452,7 @@ impl App {
         let mut drops: Vec<(egui::Response, PathBuf)> = Vec::new();
         let order = &side.order;
         area.show_rows(ui, row_h, order.len(), |ui, range| {
+            drag::edge_scroll(ui);
             for r in range {
                 let e = &l.entries[order[r] as usize];
                 let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
@@ -544,6 +545,7 @@ impl App {
         let mut drops: Vec<(egui::Response, PathBuf)> = Vec::new();
         let cell_h = STRIP_H - 14.0;
         let out = area.show_viewport(&mut strip_ui, |ui, vp| {
+            drag::edge_scroll(ui);
             ui.set_min_size(vec2(n as f32 * STRIP_CELL, cell_h));
             let origin = ui.max_rect().min;
             let first = (vp.min.x / STRIP_CELL).floor().max(0.0) as usize;
