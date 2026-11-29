@@ -182,6 +182,7 @@ your own.
 | **Auto-Audition videos** <!-- setting:audition_video --> | Off | The same for videos. |
 | **Auto-Audition delay** <!-- setting:audition_delay_ms --> | 150 ms | How long a file must stay selected before it plays, so holding an arrow key down plays only the file you stop on. |
 | **Preview volume** <!-- setting:preview_volume --> | Full | The volume of sounds in the preview pane, Quick Look and on map tiles, set with the volume control in the sound preview and kept from file to file and between runs. |
+| **When a sound ends** <!-- setting:play_after --> | Stop | **Stop**; **Play All** goes on to the next file Previous and Next would go to and plays it, stopping after the last; **Loop Folder** goes back to the first after the last; **Shuffle** plays them in a random order, each once before any plays again. Also the menu beside the loop button in the sound preview. |
 | **Quick Look Spacebar Behaviour** <!-- setting:space_mode --> | Media-aware | **Media-aware**: in Quick Look, Space plays and pauses sounds and videos and closes Quick Look for other files; Escape always closes it. **Classic**: Space always closes Quick Look, and K plays and pauses. |
 | **Filmstrip** <!-- setting:video_strip --> | On | Frames from across a video under its preview; click one to play from there. |
 | **Better video pictures** <!-- setting:video_better_poster --> | On | When a video's first frame is black or a fade, shows the most telling of a few frames from across it instead. |
