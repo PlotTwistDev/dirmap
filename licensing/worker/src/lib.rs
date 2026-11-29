@@ -71,6 +71,10 @@ pub struct Config {
     /// Cloudflare account ID and an API token with Account Analytics: Read, to import estimated
     /// downloads from R2's own analytics (`CF_ACCOUNT_ID`, `CF_ANALYTICS_TOKEN`). Optional.
     pub analytics: Option<AnalyticsConfig>,
+    /// Lets the release workflow announce a release (`RELEASE_TOKEN`, a secret of at least 32
+    /// characters, also kept as a GitHub Actions secret). `None`: only the admin site can, and
+    /// `POST /v1/admin/release` answers 404.
+    pub release_token: Option<String>,
 }
 
 pub struct AnalyticsConfig {

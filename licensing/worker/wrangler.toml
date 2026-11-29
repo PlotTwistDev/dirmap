@@ -24,13 +24,12 @@ database_id = "b01b063e-a888-42f5-b762-0a9641673844"
 migrations_dir = "migrations"
 
 # Download statistics (SETUP.md step 9b): the database the downloads Worker (dl.filescape.app)
-# writes. Only the admin site's Downloads pages read it; licensing never does. Uncomment once
-# `wrangler d1 create filescape-downloads` has given you its ID. Until then the Downloads pages
-# say statistics aren't connected and everything else works as before.
-# [[d1_databases]]
-# binding = "DL"
-# database_name = "filescape-downloads"
-# database_id = "PASTE-THE-ID-HERE"
+# writes. Only the admin site's Downloads pages read it; licensing never does. Without this
+# binding the Downloads pages say statistics aren't connected and everything else works as before.
+[[d1_databases]]
+binding = "DL"
+database_name = "filescape-downloads"
+database_id = "412dc5e2-b8b7-4ddd-bed5-8a8168cca50e"
 
 [vars]
 # "live" (the Filescape product is on the live account); "sandbox" for a Paddle sandbox account.

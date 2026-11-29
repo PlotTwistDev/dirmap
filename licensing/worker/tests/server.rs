@@ -170,6 +170,7 @@ fn world() -> World {
             contact: ContactConfig { notify_to: Some("owner@example.net".into()), turnstile_secret: None },
             admin_owners: Vec::new(),
             analytics: None,
+            release_token: None,
         },
         now: Cell::new(T0),
     }
@@ -757,6 +758,45 @@ fn customers_sign_in_with_an_emailed_link_and_release_computers() {
     let t: String = body[i..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
     w.now.set(T0 + 2 * DAY + 16 * 60);
     assert!(acc("POST", "/signin", "", &format!("t={t}")).body.contains("expired"));
+}
+
+#[test]
+fn the_release_workflow_announces_with_its_token_only() {
+    let mut w = world();
+    let form = format!("version=v0.4.0&released_at={}&notes_url=https%3A%2F%2Ffilescape.app%2Fwhats-new", T0 - 600);
+    let post = |w: &World, auth: Option<&str>, body: &str| {
+        let h = auth.map(|a| format!("Bearer {a}"));
+        let headers: Vec<(&str, &str)> = h.as_deref().map(|h| vec![("authorization", h)]).unwrap_or_default();
+        w.call("POST", "api.filescape.app", "/v1/admin/release", &headers, body)
+    };
+    // No RELEASE_TOKEN set: the endpoint doesn't exist.
+    assert_eq!(post(&w, Some("anything"), &form).status, 404);
+    let token = "t".repeat(40);
+    w.cfg.release_token = Some(token.clone());
+    assert_eq!(post(&w, None, &form).status, 401);
+    assert_eq!(post(&w, Some("wrong"), &form).status, 401);
+    assert_eq!(post(&w, Some(&format!("{token}x")), &form).status, 401);
+    assert_eq!(w.call("GET", "api.filescape.app", "/v1/release", &[], "").status, 404, "nothing announced by refused calls");
+    // The same checks as the admin form.
+    let r = post(&w, Some(&token), "version=0.4.0&released_at=2030-01-01");
+    assert_eq!(r.status, 400);
+    assert!(r.body.contains("future"), "{}", r.body);
+    // Listing only, then announcing.
+    let r = post(&w, Some(&token), &format!("{form}&list_only=1"));
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(r.body.contains("\"announced\":false"));
+    assert_eq!(w.call("GET", "api.filescape.app", "/v1/release", &[], "").status, 404);
+    let r = post(&w, Some(&token), &form);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(r.body.contains("\"version\":\"0.4.0\""), "{}", r.body);
+    let r = w.call("GET", "api.filescape.app", "/v1/release", &[], "");
+    assert_eq!(r.status, 200);
+    let env: filescape_licence::sign::Envelope = serde_json::from_value(serde_json::from_str::<serde_json::Value>(&r.body).unwrap()["release"].clone()).unwrap();
+    let m: filescape_licence::release::ReleaseManifest = w.verifier().verify(&env, Purpose::Release).unwrap();
+    assert_eq!((m.version.as_str(), m.released_at), ("0.4.0", T0 - 600));
+    // It's recorded as the workflow's doing, like any other setting change.
+    assert!(w.call("GET", "localhost", "/admin/releases", &[], "").body.contains("0.4.0"));
+    assert_eq!(w.call("GET", "api.filescape.app", "/v1/admin/release", &[], "").status, 405);
 }
 
 #[test]
