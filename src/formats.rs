@@ -264,7 +264,7 @@ pub static FORMATS: &[Format] = &[
     Format { id: "exr", name: "OpenEXR image", category: Category::LinearPicture, exts: &["exr"] },
     Format { id: "hdr", name: "Radiance HDR image", category: Category::LinearPicture, exts: &["hdr"] },
     Format { id: "svg", name: "SVG drawing", category: Category::Drawing, exts: &["svg", "svgz"] },
-    Format { id: "font", name: "Font", category: Category::Font, exts: &["ttf", "otf", "ttc", "otc"] },
+    Format { id: "font", name: "Font", category: Category::Font, exts: &["ttf", "otf", "ttc", "otc", "woff", "woff2"] },
     Format { id: "markdown", name: "Markdown", category: Category::Text, exts: &["md", "markdown"] },
     Format {
         id: "text",
@@ -383,7 +383,7 @@ pub fn sniff(head: &[u8]) -> Option<&'static Format> {
         "exr"
     } else if at(0, b"#?RADIANCE") || at(0, b"#?RGBE") {
         "hdr"
-    } else if at(0, b"\0\x01\0\0") || at(0, b"OTTO") || at(0, b"ttcf") || at(0, b"true") {
+    } else if at(0, b"\0\x01\0\0") || at(0, b"OTTO") || at(0, b"ttcf") || at(0, b"true") || at(0, b"wOFF") || at(0, b"wOF2") {
         "font"
     } else if at(36, b"acsp") {
         "icc"

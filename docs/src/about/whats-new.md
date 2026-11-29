@@ -27,6 +27,12 @@ Released 28 November 2026.
   offsets, hexadecimal and characters, with **Text inside** listing the readable text found in them.
   See [Quick Look and the preview pane](../views/file-manager.md#quick-look-and-the-preview-pane).
 
+### Web fonts
+
+- WOFF and WOFF2 web fonts (`.woff`, `.woff2`) now show a specimen like any other font, in the
+  preview, Icons view and on map tiles. The details say how small the web font is packed compared
+  with the font inside it.
+
 ### Colour LUTs
 
 - Colour look-up tables now preview like Apple's `.scube` colour cubes: a test picture before and

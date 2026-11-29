@@ -675,7 +675,10 @@ fn load(path: &Path, kind: Kind, size: u64) -> Content {
                 info: s.about.line(),
                 poster: true,
                 source: None,
-                facts: Vec::new(),
+                facts: match s.about.packed {
+                    Some((kind, packed)) => vec![("Web font", format!("{kind}, packed to {} ({}% of the font's {})", crate::scan::human(packed as u64), (packed * 100).checked_div(s.about.unpacked).unwrap_or(0), crate::scan::human(s.about.unpacked as u64)))],
+                    None => Vec::new(),
+                },
             },
             Err(e) => Content::Error(e),
         },
