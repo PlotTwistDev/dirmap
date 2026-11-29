@@ -27,6 +27,15 @@ Released 28 November 2026.
   offsets, hexadecimal and characters, with **Text inside** listing the readable text found in them.
   See [Quick Look and the preview pane](../views/file-manager.md#quick-look-and-the-preview-pane).
 
+### Colour LUTs
+
+- Colour look-up tables now preview like Apple's `.scube` colour cubes: a test picture before and
+  after, slices through the cube, and **Export as .cube**. Read: Adobe and DaVinci Resolve `.cube`
+  (3D and 1D), Autodesk `.3dl`, Sony Imageworks `.spi1d` and `.spi3d`, Cinespace `.csp`, the
+  16-bit `.3dlut` cubes that camera makers' log-to-video conversions ship as, and Apple's
+  compressed `.zcube` cubes. The details give the format, size, precision and input and output
+  ranges. A 1D LUT is shown as the cube it makes.
+
 ### Property lists, JSON and strings tables
 
 - Property lists (XML and binary), `.stringsdict` files, JSON and XML now open as a **Tree** of keys

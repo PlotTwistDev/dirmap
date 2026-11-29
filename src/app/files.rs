@@ -3775,11 +3775,11 @@ impl App {
         }
     }
 
-    /// The preview's Export as .cube button for an Apple colour cube (.scube) on this computer:
+    /// The preview's Export as .cube button for a colour LUT that isn't a .cube already, on this computer:
     /// saves it as a standard .cube LUT that video and photo apps load. Nothing for other files.
     pub(super) fn export_cube_button(&mut self, ui: &mut egui::Ui, path: &Path) {
         use crate::kit::{self, Icon};
-        let ok = super::preview::kind_of(&path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()) == super::preview::Kind::Lut && !archive::inside(path) && !remote::is_remote(path);
+        let ok = super::preview::kind_of(&path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()) == super::preview::Kind::Lut && !path.extension().is_some_and(|x| x.eq_ignore_ascii_case("cube")) && !archive::inside(path) && !remote::is_remote(path);
         if !ok || !kit::button(ui, kit::Kind::Secondary, Some(Icon::Palette), "Export as .cube").on_hover_text("Save it as a .cube LUT, for DaVinci Resolve, Premiere, Final Cut, Photoshop and other apps").clicked() {
             return;
         }
