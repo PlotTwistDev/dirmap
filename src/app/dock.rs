@@ -482,6 +482,9 @@ impl App {
                         self.map.frame_path(&tree, &sel, &feel);
                     }
                 });
+                if treemap {
+                    self.focus_menu_button(ui);
+                }
                 ui.add_enabled_ui(treemap, |ui| {
                     if kit::icon_button(ui, Icon::Home, "Whole folder: back to the full view (Home over the map)").clicked() {
                         self.map.reset(&feel);
@@ -799,6 +802,9 @@ impl App {
                     if is_dir { (disk.clone(), None) } else { (disk.parent().map(Path::to_path_buf).unwrap_or_default(), disk.file_name().map(|n| n.to_string_lossy().into())) };
                 self.files.reveal(dir, name.into_iter().collect());
                 ui.close();
+            }
+            if !self.files.prefs.dock.sunburst {
+                ui.menu_button(style::mi("Map Focus"), |ui| self.focus_items(ui, Some(target.clone())));
             }
             self.tile_menu(ui, &disk, is_dir);
         });

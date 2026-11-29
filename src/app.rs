@@ -67,6 +67,7 @@ mod livescan;
 mod rails;
 mod viz;
 mod appmap;
+mod focusui;
 pub(crate) mod style;
 use files::Workspace;
 
@@ -265,6 +266,8 @@ pub struct App {
     /// (paths from the scan root), so clicking a tag zooms into its folder.
     map_tags: Vec<(Rect, Vec<u32>)>,
     selected: Option<Vec<u32>>,
+    /// Lock Focus: the item the map keeps in view when it changes shape (path in the shown tree).
+    focus_lock: Option<Vec<u32>>,
     reveal: bool,
     zoom: Vec<u32>,
     sort: SortBy,
@@ -438,6 +441,7 @@ impl App {
             colors_style: TileStyle::default(),
             map_tags: Vec::new(),
             selected: None,
+            focus_lock: None,
             reveal: false,
             zoom: Vec::new(),
             sort: SortBy::Size,
@@ -654,6 +658,7 @@ impl App {
         self.tree = Some(tree);
         self.scan_secs = secs;
         self.selected = None;
+        self.focus_lock = None;
         self.zoom.clear();
         self.highlight_ext.clear();
         self.map.clear();
@@ -2420,7 +2425,8 @@ impl App {
         let feel = self.feel();
         self.update_map_paint();
         // Kept in view first when the map changes shape.
-        self.map.set_focus_hints(None, self.selected.as_deref());
+        let pin = self.checked_focus_lock(&tree);
+        self.map.set_focus_hints(pin.as_deref(), self.selected.as_deref());
         self.map.sync(&ctx, &tree, &self.zoom, bounds, &feel);
 
         // ---- input: everything goes through the one camera ----
@@ -2533,10 +2539,10 @@ impl App {
                 self.map.zoom_out(&tree, &feel);
             }
             if back {
-                self.map.back(&feel);
+                self.map.back(&tree, &feel);
             }
             if forward {
-                self.map.forward(&feel);
+                self.map.forward(&tree, &feel);
             }
             if home {
                 self.map.reset(&feel);
@@ -2708,6 +2714,7 @@ impl App {
             painter.rect_filled(chip, 4.0, Color32::from_black_alpha(150));
             painter.galley_with_override_text_color(chip.min + vec2(7.0, 3.0), g, Color32::from_white_alpha(225));
         }
+        self.draw_focus_lock(ui, &painter, &tree, bounds, zoom > 1.05 && !self.map_in_dock);
         if std::env::var_os("DIRMAP_PROFILE").is_some() {
             let text = format!(
                 "{} · zoom ×{:.1} · frame {:.2} ms CPU · last build {:.1} ms",
