@@ -245,6 +245,9 @@ point at dl.filescape.app after it exists):
    ```
    npx wrangler@4 d1 migrations apply filescape-downloads --remote
    ```
+   Run the same `migrations apply` again whenever `licensing/downloads/migrations` gains a file
+   (0002 adds country, referring site and page), before deploying. Until it's applied, downloads
+   are still counted, just without where they came from, and the admin page says so.
 2. Deploy the downloads Worker (this also creates dl.filescape.app):
    ```
    npx wrangler@4 deploy

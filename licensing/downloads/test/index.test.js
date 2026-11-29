@@ -3,16 +3,17 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import { handler as worker, parseLink, channelOf, kindOf, sourceOf, isResume, record, _reset } from "../src/lib.js";
+import { handler as worker, parseLink, channelOf, kindOf, sourceOf, referrerOf, countryOf, isResume, record, _reset } from "../src/lib.js";
 import entry from "../src/index.js";
 
-const MIGRATION = readFileSync(new URL("../migrations/0001_downloads.sql", import.meta.url), "utf8");
+const MIGRATION_1 = readFileSync(new URL("../migrations/0001_downloads.sql", import.meta.url), "utf8");
+const MIGRATION = MIGRATION_1 + readFileSync(new URL("../migrations/0002_where_from.sql", import.meta.url), "utf8");
 const CHROME = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 /** D1's prepare/bind/run/all over node:sqlite. */
-function d1(fail = false) {
+function d1(fail = false, migration = MIGRATION) {
   const db = new DatabaseSync(":memory:");
-  db.exec(MIGRATION);
+  db.exec(migration);
   return {
     raw: db,
     prepare(sql) {
@@ -46,8 +47,10 @@ function env({ fail = false, version = "0.3.0", objects = { "latest/macos": "e1"
   };
 }
 
-function req(path, headers = {}, method = "GET") {
-  return new Request(`https://dl.filescape.app${path}`, { method, headers: { "user-agent": CHROME, "cf-connecting-ip": "203.0.113.9", ...headers } });
+function req(path, headers = {}, method = "GET", cf = undefined) {
+  const r = new Request(`https://dl.filescape.app${path}`, { method, headers: { "user-agent": CHROME, "cf-connecting-ip": "203.0.113.9", ...headers } });
+  if (cf) Object.defineProperty(r, "cf", { value: cf });
+  return r;
 }
 
 import { beforeEach } from "node:test";
@@ -180,4 +183,37 @@ test("one client hammering a link stops being recorded", async () => {
 
 test("the Worker's main module exports only its handler", () => {
   assert.equal(typeof entry.fetch, "function");
+});
+
+test("where a download came from: country and referring page, nothing personal", async () => {
+  const ref = (r) => referrerOf(req("/macos", r === undefined ? {} : { referer: r }));
+  assert.deepEqual(ref("https://www.reddit.com/r/macapps/comments/1abc2d/filescape_a_disk_map/?utm_source=share&user=bob#c"), { host: "reddit.com", path: "/r/macapps/comments/1abc2d/filescape_a_disk_map" });
+  assert.deepEqual(ref("https://www.producthunt.com/"), { host: "producthunt.com", path: null });
+  assert.deepEqual(ref("https://m.youtube.com/watch?v=abc"), { host: "youtube.com", path: "/watch" });
+  assert.deepEqual(ref("https://example.com/users/bob@example.com/links"), { host: "example.com", path: null });
+  assert.deepEqual(ref("https://example.com/share/abcdefghijklmnopqrstuvwxyz0123456789"), { host: "example.com", path: null });
+  assert.deepEqual(ref("android-app://com.reddit.frontpage/"), { host: "com.reddit.frontpage", path: null });
+  assert.deepEqual(ref("javascript:alert(1)"), { host: null, path: null });
+  assert.deepEqual(ref("not a url"), { host: null, path: null });
+  assert.deepEqual(ref(undefined), { host: null, path: null });
+  assert.equal(ref("https://example.com/" + "a/".repeat(100)).path.length, 120);
+
+  assert.equal(countryOf(req("/macos", {}, "GET", { country: "GB" })), "GB");
+  assert.equal(countryOf(req("/macos", {}, "GET", { country: "T1" })), "T1");
+  assert.equal(countryOf(req("/macos", {}, "GET", { country: "<script>" })), null);
+  assert.equal(countryOf(req("/macos")), null);
+
+  const e = env();
+  await call(e, req("/windows", { referer: "https://www.reddit.com/r/windows/comments/9x/post/?share_id=abc" }, "GET", { country: "DE" }));
+  const r = e.DB.raw.prepare("SELECT source, country, ref_host, ref_path FROM dl_events").get();
+  assert.deepEqual({ ...r }, { source: "referral", country: "DE", ref_host: "reddit.com", ref_path: "/r/windows/comments/9x/post" });
+  assert.ok(!JSON.stringify(r).includes("share_id"));
+});
+
+test("before migration 0002 downloads are still counted, without where from", async () => {
+  const e = env();
+  e.DB = d1(false, MIGRATION_1);
+  const { rows } = await call(e, req("/macos", { referer: "https://news.ycombinator.com/item" }, "GET", { country: "US" }));
+  assert.equal(rows[0].ref_host, "news.ycombinator.com");
+  assert.equal(e.DB.raw.prepare("SELECT COUNT(*) AS n FROM dl_events").get().n, 1);
 });

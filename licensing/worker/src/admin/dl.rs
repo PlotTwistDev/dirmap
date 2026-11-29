@@ -60,11 +60,33 @@ fn label(dim: &str, key: &str) -> String {
         ("source", "docs") => "Help Centre",
         ("source", "referral") => "Another website",
         ("source", "direct") => "Direct (no referrer)",
+        ("country", c) => return country_name(c),
+        ("ref_host", h) => return h.to_string(),
         ("package", "tar.gz") => ".tar.gz",
         ("package", p) => return p.to_ascii_uppercase().replace("APPIMAGE", "AppImage"),
         _ => key,
     };
     s.to_string()
+}
+
+/// A country's name from its two-letter code (as Cloudflare gives it), with the code.
+fn country_name(code: &str) -> String {
+    const NAMES: &[(&str, &str)] = &[
+        ("AE", "United Arab Emirates"), ("AR", "Argentina"), ("AT", "Austria"), ("AU", "Australia"), ("BD", "Bangladesh"), ("BE", "Belgium"),
+        ("BG", "Bulgaria"), ("BR", "Brazil"), ("BY", "Belarus"), ("CA", "Canada"), ("CH", "Switzerland"), ("CL", "Chile"), ("CN", "China"),
+        ("CO", "Colombia"), ("CZ", "Czechia"), ("DE", "Germany"), ("DK", "Denmark"), ("EE", "Estonia"), ("EG", "Egypt"), ("ES", "Spain"),
+        ("FI", "Finland"), ("FR", "France"), ("GB", "United Kingdom"), ("GR", "Greece"), ("HK", "Hong Kong"), ("HR", "Croatia"), ("HU", "Hungary"),
+        ("ID", "Indonesia"), ("IE", "Ireland"), ("IL", "Israel"), ("IN", "India"), ("IR", "Iran"), ("IS", "Iceland"), ("IT", "Italy"), ("JP", "Japan"),
+        ("KE", "Kenya"), ("KR", "South Korea"), ("KZ", "Kazakhstan"), ("LT", "Lithuania"), ("LU", "Luxembourg"), ("LV", "Latvia"), ("MA", "Morocco"),
+        ("MX", "Mexico"), ("MY", "Malaysia"), ("NG", "Nigeria"), ("NL", "Netherlands"), ("NO", "Norway"), ("NZ", "New Zealand"), ("PE", "Peru"),
+        ("PH", "Philippines"), ("PK", "Pakistan"), ("PL", "Poland"), ("PT", "Portugal"), ("RO", "Romania"), ("RS", "Serbia"), ("RU", "Russia"),
+        ("SA", "Saudi Arabia"), ("SE", "Sweden"), ("SG", "Singapore"), ("SI", "Slovenia"), ("SK", "Slovakia"), ("TH", "Thailand"), ("TR", "Türkiye"),
+        ("TW", "Taiwan"), ("UA", "Ukraine"), ("US", "United States"), ("VN", "Vietnam"), ("ZA", "South Africa"), ("T1", "Tor network"), ("XX", "Unknown"),
+    ];
+    match NAMES.iter().find(|(c, _)| *c == code) {
+        Some((_, n)) => format!("{n} ({code})"),
+        None => code.to_string(),
+    }
 }
 
 fn pct(n: i64, of: i64) -> String {
@@ -140,6 +162,11 @@ fn line_chart_labelled(xs: &[String], series: &[(String, &str, Vec<i64>)], capti
 /// Horizontal bars with the number and share, largest first. `requests`: rank by requests rather
 /// than estimated downloads (for the kinds of request, where most aren't downloads).
 fn bars(dim: &str, slices: &[Slice], requests: bool) -> String {
+    bars_linked(dim, slices, requests, None)
+}
+
+/// Bars whose names link somewhere (to the overview filtered to that value).
+fn bars_linked(dim: &str, slices: &[Slice], requests: bool, href: Option<&dyn Fn(&str) -> String>) -> String {
     if slices.is_empty() {
         return "<p class=\"mute\">Nothing yet.</p>".into();
     }
@@ -151,9 +178,12 @@ fn bars(dim: &str, slices: &[Slice], requests: bool) -> String {
         let v = val(&s.count);
         let colour = if dim == "os" { os_colour(&s.key) } else { "var(--s1)" };
         let other = if requests { format!("{} estimated downloads", s.count.genuine) } else { format!("{} requests", s.count.requests) };
+        let name = match href {
+            Some(h) if s.key != "unknown" => format!("<a href=\"{}\">{}</a>", esc(&h(&s.key)), esc(&label(dim, &s.key))),
+            _ => esc(&label(dim, &s.key)),
+        };
         out.push_str(&format!(
-            "<div title=\"{}: {v} ({other})\"><span>{}</span><span><b>{v}</b> <small>{}</small></span><span class=\"track\"><i style=\"width:{:.1}%;background:{colour}\"></i></span></div>",
-            esc(&label(dim, &s.key)),
+            "<div title=\"{}: {v} ({other})\"><span>{name}</span><span><b>{v}</b> <small>{}</small></span><span class=\"track\"><i style=\"width:{:.1}%;background:{colour}\"></i></span></div>",
             esc(&label(dim, &s.key)),
             pct(v, total),
             v as f64 * 100.0 / max as f64,
@@ -210,7 +240,7 @@ async fn overview_body<D: Db, N: Net>(cx: &Ctx<'_, D, N>, a: &A<'_>, req: &Req, 
     let (oss, archs, versions, channels) = (choices("os").await?, choices("arch").await?, choices("version").await?, choices("channel").await?);
     body.push_str(&format!(
         "<form method=\"get\" action=\"{b}/downloads\" class=\"card row\"><label>From<input type=\"date\" name=\"from\" value=\"{}\"></label><label>To<input type=\"date\" name=\"to\" value=\"{}\"></label>\
-         <label>System{}</label><label>Architecture{}</label><label>Version{}</label><label>Channel{}</label><button class=\"primary\">Show</button>\
+         <label>System{}</label><label>Architecture{}</label><label>Version{}</label><label>Channel{}</label>{}<button class=\"primary\">Show</button>\
          <span class=\"mute\" style=\"font-size:13px\">{}</span></form>",
         esc(&f.from),
         esc(&f.to),
@@ -218,12 +248,32 @@ async fn overview_body<D: Db, N: Net>(cx: &Ctx<'_, D, N>, a: &A<'_>, req: &Req, 
         select("arch", "arch", &archs, &f.arch),
         select("version", "version", &versions, &f.version),
         select("channel", "channel", &channels, &f.channel),
+        [("source", &f.source), ("country", &f.country), ("site", &f.site)]
+            .iter()
+            .filter_map(|(k, v)| v.as_ref().map(|v| format!("<input type=\"hidden\" name=\"{k}\" value=\"{}\">", esc(v))))
+            .collect::<String>(),
         [(7, "7 days"), (30, "30 days"), (90, "90 days"), (365, "12 months")]
             .iter()
             .map(|(n, l)| format!("<a href=\"{b}/downloads?from={}&to={}\">{l}</a>", iso_day(cx.now - (n - 1) * DAY), iso_day(cx.now)))
             .collect::<Vec<_>>()
             .join(" · "),
     ));
+    let narrowed: Vec<String> = [("source", "Source", &f.source), ("country", "Country", &f.country), ("ref_host", "Referring site", &f.site)]
+        .iter()
+        .filter_map(|(dim, name, v)| {
+            let v = v.as_ref()?;
+            let mut without = f.clone();
+            match *dim {
+                "source" => without.source = None,
+                "country" => without.country = None,
+                _ => without.site = None,
+            }
+            Some(format!("{name}: <b>{}</b> <a href=\"{b}/downloads?{}\" title=\"Show all\">✕</a>", esc(&label(dim, v)), esc(&without.query())))
+        })
+        .collect();
+    if !narrowed.is_empty() {
+        body.push_str(&format!("<p>Showing only {}</p>", narrowed.join(" &nbsp; ")));
+    }
 
     let growth = match o.growth() {
         Some(g) if g >= 0 => format!("<small class=\"up\">↑ {g}% vs the {} days before</small>", f.days()),
@@ -273,10 +323,17 @@ async fn overview_body<D: Db, N: Net>(cx: &Ctx<'_, D, N>, a: &A<'_>, req: &Req, 
         let title = dl::DIMENSIONS.iter().find(|(c, _)| *c == dim).map(|(_, t)| *t).unwrap_or(dim);
         let slices: Vec<Slice> = if dim == "campaign" { slices.into_iter().filter(|s| s.key != "unknown").collect() } else { slices };
         let extra = if dim == "campaign" { format!(" <a style=\"font-size:13px;font-weight:400\" href=\"{b}/downloads/campaigns\">Manage</a>") } else { String::new() };
-        body.push_str(&format!("<div><h3>By {}{extra}</h3>{}</div>", title.to_lowercase(), bars(dim, &slices, false)));
+        let link = |k: &str| {
+            let mut g = f.clone();
+            g.source = Some(k.to_string());
+            format!("{b}/downloads?{}", g.query())
+        };
+        let href: Option<&dyn Fn(&str) -> String> = if dim == "source" { Some(&link) } else { None };
+        body.push_str(&format!("<div><h3>By {}{extra}</h3>{}</div>", title.to_lowercase(), bars_linked(dim, &slices, false, href)));
     }
     let kinds = cx.dl_breakdown(f, "kind").await?;
     body.push_str(&format!("<div><h3>All requests, by kind</h3><p class=\"mute\" style=\"margin:0 0 8px;font-size:13px\">Counted by requests, so you can see what was left out.</p>{}</div></div>", bars("kind", &kinds, true)));
+    body.push_str(&where_from(cx, b, f).await);
 
     // Licensing and sales over the same range.
     let c = cx.dl_commercial(f).await?;
@@ -339,6 +396,76 @@ async fn overview_body<D: Db, N: Net>(cx: &Ctx<'_, D, N>, a: &A<'_>, req: &Req, 
     Ok(body)
 }
 
+/// Countries, referring sites and pages. Left out (with a note) until migration 0002 is applied.
+async fn where_from<D: Db, N: Net>(cx: &Ctx<'_, D, N>, b: &str, f: &Filter) -> String {
+    let (Ok(countries), Ok(sites), Ok(pages), Ok(by_source)) =
+        (cx.dl_breakdown(f, "country").await, cx.dl_breakdown(f, "ref_host").await, cx.dl_pages(f, 25).await, cx.dl_source_countries(f).await)
+    else {
+        return "<h2>Where downloads come from</h2><p class=\"mute\">Countries and referring sites appear once the downloads database has migration 0002 (see SETUP.md, step 9b).</p>".into();
+    };
+    let mut out = String::from(
+        "<h2>Where downloads come from</h2><p class=\"mute\">Countries are the ones Cloudflare gives each request; no address is kept. Referring sites come from the browser, and most sites only send their name, not the page, so a page list is only for sites that send it. For a particular post, a <a href=\"",
+    );
+    out.push_str(&format!(
+        "{b}/downloads/campaigns\">campaign link</a> is the reliable way. Click a name to see everything else for it. Recorded from 29 November 2026.</p><div class=\"grid2\">"
+    ));
+    let country_link = |k: &str| {
+        let mut g = f.clone();
+        g.country = Some(k.to_string());
+        format!("{b}/downloads?{}", g.query())
+    };
+    let site_link = |k: &str| {
+        let mut g = f.clone();
+        g.site = Some(k.to_string());
+        format!("{b}/downloads?{}", g.query())
+    };
+    let countries: Vec<Slice> = countries.into_iter().filter(|s| s.key != "unknown").collect();
+    let sites: Vec<Slice> = sites.into_iter().filter(|s| s.key != "unknown").collect();
+    out.push_str(&format!("<div><h3>By country</h3>{}</div>", bars_linked("country", &countries, false, Some(&country_link))));
+    out.push_str(&format!("<div><h3>By referring site</h3>{}</div></div>", bars_linked("ref_host", &sites, false, Some(&site_link))));
+
+    out.push_str("<h3>Pages on other sites that sent downloads</h3>");
+    if pages.is_empty() {
+        out.push_str("<p class=\"mute\">None yet with a page.</p>");
+    } else {
+        out.push_str("<div class=\"scroll\"><table><tr><th>Page</th><th>Estimated downloads</th><th>Requests</th></tr>");
+        for (host, path, c) in &pages {
+            let url = format!("https://{host}{path}");
+            out.push_str(&format!(
+                "<tr><td><a href=\"{}\" rel=\"noreferrer noopener\" target=\"_blank\">{}</a></td><td>{}</td><td>{}</td></tr>",
+                esc(&url),
+                esc(&format!("{host}{path}")),
+                c.genuine,
+                c.requests
+            ));
+        }
+        out.push_str("</table></div>");
+    }
+
+    // Top three countries for each source (and each referring site).
+    let mut groups: Vec<(String, i64, Vec<(String, Count)>)> = Vec::new();
+    for (k, country, c) in by_source {
+        match groups.iter_mut().find(|(g, _, _)| *g == k) {
+            Some((_, total, list)) => {
+                *total += c.genuine;
+                list.push((country, c));
+            }
+            None => groups.push((k, c.genuine, vec![(country, c)])),
+        }
+    }
+    groups.sort_by(|a, b| b.1.cmp(&a.1));
+    if !groups.is_empty() {
+        out.push_str("<h3>Countries by source</h3><div class=\"scroll\"><table><tr><th>Source</th><th>Estimated downloads</th><th>Top countries</th></tr>");
+        for (k, total, list) in groups.iter().take(15) {
+            let name = if ["website", "app", "account", "docs", "direct", "referral"].contains(&k.as_str()) { label("source", k) } else { k.clone() };
+            let top: Vec<String> = list.iter().filter(|(_, c)| c.genuine > 0).take(3).map(|(country, c)| format!("{} {}", esc(&label("country", country)), c.genuine)).collect();
+            out.push_str(&format!("<tr><td>{}</td><td>{total}</td><td>{}</td></tr>", esc(&name), if top.is_empty() { "—".into() } else { top.join(" · ") }));
+        }
+        out.push_str("</table></div>");
+    }
+    out
+}
+
 /// CSV or JSON of the filtered statistics.
 pub async fn export<D: Db, N: Net>(cx: &Ctx<'_, D, N>, a: &A<'_>, req: &Req) -> Result<Resp, String> {
     let q = parse_form(&req.query);
@@ -352,12 +479,12 @@ pub async fn export<D: Db, N: Net>(cx: &Ctx<'_, D, N>, a: &A<'_>, req: &Req) -> 
         Ok(r) => r,
         Err(e) => return Ok(unavailable(a, &e)),
     };
-    const COLS: [&str; 11] = ["period", "os", "arch", "package", "version", "channel", "source", "campaign", "kind", "requests", "estimated_downloads"];
+    const COLS: [&str; 14] = ["period", "os", "arch", "package", "version", "channel", "source", "campaign", "kind", "country", "ref_host", "ref_path", "requests", "estimated_downloads"];
     let name = format!("filescape-downloads-{group}-{}-to-{}", f.from, f.to);
     let mut r = if get("format") == "json" {
         let out = serde_json::json!({
             "from": f.from, "to": f.to, "group": group,
-            "filters": { "os": f.os, "arch": f.arch, "version": f.version, "channel": f.channel },
+            "filters": { "os": f.os, "arch": f.arch, "version": f.version, "channel": f.channel, "source": f.source, "country": f.country, "site": f.site },
             "note": "requests: recorded download link requests. estimated_downloads: from a browser or the app, not repeated within 30 minutes, not resumed. Anonymous; not unique people.",
             "rows": rows,
         });
