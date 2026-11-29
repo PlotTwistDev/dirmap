@@ -227,4 +227,4 @@ GPX, KML outlines); DICOM and FITS; disk images read-only; email (eml, mbox, vcf
 | ICC colour profiles and palettes (format audit step 3) | #189 | Merged |
 | Property list, JSON and XML trees; strings tables (step 4) | #189 | Merged |
 | Colour LUTs: .cube, .3dl, .3dlut, .zcube, .spi1d/.spi3d, .csp (step 2) | #189 | Merged |
-| WOFF and WOFF2 web fonts (step 5) | next PR | In review |
+| WOFF and WOFF2 web fonts (step 5) | #194 | In review |
