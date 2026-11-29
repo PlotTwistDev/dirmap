@@ -132,6 +132,61 @@ cloud drive or a server, or one inside an archive keeps its plain colour, so zoo
 downloads anything. Turn previews off with **Previews** above the map, or **Previews on
 tiles** in Settings > Treemap.
 
+### Playing sounds and videos on a tile
+
+A sound or video tile big enough for it has a round **play** button in its bottom corner. Click
+it to play the file right there, with sound: a sound's waveform gets a playhead (click the
+waveform to jump to that point), and a video plays on its tile with a thin bar along the bottom
+that you can click to jump. Click the button again to pause. Playing a tile also selects it, and
+the tile and the preview beside the map share one player, so both show the same thing and only
+one file ever plays at a time. Moving on to another file stops it.
+
+### Turning pages on a tile
+
+A document's tile can show any of its pages, not just the first. This works for:
+
+- PDFs: every page, drawn.
+- Multi-page TIFFs (scans, faxes): each picture in the file.
+- Comic books (`.cbz`): each picture, in page-number order.
+- Spreadsheets (Excel, OpenDocument): a sheet at a time, its name and first rows as text.
+- PowerPoint and OpenDocument presentations: a slide at a time, its title and points as text
+  (the slides aren't drawn).
+
+Word and OpenDocument text documents don't have pages until a word processor lays them out, so
+their tiles show their first lines without arrows.
+
+Point at the tile (or select it) and, once it's big enough, arrows appear at its sides and a
+counter such as **3 / 16** along the bottom, above the name:
+
+- Click **‹** or **›** to go back or forward a page. The arrows are dimmed on the first and
+  last pages.
+- Press **←** or **→** to turn the pages of the selected tile.
+- Hold **Shift** and turn the wheel over the tile (or swipe sideways on a trackpad with Shift
+  held) to go through the pages. The wheel on its own still zooms.
+- Click the counter to type a page number and press **Enter** (**Escape** to cancel).
+- On big tiles, the buttons either side of the counter go to the first and last pages.
+- On big tiles, **⋯** in the top corner opens a menu:
+  - **Show This Page in the Preview Pane** selects the file and scrolls the preview pane to
+    the page on the tile (or switches it to that sheet).
+  - **Keep in Step with the Preview Pane** links the selected file's tile and the preview pane:
+    turning the page in one turns it in the other. It's off to begin with, so the tile and the
+    pane can show different parts of the same document. It works for PDF pages and sheets.
+  - **Back to the First Page**, **Open** (in its usual app) and **Quick Look** (a large preview
+    at the tile's page).
+
+Each tile keeps its own page, so you can show page 4 of one paper beside page 12 of another and
+compare them. The pages are remembered while Filescape is open: zooming, panning, resizing the
+window, opening and closing panels, and switching between the map in Files and Storage Analysis
+all keep them. Turning a page never moves the map; only the picture inside the tile changes. The
+counter stays on a tile once its pages are known, and small tiles show it in their corner.
+
+Pages are drawn as they're needed, at the size the tile is on screen, so zooming in on a page
+makes its text sharp enough to read, and the pages either side of the one you're on are drawn
+ahead. The page on show stays until the next one is ready. Pages are only read from files on
+this computer (the same rule as all tile previews), and only for tiles you're looking at.
+PDFs that are password-protected, damaged or larger than 256 MB, and documents that can't be
+read, show their first page (or plain colour) without arrows.
+
 ## The preview pane
 
 The **Preview** pane beside the map shows the item you clicked. It has two tabs:
@@ -162,7 +217,15 @@ remembers its width, its tab and whether it's pinned.
 
 Click a file's tile and press **Space** (or **Quick Look** in the preview pane) for a large
 preview over the map, the same as in the File Manager. Click another tile and it follows.
+**←**/**→** or **↑**/**↓** go to the previous or next file in the tile's folder, in the file
+manager's order (see [Previous and next file](file-manager.md#previous-and-next-file)).
 **Full screen** (or **F**) fills the window with it, and **Space** or **Escape** closes it.
+
+With Quick Look closed, **↑** and **↓** on the map do the same for the selected tile, and the
+preview beside the map has the same **◀** and **▶** buttons and counter. When the file you
+step to is off screen or cut off, the map pans to it once you stop (**Follow Selection** in
+Settings › Previews › Browsing). It only pans, never changing the folder on show or the layout,
+and it waits while you hold a key down.
 
 ## Very small files
 

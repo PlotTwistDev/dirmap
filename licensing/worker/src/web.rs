@@ -129,7 +129,7 @@ th{color:var(--mute);font-weight:500;font-size:13px}
 label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--mute)}
 input,select,textarea{max-width:100%;font:inherit;padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg)}
 button{font:inherit;padding:6px 12px;border-radius:6px;border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer}
-button.primary{background:var(--acc);border-color:var(--acc);color:#fff}button.danger{color:var(--bad)}
+button.primary{background:var(--acc);border-color:var(--acc);color:#fff}button:disabled{opacity:.45;cursor:not-allowed}button.danger{color:var(--bad)}
 .mute{color:var(--mute)}.warn{color:var(--warn)}.bad{color:var(--bad)}.good{color:var(--good)}
 .pill{display:inline-block;padding:1px 8px;border-radius:999px;font-size:12px;border:1px solid var(--line)}
 code,.mono{font-family:ui-monospace,SFMono-Regular,Consolas,monospace}

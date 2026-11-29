@@ -15,6 +15,8 @@ pub enum Sort {
     Data,
     Config,
     Code,
+    /// A shader, source or compiled.
+    Shader,
     Document,
     Image,
     AiModel,
@@ -65,12 +67,15 @@ pub fn sort_of(name: &str, is_dir: bool) -> Sort {
     if stem == "readme" || stem == "read_me" {
         return Sort::Readme;
     }
+    if crate::shader::shader_by_name(&lower) {
+        return Sort::Shader;
+    }
     match ext {
         "log" | "out" | "err" | "crash" | "ips" | "dmp" => Sort::Log,
         "csv" | "tsv" | "xlsx" | "xlsm" | "xls" | "xlsb" | "ods" | "numbers" | "parquet" => Sort::Data,
         "json" | "yaml" | "yml" | "toml" | "ini" | "cfg" | "conf" | "config" | "plist" | "env" | "properties" | "xml" | "reg" | "service" | "desktop" => Sort::Config,
         "rs" | "py" | "js" | "mjs" | "cjs" | "ts" | "tsx" | "jsx" | "c" | "h" | "cc" | "cpp" | "hpp" | "cs" | "java" | "kt" | "swift" | "m" | "mm" | "go" | "rb" | "php" | "pl"
-        | "lua" | "r" | "scala" | "sh" | "bash" | "zsh" | "fish" | "ps1" | "psm1" | "bat" | "cmd" | "sql" | "vbs" | "applescript" | "scpt" | "glsl" | "hlsl" | "wgsl"
+        | "lua" | "r" | "scala" | "sh" | "bash" | "zsh" | "fish" | "ps1" | "psm1" | "bat" | "cmd" | "sql" | "vbs" | "applescript" | "scpt"
         | "cmake" | "gradle" | "mk" | "vex" | "nk" | "hip" | "mel" | "ma" => Sort::Code,
         "pdf" | "doc" | "docx" | "docm" | "odt" | "rtf" | "txt" | "md" | "markdown" | "rst" | "tex" | "pages" | "epub" | "ppt" | "pptx" | "odp" | "key" | "html" | "htm"
         | "eml" | "msg" => Sort::Document,
@@ -93,6 +98,10 @@ fn for_sort(sort: Sort, readable: bool, vision: bool) -> Vec<Suggestion> {
             s("What text is in it?", "Write out any text you can see in this picture. Say if some of it is hard to read.", true, M::Search),
             s("What could this be?", "What is this picture likely to be, judging by what it shows, its name and its details?", true, M::Chat),
         ];
+    }
+    if sort == Sort::Shader && !readable {
+        // Compiled: only what its header says.
+        return vec![s("What is this compiled shader?", "What is this compiled shader, and what is it likely used for? Use what Filescape read from its header.", false, M::Explain)];
     }
     let all: &[Suggestion] = match sort {
         Sort::Licence => &[
@@ -124,6 +133,14 @@ fn for_sort(sort: Sort, readable: bool, vision: bool) -> Vec<Suggestion> {
             s("Explain this code", "Explain what this code does, step by step.", true, M::Explain),
             s("Find possible issues", "Are there bugs, risky operations or security problems in this code?", true, M::Warning),
             s("Suggest improvements", "How could this code be clearer or more robust?", true, M::Check),
+        ],
+        // Filescape's reading of the shader goes with the question (askabout::add_shaders).
+        Sort::Shader => &[
+            s("What does this shader do?", "Explain what this shader does and what it would look like when drawn. Say which parts are guesses.", true, M::Explain),
+            s("What inputs does it need?", "What inputs, textures and other files does this shader need to run, and what would sensible values for its parameters be?", true, M::Search),
+            s("Is it self-contained?", "Could this shader run on its own, or does it depend on an app, an engine or other files? Explain why.", true, M::Check),
+            s("Which graphics APIs is it for?", "Which graphics APIs, engines or apps is this shader written for, and what would porting it to another one take?", true, M::Chat),
+            s("Explain the maths", "Explain the maths in this shader step by step: its coordinates, noise, lighting or whatever else it uses.", true, M::Explain),
         ],
         Sort::Document => &[
             s("Summarise", "Summarise this document.", true, M::Summary),
@@ -343,6 +360,9 @@ mod tests {
         assert_eq!(sort_of("config.toml", false), Sort::Config);
         assert_eq!(sort_of(".gitignore", false), Sort::Config);
         assert_eq!(sort_of("main.rs", false), Sort::Code);
+        assert_eq!(sort_of("plasma.frag", false), Sort::Shader);
+        assert_eq!(sort_of("Shaders.metallib", false), Sort::Shader);
+        assert_eq!(sort_of("Program.fs", false), Sort::Other, ".fs is also F#");
         assert_eq!(sort_of("Makefile", false), Sort::Code);
         assert_eq!(sort_of("report.pdf", false), Sort::Document);
         assert_eq!(sort_of("IMG_0001.HEIC", false), Sort::Image);

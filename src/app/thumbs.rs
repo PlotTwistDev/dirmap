@@ -31,8 +31,11 @@ pub(super) fn stamp(size: u64, modified: i64) -> u64 {
 /// picture saved with them), and videos, PDFs and sound (album covers) where the system can make
 /// a picture of them.
 pub(super) fn wants_thumb(name: &str) -> bool {
+    if crate::pages::is_comic(name) {
+        return true;
+    }
     match preview::kind_of(name) {
-        Kind::Image | Kind::LinearImage | Kind::Drawing | Kind::Font | Kind::Raw | Kind::Psd | Kind::Doc | Kind::Saved | Kind::Science | Kind::Media(_) => true,
+        Kind::Image | Kind::LinearImage | Kind::Drawing | Kind::Font | Kind::Raw | Kind::Psd | Kind::Doc | Kind::Saved | Kind::Science | Kind::Lut | Kind::Colour | Kind::Numbers | Kind::Texture | Kind::Music | Kind::Media(_) => true,
         Kind::Midi | Kind::Model | Kind::Map | Kind::Splat => crate::thumbcache::rich(),
         Kind::Cad => crate::thumbcache::rich() && name.to_ascii_lowercase().ends_with(".dxf"),
         _ => false,
@@ -87,14 +90,15 @@ const SNIPPET_COLS: usize = 160;
 
 enum Slot {
     Pending(u64),
-    Ready { pic: Pic, stamp: u64, bytes: usize, used: Cell<u64>, badge: Option<Arc<str>> },
+    Ready { pic: Pic, stamp: u64, bytes: usize, used: Cell<u64>, badge: Option<Arc<str>>, renders: bool },
     /// Couldn't be read: the type icon is drawn instead, and it isn't tried again until the
     /// file changes.
     Failed(u64),
 }
 
-/// A finished job: the picture, and for splat scenes a short label (format and splat count).
-type Done = (PathBuf, u64, Option<Decoded>, Option<String>);
+/// A finished job: the picture, for splat scenes and shaders a short label (format and splat
+/// count, language and stage), and whether it's a shader that can be drawn.
+type Done = (PathBuf, u64, Option<Decoded>, Option<String>, bool);
 
 #[derive(Default)]
 pub(super) struct Thumbs {
@@ -106,6 +110,10 @@ pub(super) struct Thumbs {
     wanted: Vec<(PathBuf, u64, u64)>,
     frame: u64,
     bytes: usize,
+    /// Shader pictures drawn up to this count are in the cache (see `crate::shaderrun`).
+    shader_gen: u64,
+    /// What a redrawn shader's tile showed, kept on show until its new picture is ready.
+    stale: HashMap<PathBuf, (Pic, u64)>,
 }
 
 impl Thumbs {
@@ -139,7 +147,7 @@ impl Thumbs {
             Some(Slot::Pending(_)) => {
                 // Still wanted: keep it in the queue.
                 self.wanted.push((path.to_path_buf(), stamp, size));
-                None
+                self.stale.get(path).filter(|s| s.1 == stamp).map(|s| &s.0)
             }
             _ => None,
         }
@@ -154,6 +162,11 @@ impl Thumbs {
             }
             _ => None,
         }
+    }
+
+    /// Whether a ready thumbnail is of a shader that can be drawn when asked.
+    pub(super) fn renders(&self, path: &Path) -> bool {
+        matches!(self.cache.get(path), Some(Slot::Ready { renders: true, .. })) || self.stale.contains_key(path)
     }
 
     /// The short label of a ready thumbnail of a splat scene ("SPZ · 1.2M splats").
@@ -183,6 +196,7 @@ impl Thumbs {
         for p in dropped {
             if matches!(self.cache.get(&p), Some(Slot::Pending(_))) {
                 self.cache.remove(&p);
+                self.stale.remove(&p);
             }
         }
         // Newest last: the workers take from the end, so the first cells drawn come first.
@@ -202,10 +216,22 @@ impl Thumbs {
     /// work is still going (so the caller keeps repainting).
     pub(super) fn poll(&mut self, ctx: &egui::Context) -> bool {
         self.frame += 1;
+        // A shader drawn since: its tile shows the picture rather than its text.
+        let g = crate::shaderrun::generation();
+        if g != self.shader_gen {
+            for p in crate::shaderrun::rendered_since(self.shader_gen) {
+                if let Some(Slot::Ready { bytes, pic, stamp, .. }) = self.cache.remove(&p) {
+                    self.bytes -= bytes;
+                    self.stale.insert(p, (pic, stamp));
+                }
+            }
+            self.shader_gen = g;
+        }
         let Some(rx) = &self.rx else { return false };
         for _ in 0..UPLOADS_PER_FRAME {
-            let Ok((path, stamp, img, badge)) = rx.try_recv() else { break };
+            let Ok((path, stamp, img, badge, renders)) = rx.try_recv() else { break };
             let badge: Option<Arc<str>> = badge.map(Into::into);
+            self.stale.remove(&path);
             // Only if it's still wanted for this version of the file.
             if !matches!(self.cache.get(&path), Some(Slot::Pending(s)) if *s == stamp) {
                 continue;
@@ -215,17 +241,17 @@ impl Thumbs {
                     let bytes = img.pixels.len() * 4;
                     self.bytes += bytes;
                     let tex = ctx.load_texture(format!("thumb:{}", path.display()), img, egui::TextureOptions::LINEAR);
-                    Slot::Ready { pic: Pic::Tex(tex), stamp, bytes, used: Cell::new(self.frame), badge }
+                    Slot::Ready { pic: Pic::Tex(tex), stamp, bytes, used: Cell::new(self.frame), badge, renders }
                 }
                 Some(Decoded::Text(t)) => {
                     let bytes = t.len();
                     self.bytes += bytes;
-                    Slot::Ready { pic: Pic::Text(t.into()), stamp, bytes, used: Cell::new(self.frame), badge }
+                    Slot::Ready { pic: Pic::Text(t.into()), stamp, bytes, used: Cell::new(self.frame), badge, renders }
                 }
                 Some(Decoded::Wave(w)) => {
                     let bytes = w.len() * 4;
                     self.bytes += bytes;
-                    Slot::Ready { pic: Pic::Wave(w.into()), stamp, bytes, used: Cell::new(self.frame), badge }
+                    Slot::Ready { pic: Pic::Wave(w.into()), stamp, bytes, used: Cell::new(self.frame), badge, renders }
                 }
                 None => Slot::Failed(stamp),
             };
@@ -284,7 +310,9 @@ impl Thumbs {
                     };
                     let img = std::panic::catch_unwind(|| decode(&job, config)).ok().flatten();
                     let badge = if img.is_some() { std::panic::catch_unwind(|| splat_badge(&job.path)).ok().flatten() } else { None };
-                    if tx.send((job.path, job.stamp, img, badge)).is_err() {
+                    // A shader on the map: whether it can be drawn (checked, never run).
+                    let renders = config.text && img.is_some() && is_local(&job.path) && job.path.file_name().is_some_and(|n| crate::shader::maybe_shader(&n.to_string_lossy())) && std::panic::catch_unwind(|| crate::shaderrun::prepare(&job.path, None).is_some_and(|r| !r.views().is_empty())).unwrap_or(false);
+                    if tx.send((job.path, job.stamp, img, badge, renders)).is_err() {
                         return;
                     }
                 }
@@ -307,11 +335,35 @@ fn decode(job: &Job, config: Config) -> Option<Decoded> {
         }
         return crate::wave::peaks(&job.path, WAVE_BARS).ok().map(Decoded::Wave);
     }
+    // Names that often mislead (code that's really binary, a TypeScript module called .mts, XML
+    // called .hdr): what's inside decides. Other names are trusted, so cached pictures are still
+    // made without opening the file.
+    let file_name = job.path.file_name()?.to_string_lossy().into_owned();
+    let ext = crate::scan::ext_of(&file_name).to_ascii_lowercase();
+    if (kind == Kind::Text || matches!(ext.as_str(), "mts" | "hdr")) && is_local(&job.path) {
+        match preview::checked(&job.path, kind) {
+            k if k == kind => {}
+            Kind::Other => return if config.text { unnamed_snippet(&job.path).map(Decoded::Text) } else { None },
+            k => return picture(job, config, k, &name),
+        }
+    }
     if config.text && let Some(doc) = text_kind(&job.path.file_name()?.to_string_lossy()) {
         if config.local_only && !is_local(&job.path) {
             return None;
         }
+        // A shader drawn when asked: the picture it drew (never drawn here).
+        if is_local(&job.path) && crate::shader::maybe_shader(&job.path.file_name()?.to_string_lossy()) && let Some(img) = crate::shaderrun::cached_thumb(&job.path) {
+            return Some(Decoded::Image(egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw())));
+        }
         return snippet(&job.path, doc).map(Decoded::Text);
+    }
+    // A name the registry doesn't know (a property list, a .strings table, a .tbd stub…): its
+    // first lines, if its contents are plainly text.
+    if config.text && crate::formats::by_name(&job.path.file_name()?.to_string_lossy()).is_none() {
+        if config.local_only && !is_local(&job.path) {
+            return None;
+        }
+        return unnamed_snippet(&job.path).map(Decoded::Text);
     }
     // Made before (in this run or an earlier one): from the disk cache, without reading the file.
     if let Some((w, h, rgba)) = crate::thumbcache::get(&job.path, job.stamp, config.max) {
@@ -325,8 +377,8 @@ fn decode(job: &Job, config: Config) -> Option<Decoded> {
     Some(made)
 }
 
-/// The label for a splat scene's thumbnail, from its header (never the whole file). Runs on a
-/// worker thread.
+/// The label for a thumbnail: a splat scene's from its header (never the whole file), a
+/// shader's language and stage. Runs on a worker thread.
 fn splat_badge(path: &Path) -> Option<String> {
     // Never from a server or a cloud file that isn't on this computer (reading the header would
     // download it), even when the picture came from the disk cache.
@@ -336,7 +388,14 @@ fn splat_badge(path: &Path) -> Option<String> {
     let name = path.file_name()?.to_string_lossy();
     let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
     let splat = preview::kind_of(&name) == Kind::Splat || ((ext == "ply" || ext == "glb") && crate::splat::claims(path));
-    if splat { crate::splat::badge(path) } else { None }
+    if splat {
+        return crate::splat::badge(path);
+    }
+    // A shader: its language and stage ("GLSL · Fragment"), read from its text.
+    if crate::shader::maybe_shader(&name) {
+        return crate::shader::read_file(path, None).map(|i| i.badge());
+    }
+    None
 }
 
 /// How long a thumbnail waits for the graphics chip before drawing points instead.
@@ -367,6 +426,13 @@ fn picture(job: &Job, config: Config, kind: Kind, name: &str) -> Option<Decoded>
         job.path.clone()
     };
     let max = config.max;
+    // A comic book: its first page.
+    if crate::pages::is_comic(name) {
+        return match crate::pages::open(&local).ok()?.draw(0, max).ok()? {
+            crate::pages::Shown::Picture(p) => Some(Decoded::Image(egui::ColorImage::from_rgba_unmultiplied(p.size, &p.rgba))),
+            crate::pages::Shown::Text(_) => None,
+        };
+    }
     match kind {
         Kind::Media(crate::media::Media::Video) => crate::video::poster(&local, max).ok().map(|(w, h, rgba)| Decoded::Image(egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba))),
         Kind::Media(_) => crate::media::thumbnail(&local, max).ok().map(|(w, h, rgba)| Decoded::Image(egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba))),
@@ -398,6 +464,26 @@ fn picture(job: &Job, config: Config, kind: Kind, name: &str) -> Option<Decoded>
             let rgba = img.to_rgba8();
             Decoded::Image(egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], &rgba))
         }),
+        // The "after" half of the preview: what the effect does to the test picture.
+        Kind::Lut => crate::lutfile::read(&local).ok().map(|lut| {
+            let (w, h, px) = lut.after(max.min(384) as usize);
+            Decoded::Image(egui::ColorImage::from_rgba_unmultiplied([w, h], &px))
+        }),
+        Kind::Texture => crate::texture::read(&local).ok().map(|p| {
+            let img = image::DynamicImage::ImageRgba8(p.image);
+            let img = if img.width() > max || img.height() > max { img.thumbnail(max, max) } else { img };
+            let rgba = img.to_rgba8();
+            Decoded::Image(egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], &rgba))
+        }),
+        Kind::Music => crate::music::read(&local).ok().and_then(|d| d.plot).map(|p| {
+            let (w, h) = (max.min(384) as usize, (max.min(384) * 2 / 3).max(1) as usize);
+            Decoded::Image(egui::ColorImage::from_rgba_unmultiplied([w, h], &p.picture(w, h)))
+        }),
+        // The chart, without its axes.
+        Kind::Numbers => crate::numbers::read(&local).ok().and_then(|d| d.plot).map(|p| {
+            let (w, h) = (max.min(384) as usize, (max.min(384) * 2 / 3).max(1) as usize);
+            Decoded::Image(egui::ColorImage::from_rgba_unmultiplied([w, h], &p.picture(w, h)))
+        }),
         Kind::Saved => crate::savedpic::read(&local).ok().and_then(|s| s.picture).map(|img| {
             let img = if img.width() > max || img.height() > max { img.thumbnail(max, max) } else { img };
             let rgba = img.to_rgba8();
@@ -406,6 +492,14 @@ fn picture(job: &Job, config: Config, kind: Kind, name: &str) -> Option<Decoded>
         Kind::Map => crate::geoview::read(&local).ok().map(|g| {
             let (w, h) = g.fit(max.min(512));
             Decoded::Image(egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &g.draw(w, h)))
+        }),
+        Kind::Colour if crate::palette::is_palette(&name) || !crate::iccview::looks_like(&local) => crate::palette::read(&local).ok().map(|p| {
+            let side = max.min(256);
+            Decoded::Image(egui::ColorImage::from_rgba_unmultiplied([side as usize, side as usize], &p.picture(side, side)))
+        }),
+        Kind::Colour => crate::iccview::read(&local).ok().map(|p| {
+            let (w, h, rgba) = p.thumbnail(max.min(256));
+            Decoded::Image(egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba))
         }),
         Kind::Midi => crate::midiview::read(&local).ok().map(|song| {
             let (w, h) = (max, (max * 2 / 3).max(1));
@@ -493,6 +587,28 @@ fn snippet(path: &Path, kind: TextKind) -> Option<String> {
     }
     let out = out.trim_end().to_string();
     (!out.trim().is_empty()).then_some(out)
+}
+
+/// The first lines of a file whose name says nothing, only if its start is plainly text (strict
+/// UTF-8 or UTF-16 with a byte-order mark): compressed or binary data that happens to have no
+/// NUL bytes mustn't show as garbage.
+fn unnamed_snippet(path: &Path) -> Option<String> {
+    use std::io::Read;
+    let mut head = [0u8; 4096];
+    let n = std::fs::File::open(path).ok()?.read(&mut head).ok()?;
+    let head = &head[..n];
+    // A binary property list: its keys and values, indented.
+    if head.starts_with(b"bplist00") {
+        if std::fs::metadata(path).ok()?.len() > 2 << 20 {
+            return None;
+        }
+        return crate::structview::read(path).ok().map(|t| t.outline(80)).filter(|s| !s.is_empty());
+    }
+    let bom = head.starts_with(&[0xff, 0xfe]) || head.starts_with(&[0xfe, 0xff]);
+    if !bom && !crate::formats::is_plain_text(head) {
+        return None;
+    }
+    snippet(path, TextKind::Plain)
 }
 
 /// The paragraphs of a Word or OpenDocument file, from the XML inside it (limited, so a huge

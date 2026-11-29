@@ -520,7 +520,7 @@ footer .ver { margin-top: 32px; font-family: var(--mono); font-size: 11px; color
 </script>
 <main id="top" class="doc">
 <div class="wrap doc-wrap">
-<article class="legal"><h1>Privacy policy</h1><p class="mute">Last updated: 28 November 2026</p>
+<article class="legal"><h1>Privacy policy</h1><p class="mute">Last updated: 29 November 2026</p>
 <p>This policy explains what Filescape ("we") collects. You can reach us about privacy through the <a href="/contact?topic=privacy">contact form</a>. This policy covers the Filescape app, filescape.app and the licence server.</p>
 <h2>The app</h2><p>Filescape doesn't send anything about your files anywhere. Scanning, previews and Ask AI run on your computer. It only connects to the internet for licensing, update checks, AI models you choose to download, and servers you choose to connect to:</p>
 <ul><li><b>Activating a licence</b> sends the serial number, an activation ID, an anonymous identifier of the computer (a one-way hash of its system ID) and the app version.</li>
@@ -529,15 +529,22 @@ footer .ver { margin-top: 32px; font-family: var(--mono); font-size: 11px; color
 <li><b>Downloading an AI model</b> happens only after you agree to it, and fetches the model file straight from where it's published (such as Hugging Face). That site sees an ordinary download request from your computer.</li>
 <li><b>Servers you connect to</b> (SFTP, FTP, WebDAV) receive what you send them. Saved passwords are kept in your system's keychain or credential store, not in Filescape's settings.</li></ul>
 <p>We use these to enforce the licence's limit, to spot shared serial numbers, and to let you see and release your computers.</p>
+<h2>Downloading Filescape</h2><p>Download links on filescape.app, in the app's update notice and on account.filescape.app go through dl.filescape.app, which counts each download anonymously and sends your browser on to the file. For each download we keep only:</p>
+<ul><li>the date and time, and which file: operating system, architecture, package type, version and release channel (worked out from the file, not from your computer);</li>
+<li>where the link was: our website, the app's update notice, your account page, or another website. For another website we keep the site's name and, only when your browser sends it, the page's path (for example a forum post), never anything after a "?" or "#", and nothing that looks like a name, email address or token;</li>
+<li>the country the download came from, as Cloudflare's network reports it for every request. We never see or keep the IP address it was worked out from, or anything more precise than the country;</li>
+<li>a campaign name, when the link was one we made for a particular post or listing (for example a Product Hunt page). Any other details in a link are thrown away;</li>
+<li>whether the request looked like a bot, a link preview, a browser prefetch, a command-line tool, a repeat within 30 minutes or a resumed download, so those aren't counted as downloads.</li></ul>
+<p>We don't keep your IP address, browser details, cookies, licence or anything else that could identify you or your computer, and downloads can't be linked to purchases or licences. To spot repeats and bots, the server looks at your IP address and browser name in memory for up to 30 minutes, mixed with a random value that changes all the time, and never writes them down. You don't need an account or to accept any cookies to download Filescape, and the app sends no usage statistics. We use these counts to see how many people download Filescape, on which systems, in which countries, and which posts or listings bring people to it.</p>
 <h2>Buying</h2><p>Paddle.com, our reseller and Merchant of Record, processes your payment and holds your billing details under <a href="https://www.paddle.com/legal/privacy">its own privacy policy</a>. Paddle tells us your name, email address and the transaction ID so that we can issue and email your licence.</p>
 <h2>What we keep</h2><ul><li>Licences: owner name and email, the serial number (encrypted, so we can send it again), dates, and Paddle's transaction ID.</li>
 <li>Activations: the computer identifier, its operating system (Windows, macOS or Linux), app version, and when it was activated, last checked and released.</li>
 <li>Requests to email serial numbers, for 30 days, to prevent abuse.</li>
 <li>Messages you send through the contact form: your name (if given), email address, topic, message and our replies, plus a one-way keyed hash of your IP address used only to limit spam. We keep them until the conversation is finished and delete them on request.</li></ul>
 <p>We keep licence records for as long as the licence exists, and as long as tax law requires for purchases.</p>
-<h2>Who processes it</h2><ul><li>Cloudflare: hosts the website and licence server, and stores the licence database.</li><li>Resend: sends licence emails and our replies to contact form messages.</li><li>Paddle: payments, receipts and refunds.</li></ul>
+<h2>Who processes it</h2><ul><li>Cloudflare: hosts the website, licence server and downloads, and stores the licence database and the anonymous download counts. Cloudflare's own network also counts requests to the download files.</li><li>Resend: sends licence emails and our replies to contact form messages.</li><li>Paddle: payments, receipts and refunds.</li></ul>
 <h2>Your rights</h2><p>You can ask for a copy of your data, a correction, or deletion (deleting a licence means it can no longer be activated or recovered). Ask through the <a href="/contact?topic=privacy">contact form</a>.</p>
-<h2>Cookies</h2><p>filescape.app sets no cookies of its own and uses no analytics or advertising trackers. Fonts are served from filescape.app itself. Paddle's checkout script loads only when you start to buy, and Paddle may then set cookies needed for payment and fraud checks. When you sign in at account.filescape.app, it sets one cookie that keeps you signed in for up to 30 days; signing out removes it. Sign-in links are sent to the email address registered to your licence and work once, for 15 minutes.</p></article>
+<h2>Cookies</h2><p>filescape.app sets no cookies of its own and uses no analytics or advertising trackers. Download links set no cookies. Fonts are served from filescape.app itself. Paddle's checkout script loads only when you start to buy, and Paddle may then set cookies needed for payment and fraud checks. When you sign in at account.filescape.app, it sets one cookie that keeps you signed in for up to 30 days; signing out removes it. Sign-in links are sent to the email address registered to your licence and work once, for 15 minutes.</p></article>
 </div>
 </main>
 

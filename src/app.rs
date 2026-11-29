@@ -47,14 +47,21 @@ mod remoteui;
 mod transfers;
 mod siteimport;
 mod preview;
+mod plotview;
+mod swiftpane;
 mod splatopt;
 mod splatcmp;
 mod splattime;
 mod seqplayer;
 mod thumbs;
 mod tilepreview;
+mod tilepages;
+mod tilemedia;
+mod browse;
+mod soundview;
 mod dialogs;
 mod views;
+mod marquee;
 mod summary;
 mod cloud;
 mod models;
@@ -67,6 +74,7 @@ mod livescan;
 mod rails;
 mod viz;
 mod appmap;
+mod focusui;
 pub(crate) mod style;
 use files::Workspace;
 
@@ -265,6 +273,8 @@ pub struct App {
     /// (paths from the scan root), so clicking a tag zooms into its folder.
     map_tags: Vec<(Rect, Vec<u32>)>,
     selected: Option<Vec<u32>>,
+    /// Lock Focus: the item the map keeps in view when it changes shape (path in the shown tree).
+    focus_lock: Option<Vec<u32>>,
     reveal: bool,
     zoom: Vec<u32>,
     sort: SortBy,
@@ -329,6 +339,10 @@ pub struct App {
     browser: browser::Browser,
     /// The File Manager workspace: browsing the disk directly, without a scan.
     files: files::Files,
+    /// Previous and next file, shared by every preview.
+    browse: browse::Browse,
+    /// The file stepped to on the map, to bring into view (Follow Selection).
+    follow: tilemedia::Follow,
     side_tab: SideTab,
     /// Bumped whenever something that changes tile colors (other than the cache's own keys) changes.
     paint_gen: u32,
@@ -438,6 +452,7 @@ impl App {
             colors_style: TileStyle::default(),
             map_tags: Vec::new(),
             selected: None,
+            focus_lock: None,
             reveal: false,
             zoom: Vec::new(),
             sort: SortBy::Size,
@@ -481,6 +496,8 @@ impl App {
             map_kind: MapKind::Treemap,
             browser: Default::default(),
             files: files::Files::new(files_prefs),
+            browse: Default::default(),
+            follow: Default::default(),
             side_tab: SideTab::Types,
             paint_gen: 0,
             hist: None,
@@ -654,6 +671,7 @@ impl App {
         self.tree = Some(tree);
         self.scan_secs = secs;
         self.selected = None;
+        self.focus_lock = None;
         self.zoom.clear();
         self.highlight_ext.clear();
         self.map.clear();
@@ -2419,7 +2437,11 @@ impl App {
         let ctx = ui.ctx().clone();
         let feel = self.feel();
         self.update_map_paint();
+        // Kept in view first when the map changes shape.
+        let pin = self.checked_focus_lock(&tree);
+        self.map.set_focus_hints(pin.as_deref(), self.selected.as_deref());
         self.map.sync(&ctx, &tree, &self.zoom, bounds, &feel);
+        self.follow_tick(&ctx, &tree, bounds);
 
         // ---- input: everything goes through the one camera ----
         // egui may run a frame twice (a discarded sizing pass) with the same input; act on it once.
@@ -2432,13 +2454,27 @@ impl App {
         // whichever is under the pointer.
         let keys = !typing && !self.dialog.open && if self.map_in_dock { resp.hovered() } else { !self.browser_has_keys() };
         let fm = if self.map_in_dock { None } else { self.browser.rect };
-        let (wheel, pinch, back, forward, home, plus, minus) = ui.input(|i| {
+        // The document tile under the pointer, if its pages are known: Shift+wheel turns them.
+        let page_hover = self.map_hover.as_ref().map(|abs| self.full_path(abs)).filter(|p| self.tile_prev.pages.count(p).is_some_and(|c| c.0 > 1));
+        let mut page_wheel = 0.0f64;
+        let (wheel, pinch, back, forward, home, plus, minus, page_keys) = ui.input(|i| {
             let side = !help_hovered && !self.dialog.open && !i.pointer.hover_pos().is_some_and(|p| fm.is_some_and(|r| r.contains(p)));
             let mut wheel = 0.0f64;
             for e in &i.raw.events {
                 if let egui::Event::MouseWheel { delta, unit, modifiers, .. } = e {
                     // Ctrl+wheel arrives as a pinch zoom below on most platforms; don't count it twice.
                     if modifiers.ctrl || modifiers.command {
+                        continue;
+                    }
+                    // Shift+wheel over a document's tile turns its pages (sideways scrolling,
+                    // which Shift makes of the wheel on some systems, counts too).
+                    if (modifiers.shift || i.modifiers.shift) && page_hover.is_some() {
+                        let d = if delta.y.abs() >= delta.x.abs() { delta.y } else { delta.x };
+                        page_wheel -= match unit {
+                            egui::MouseWheelUnit::Point => d as f64 / camera::NOTCH_POINTS,
+                            egui::MouseWheelUnit::Line => d as f64,
+                            egui::MouseWheelUnit::Page => d as f64,
+                        };
                         continue;
                     }
                     wheel += match unit {
@@ -2457,15 +2493,51 @@ impl App {
                 keys && i.key_pressed(egui::Key::Home),
                 keys && (i.key_pressed(egui::Key::Plus) || i.key_pressed(egui::Key::Equals)),
                 keys && i.key_pressed(egui::Key::Minus),
+                // ← and → turn the selected document tile's pages.
+                if keys && !alt && !i.modifiers.command && !i.modifiers.ctrl { (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight)) } else { (false, false) },
             )
         });
+        // Once a frame (the map can be laid out more than once in a frame with the same input).
+        if first_pass && self.tile_prev.pages.claim_input(ctx.cumulative_frame_nr()) {
+            if let Some(path) = &page_hover
+                && page_wheel != 0.0
+            {
+                let steps = self.tile_prev.pages.wheel(path, page_wheel);
+                for _ in 0..steps.unsigned_abs().min(50) {
+                    self.tile_prev.pages.act(path, if steps > 0 { tilepages::Act::Next } else { tilepages::Act::Prev });
+                }
+            }
+            if page_keys.0 || page_keys.1 {
+                if let Some(path) = self.selected.as_ref().map(|abs| self.full_path(abs)).filter(|p| self.tile_prev.pages.count(p).is_some()) {
+                    self.tile_prev.pages.act(&path, if page_keys.0 { tilepages::Act::Prev } else { tilepages::Act::Next });
+                }
+            }
+        }
+        // ↑ and ↓ step through the selected tile's folder, in the file manager's order.
+        if first_pass && keys && !self.map_in_dock && !self.files.look.open && self.browse.claim_map_keys(ctx.cumulative_frame_nr()) {
+            let step = ui.input(|i| {
+                let plain = !i.modifiers.alt && !i.modifiers.command && !i.modifiers.ctrl && !i.modifiers.shift;
+                if !plain {
+                    None
+                } else if i.key_pressed(egui::Key::ArrowDown) {
+                    Some(browse::Step::Next)
+                } else if i.key_pressed(egui::Key::ArrowUp) {
+                    Some(browse::Step::Prev)
+                } else {
+                    None
+                }
+            });
+            if let Some(step) = step {
+                self.browse_step(browse::Src::Map, step);
+            }
+        }
         if let Some(p) = pointer.filter(|_| first_pass) {
             let mut amount = wheel * camera::NOTCH * feel.sensitivity;
             if (pinch - 1.0).abs() > 1e-6 {
                 amount += pinch.ln() * feel.sensitivity.sqrt();
             }
             if amount != 0.0 {
-                self.map.zoom_wheel(amount, p, bounds, &feel);
+                self.map.zoom_wheel(&tree, amount, p, bounds, &feel);
             }
             // Zooming while moving the pointer: the point under the pointer *now* stays put.
             self.map.follow_pointer(p, bounds);
@@ -2473,7 +2545,7 @@ impl App {
         if first_pass && (plus || minus) {
             let at = pointer.unwrap_or(bounds.center());
             let dir = if plus { 1.0 } else { -1.0 };
-            self.map.zoom_wheel(dir * camera::NOTCH * 2.0 * feel.sensitivity, at, bounds, &feel);
+            self.map.zoom_wheel(&tree, dir * camera::NOTCH * 2.0 * feel.sensitivity, at, bounds, &feel);
         }
         // Drag to pan (left or middle button). A drag never selects.
         if resp.dragged_by(egui::PointerButton::Primary) || resp.dragged_by(egui::PointerButton::Middle) {
@@ -2490,12 +2562,37 @@ impl App {
             ctx.set_cursor_icon(egui::CursorIcon::Grab);
         }
         let mut select = None;
+        // A document tile's page arrows and counter (drawn last frame) take their clicks.
+        let on_page_ctl = pointer.and_then(|p| self.tile_prev.pages.control_at(p));
+        // A sound or video tile's play button and seek bar likewise.
+        let on_media = if on_page_ctl.is_none() { pointer.and_then(|p| self.tile_media_at(p)) } else { None };
+        if (on_page_ctl.is_some() || on_media.is_some()) && !self.map.dragging {
+            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
         // Modern style: a folder's name tag opens that folder.
         let on_tag = pointer.and_then(|p| self.map_tags.iter().find(|(r, _)| r.contains(p)).map(|(_, path)| path.clone()));
         if on_tag.is_some() && !self.map.dragging {
             ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
         }
-        if let Some(path) = on_tag.filter(|_| first_pass && resp.clicked() && !self.map.in_transition()) {
+        if let Some(c) = on_page_ctl.filter(|_| resp.clicked() || resp.double_clicked()) {
+            if first_pass {
+                match c.act {
+                    tilepages::Act::Jump => self.tile_prev.pages.start_jump(&c.path, c.rect),
+                    tilepages::Act::Menu => {
+                        let open = self.tile_prev.pages.menu.as_ref().is_some_and(|m| m.0 == c.path);
+                        self.tile_prev.pages.menu = if open { None } else { Some((c.path.clone(), c.abs.clone(), c.rect)) };
+                    }
+                    tilepages::Act::RenderShader => crate::shaderrun::start(&c.path, Vec::new()),
+                    act => {
+                        self.tile_prev.pages.act(&c.path, act);
+                    }
+                }
+            }
+        } else if let Some(c) = on_media.filter(|_| resp.clicked() || resp.double_clicked()) {
+            if first_pass && let Some(at) = pointer {
+                self.tile_media_click(&ctx, &c, at);
+            }
+        } else if let Some(path) = on_tag.filter(|_| first_pass && resp.clicked() && !self.map.in_transition()) {
             if path.len() > self.zoom.len() && path.starts_with(&self.zoom) {
                 self.zoom = path;
             } else {
@@ -2531,10 +2628,10 @@ impl App {
                 self.map.zoom_out(&tree, &feel);
             }
             if back {
-                self.map.back(&feel);
+                self.map.back(&tree, &feel);
             }
             if forward {
-                self.map.forward(&feel);
+                self.map.forward(&tree, &feel);
             }
             if home {
                 self.map.reset(&feel);
@@ -2706,6 +2803,7 @@ impl App {
             painter.rect_filled(chip, 4.0, Color32::from_black_alpha(150));
             painter.galley_with_override_text_color(chip.min + vec2(7.0, 3.0), g, Color32::from_white_alpha(225));
         }
+        self.draw_focus_lock(ui, &painter, &tree, bounds, zoom > 1.05 && !self.map_in_dock);
         if std::env::var_os("DIRMAP_PROFILE").is_some() {
             let text = format!(
                 "{} · zoom ×{:.1} · frame {:.2} ms CPU · last build {:.1} ms",
@@ -2715,6 +2813,9 @@ impl App {
                 self.map.last_build_ms
             );
             painter.text(bounds.right_bottom() - vec2(6.0, 6.0), Align2::RIGHT_BOTTOM, text, FontId::monospace(11.0), Color32::WHITE);
+        }
+        if select.is_none() {
+            select = self.tile_prev.pages.pending_select.take();
         }
         let selecting = select.is_some();
         if let Some(p) = select {

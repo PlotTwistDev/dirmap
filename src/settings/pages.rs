@@ -150,8 +150,8 @@ fn updates(ui: &mut egui::Ui, cx: &mut PageCx, licence: &mut crate::licence::Lic
             kit::callout(ui, if st.renew { Tone::Warn } else { Tone::Accent }, format!("Filescape {} is available. {}", m.version, st.coverage_text));
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                if kit::button(ui, Kind::Primary, Some(Icon::External), "Download").on_hover_text(m.download_for(platform())).clicked() {
-                    ui.ctx().open_url(egui::OpenUrl::new_tab(m.download_for(platform())));
+                if kit::button(ui, Kind::Primary, Some(Icon::External), "Download").on_hover_text(m.app_download(platform())).clicked() {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(m.app_download(platform())));
                 }
                 if st.renew {
                     let busy = licence.busy();
@@ -861,6 +861,49 @@ pub fn previews(ui: &mut egui::Ui, cx: &mut PageCx) {
                 crate::thumbcache::clear();
                 ui.data_mut(|m| m.remove::<(f64, u64, usize)>(id));
             }
+        });
+    });
+
+    kit::section(ui, Icon::ArrowRight, "Browsing", f.of("browsing"), |ui| {
+        kit::row(ui, "Previous and next go through", Some("Which files the arrows in the preview pane and Quick Look step through, in the file list's order. Same kind keeps to sound files while you audition samples, or pictures while you look through photos."), |ui| {
+            egui::ComboBox::from_id_salt("settings-browse-scope").width(190.0).selected_text(d.browse_scope.label()).show_ui(ui, |ui| {
+                for s in super::BrowseScope::ALL {
+                    ui.selectable_value(&mut d.browse_scope, s, s.label());
+                }
+            });
+        });
+        kit::divider(ui);
+        kit::toggle_row(ui, "Wrap around at the ends", Some("After the last file, Next goes back to the first, and Previous from the first goes to the last."), &mut d.browse_wrap);
+        kit::toggle_row(ui, "Follow Selection", Some("On the map, when Previous and Next (or ↑ and ↓) go to a file off screen, pan to it once you stop. The map is never laid out again and the folder on show stays."), &mut d.follow_selection);
+    });
+
+    kit::section(ui, Icon::Wave, "Playback", f.of("playback"), |ui| {
+        kit::toggle_row(ui, "Auto-Audition sounds", Some("A sound starts playing as soon as you select it, so you can go through a folder of samples with the arrow keys and hear each one. The one before stops first; sounds never play over each other. Also on the switch in the sound preview."), &mut d.audition_sound);
+        kit::toggle_row(ui, "Auto-Audition videos", Some("The same for videos: a video plays as soon as you select it."), &mut d.audition_video);
+        ui.add_enabled_ui(d.audition_sound || d.audition_video, |ui| {
+            SliderRow {
+                label: "Auto-Audition delay",
+                desc: Some("How long a file must stay selected before it plays, so holding an arrow key down only plays the file you stop on."),
+                value: &mut d.audition_delay_ms,
+                range: 0.0..=1000.0,
+                default: def.audition_delay_ms,
+                scale: (|v| v as f64, |v| v as f32),
+                suffix: " ms",
+                decimals: 0,
+                logarithmic: false,
+            }
+            .show(ui);
+        });
+        kit::row(ui, "When a sound ends", Some("Play All goes on to the next sound and plays it; Loop Folder starts again from the first after the last; Shuffle plays them in a random order. They go through the files Previous and Next go through."), |ui| {
+            egui::ComboBox::from_id_salt("settings-play-after").width(150.0).selected_text(d.play_after.label()).show_ui(ui, |ui| {
+                for a in [super::PlayAfter::Stop, super::PlayAfter::Next, super::PlayAfter::LoopAll, super::PlayAfter::Shuffle] {
+                    ui.selectable_value(&mut d.play_after, a, a.label());
+                }
+            });
+        });
+        kit::divider(ui);
+        kit::row(ui, "Quick Look Spacebar Behaviour", Some("Media-aware: in Quick Look, Space plays and pauses sounds and videos, and closes Quick Look for other files; Escape always closes it. Classic file browser: Space always closes Quick Look, and K plays and pauses."), |ui| {
+            kit::segmented(ui, &mut d.space_mode, &[(super::SpaceMode::MediaAware, "Media-aware"), (super::SpaceMode::Classic, "Classic")], false);
         });
     });
 

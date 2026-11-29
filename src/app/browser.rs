@@ -131,13 +131,13 @@ pub(super) struct Browser {
     tabs: Vec<Tab>,
     active: usize,
     /// The current folder, as a path in the tree on screen.
-    folder: Vec<u32>,
+    pub(super) folder: Vec<u32>,
     sort: SortKey,
     /// Opposite of the sort's natural direction.
     reversed: bool,
     /// Other items selected along with the selection, in `folder` (child indices). Empty when
     /// just one item is selected.
-    picked: BTreeSet<u32>,
+    pub(super) picked: BTreeSet<u32>,
     /// Items to select once they're in the tree (just pasted, moved or made).
     pick_later: Vec<PathBuf>,
     /// Where Shift-click selection ranges start.
@@ -287,6 +287,9 @@ pub(super) fn kind_for(name: &str, is_dir: bool) -> String {
     if crate::aepfile::is_project(name) {
         return "After Effects project".into();
     }
+    if ext.eq_ignore_ascii_case("scube") {
+        return "Colour cube (LUT)".into();
+    }
     let noun = match categories::of(name) {
         Category::Audio => "audio",
         Category::Video => "video",
@@ -402,7 +405,7 @@ struct Picks {
 }
 
 impl App {
-    fn browser_order(&mut self, tree: &Arc<Node>, folder: &[u32]) -> Arc<Vec<u32>> {
+    pub(super) fn browser_order(&mut self, tree: &Arc<Node>, folder: &[u32]) -> Arc<Vec<u32>> {
         let b = &mut self.browser;
         let key = (Arc::as_ptr(tree) as usize, b.sort, b.reversed);
         if key != b.order_key {

@@ -15,6 +15,8 @@ A trackpad works too: two-finger scrolling acts as the wheel, and pinching zooms
 | **Ctrl+click (⌘-click on a Mac)** | Add the item to the selection, or take it out. |
 | **Shift+click** | Select everything from the last item clicked to this one. |
 | **Double-click** | Open a folder, or a file with its usual app. |
+| **Drag a box from empty space** | Select the items the box touches (marquee selection). In Details, start beside the names (the Size, Type and Date columns, or below the rows); in Icons, between the icons; in Columns, below the rows. Hold the pointer past the top or bottom edge to scroll. Escape puts the old selection back. |
+| **Shift+drag a box (Ctrl+drag: ⌘-drag on a Mac)** | Add what the box touches to the selection; with Ctrl, flip those items in or out of it. |
 | **Middle-click a folder, place or tab** | Open the folder or place in a new tab; close the tab. |
 | **Right-click** | The item's menu: Open, Open With, Copy, Cut, Paste, Rename (several items: Batch Rename), Move to Trash, Colour, Tags and Note, Copy Path, Add to Favourites, Show in Explorer or Finder, Properties, Analyse This Folder and, with two panes, Copy or Move to the other pane. On Windows, Show More Options opens Windows' own menu. On empty space: New, Paste, Undo, Redo, Refresh and more. |
 | **Shift+right-click** | Windows: straight to Windows' own menu for the item, with the extra commands Explorer shows with Shift. |
@@ -70,6 +72,10 @@ The treemap or sunburst under the list in the Files workspace. Wheel, drag and t
 | **Double-click** | Open the folder that holds the file (or frame the file if it's already in the folder on screen). |
 | **Right-click** | Zoom out one level: to the folder around the view, then to the parent folder. |
 | **Back / forward mouse buttons** | Back and Forward through places you've looked at. |
+| **Click ‹ or › on a document's tile** | Previous or next page, on that tile only. |
+| **Click a document tile's page counter** | Type a page number to go to. |
+| **Click ⋯ on a big document tile** | Show this page in the preview pane, keep the two in step, go back to the first page, open it or Quick Look it. |
+| **Shift+wheel over a document's tile** | Turn its pages. |
 
 ### Sunburst
 

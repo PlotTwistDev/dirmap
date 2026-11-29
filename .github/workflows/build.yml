@@ -89,19 +89,23 @@ jobs:
       - name: Build (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          # Code signing, once there's a certificate (see licensing/SETUP.md, "Code signing"):
+          # set these as repository secrets/variables. Unset, the downloads are built unsigned.
+          FILESCAPE_SIGN_COMMAND: ${{ secrets.FILESCAPE_SIGN_COMMAND }}
+          FILESCAPE_SIGN_REQUIRED: ${{ vars.FILESCAPE_SIGN_REQUIRED }}
+          # For Azure Artifact Signing; harmless when unset.
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
         run: |
           cargo build --release
-          New-Item -ItemType Directory dist, dist/Filescape | Out-Null
-          Copy-Item target/release/filescape.exe dist/Filescape/Filescape.exe
-          Copy-Item README.md dist/Filescape/
-          # The AI engine, beside the program: llama.cpp, and a processor build for each kind of
-          # processor plus Vulkan, which Filescape loads when it starts.
-          Copy-Item target/release/*.dll dist/Filescape/
-          if (-not (Test-Path dist/Filescape/ggml-vulkan.dll)) { throw "no Vulkan engine" }
-          if (-not (Test-Path dist/Filescape/mtmd.dll)) { throw "no picture engine (mtmd)" }
-          Get-ChildItem dist/Filescape | Format-Table Name, Length
-          Compress-Archive -Path dist/Filescape -DestinationPath dist/Filescape-${{ matrix.name }}.zip
-          Remove-Item -Recurse dist/Filescape
+          # Inno Setup builds the installer; GitHub's Windows image normally has it already.
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup --no-progress -y }
+          # The installer (Filescape-windows-setup.exe) and the portable zip (Filescape-windows.zip).
+          packaging/windows/package.ps1 -Exe target/release/filescape.exe -OutDir dist
+          # The installer must install, add its shortcut and uninstall entry, and uninstall again.
+          packaging/windows/test-install.ps1 -Setup dist/Filescape-windows-setup.exe
 
       - name: Build (Linux)
         if: runner.os == 'Linux'
@@ -154,7 +158,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: Filescape-${{ matrix.name }}
-          path: dist/Filescape-${{ matrix.name }}.*
+          path: dist/Filescape-${{ matrix.name }}*
 
       - name: Attach to release
         if: startsWith(github.ref, 'refs/tags/v') || inputs.release != ''
@@ -163,7 +167,7 @@ jobs:
           tag_name: ${{ inputs.release || github.ref_name }}
           name: Filescape ${{ inputs.release || github.ref_name }}
           target_commitish: ${{ github.sha }}
-          files: dist/Filescape-${{ matrix.name }}.*
+          files: dist/Filescape-${{ matrix.name }}*
 
   # The manual as a website. The checks that keep it accurate (links, images, settings,
   # shortcuts, filter examples) run as part of `cargo test` above; this makes sure mdBook can

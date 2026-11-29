@@ -21,7 +21,12 @@ ruzstd = "0.9"
 # Gaussian splat rendering on the graphics chip (MIT or Apache-2.0); pinned, the API moves.
 wgpu-3dgs-viewer = "=0.8.0"
 pollster = "0.4"
+# Shaders: naga (already here through wgpu) reads GLSL, WGSL and SPIR-V to check them, and
+# the shader helper process hands the result to wgpu (naga-ir). Same versions as wgpu's own.
+naga = { version = "30.0.1", features = ["glsl-in", "spv-in", "wgsl-in"] }
+wgpu = { version = "30.0.1", default-features = false, features = ["naga-ir"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "tiff", "bmp", "exr", "hdr", "tga", "ico", "qoi", "pnm"] }
+tiff = "0.11"
 keyring = { version = "3", features = ["apple-native", "windows-native", "async-secret-service", "tokio", "crypto-rust"] }
 lzma-rust2 = "0.25.0"
 notify = "8"
@@ -67,6 +72,11 @@ hayro-jpeg2000 = { version = "0.5", default-features = false, features = ["std",
 jpeg-decoder = "0.3"
 pure_jpegls = "2.1"
 plist = "1"
+# WOFF and WOFF2 web fonts: unpacked to an ordinary font for the specimen (MIT; Brotli via
+# brotli-decompressor, zlib via flate2).
+wuff = "0.2.10"
+# GPU texture decoding (BC1-7, ETC/EAC, ASTC, PVRTC) for DDS, KTX, KTX2, ASTC and PVR previews: pure Rust, MIT or Apache-2.0.
+texture2ddecoder = "0.1.2"
 # Reads the Craft Apps' own documents (PhotoCraft, VectorCraft, EffectCraft): saved pictures,
 # pages and layers. From craft-libs (MIT or Apache-2.0), pinned to a tested commit: not on crates.io.
 craft-doc = { git = "https://github.com/storytold/craft-libs", rev = "3b09a644a560ca526dfd0c7d8a1d107cdde26324" }

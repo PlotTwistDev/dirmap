@@ -1,5 +1,6 @@
 //! Fonts: a specimen drawn in the font itself (ab_glyph), and its names from the font's own
-//! tables (ttf-parser). TrueType, OpenType and collections of them.
+//! tables (ttf-parser). TrueType, OpenType and collections of them, and WOFF and WOFF2 web
+//! fonts, unpacked first (wuff).
 
 use ab_glyph::{Font, FontRef, PxScale, ScaleFont, point};
 use std::path::Path;
@@ -16,6 +17,10 @@ pub struct About {
     /// Fonts in the file (a .ttc collection holds several; the first is shown).
     pub faces: u32,
     pub variable: bool,
+    /// A web font: its kind ("WOFF2") and its packed size, in bytes.
+    pub packed: Option<(&'static str, usize)>,
+    /// The font's own size, in bytes (unpacked, for a web font).
+    pub unpacked: usize,
 }
 
 impl About {
@@ -28,6 +33,9 @@ impl About {
         }
         if self.faces > 1 {
             s.push_str(&format!(" · the first of {} in the collection", self.faces));
+        }
+        if let Some((kind, _)) = self.packed {
+            s.push_str(&format!(" · {kind} web font"));
         }
         s
     }
@@ -49,7 +57,26 @@ pub fn specimen(path: &Path, max: u32) -> Result<Specimen, String> {
         return Err(format!("Too big to preview ({}).", crate::scan::human(size)));
     }
     let data = std::fs::read(path).map_err(|e| format!("Couldn't open it: {e}"))?;
-    specimen_data(&data, max)
+    match unpack(&data)? {
+        Some((kind, font)) => {
+            let mut s = specimen_data(&font, max)?;
+            s.about.packed = Some((kind, data.len()));
+            Ok(s)
+        }
+        None => specimen_data(&data, max),
+    }
+}
+
+/// A WOFF or WOFF2 web font as the ordinary font inside it, with which kind it was; `None` for
+/// anything else.
+pub fn unpack(data: &[u8]) -> Result<Option<(&'static str, Vec<u8>)>, String> {
+    if data.starts_with(b"wOFF") {
+        wuff::decompress_woff1(data).map(|f| Some(("WOFF", f))).map_err(|e| format!("Couldn't unpack the web font: {e:?}"))
+    } else if data.starts_with(b"wOF2") {
+        wuff::decompress_woff2(data).map(|f| Some(("WOFF2", f))).map_err(|e| format!("Couldn't unpack the web font: {e:?}"))
+    } else {
+        Ok(None)
+    }
 }
 
 pub fn specimen_data(data: &[u8], max: u32) -> Result<Specimen, String> {
@@ -65,6 +92,8 @@ pub fn specimen_data(data: &[u8], max: u32) -> Result<Specimen, String> {
         glyphs: face.number_of_glyphs(),
         faces,
         variable: face.is_variable(),
+        packed: None,
+        unpacked: data.len(),
     };
     let font = FontRef::try_from_slice_and_index(data, 0).map_err(|_| "Couldn't read the font's outlines".to_string())?;
     // A font with no Latin letters (symbols, other scripts): show the characters it has.
@@ -184,5 +213,55 @@ mod tests {
         assert_eq!((t.width, t.height), (256, 256));
         assert!(specimen_data(b"not a font", 256).is_err());
         assert!(s.about.line().contains("glyphs"));
+    }
+
+    #[test]
+    fn unpacks_web_fonts() {
+        // WOFF2: the site's own Inter subset.
+        let w2 = include_bytes!("../licensing/site-src/fonts/inter-latin.woff2");
+        let (kind, font) = unpack(w2).unwrap().unwrap();
+        assert_eq!(kind, "WOFF2");
+        let s = specimen_data(&font, 400).unwrap();
+        assert!(s.about.family.starts_with("Inter"), "{:?}", s.about);
+        // WOFF 1: an ordinary font's tables, each zlib-compressed, behind a WOFF header.
+        let sfnt = some_font();
+        let n = u16::from_be_bytes([sfnt[4], sfnt[5]]) as usize;
+        let mut dir = Vec::new();
+        let mut body = Vec::new();
+        let base = 44 + 20 * n;
+        for t in 0..n {
+            let r = &sfnt[12 + 16 * t..28 + 16 * t];
+            let (off, len) = (u32::from_be_bytes(r[8..12].try_into().unwrap()) as usize, u32::from_be_bytes(r[12..16].try_into().unwrap()) as usize);
+            let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+            std::io::Write::write_all(&mut z, &sfnt[off..off + len]).unwrap();
+            let mut packed = z.finish().unwrap();
+            if packed.len() >= len {
+                packed = sfnt[off..off + len].to_vec();
+            }
+            dir.extend_from_slice(&r[0..4]);
+            dir.extend(((base + body.len()) as u32).to_be_bytes());
+            dir.extend((packed.len() as u32).to_be_bytes());
+            dir.extend((len as u32).to_be_bytes());
+            dir.extend_from_slice(&r[4..8]);
+            body.extend(&packed);
+            while body.len() % 4 != 0 {
+                body.push(0);
+            }
+        }
+        let mut w1 = b"wOFF".to_vec();
+        w1.extend_from_slice(&sfnt[0..4]);
+        w1.extend(((base + body.len()) as u32).to_be_bytes());
+        w1.extend((n as u16).to_be_bytes());
+        w1.extend([0, 0]);
+        w1.extend((sfnt.len() as u32).to_be_bytes());
+        w1.extend([0u8; 24]);
+        w1.extend(dir);
+        w1.extend(body);
+        let (kind, font) = unpack(&w1).unwrap().unwrap();
+        assert_eq!(kind, "WOFF");
+        assert_eq!(specimen_data(&font, 400).unwrap().about.family, specimen_data(&sfnt, 400).unwrap().about.family);
+        // Not a web font, or a broken one.
+        assert!(unpack(&sfnt).unwrap().is_none());
+        assert!(unpack(&w2[..200]).is_err());
     }
 }
