@@ -62,6 +62,20 @@ pub enum Category {
     ColourLut,
     /// Disk images: a disc's files listed, a virtual disk's size and partitions (read-only).
     DiskImage,
+    /// Instruments, tunings and haptics (SFZ, Scala, AHAP): a key map or chart with a table.
+    Music,
+    /// GPU textures (DDS, KTX, ASTC, PVR) and Apple icons: the largest picture, decoded here.
+    Texture,
+    /// Arrays and tables of numbers (NumPy, MATLAB, netCDF, ARFF): drawn as a line or heat map.
+    Numbers,
+    /// Programs and libraries (Mach-O, ELF, Windows DLLs, WebAssembly, .asar): what they're built
+    /// for and use, read from their headers without running anything.
+    Program,
+    /// AI model files (GGUF, safetensors, ONNX, Core ML): details, metadata and tensors, without
+    /// loading the weights.
+    AiModel,
+    /// USD scenes in a package or binary (.usdz, .usdc): the package's files and its scene tree.
+    Scene,
 }
 
 /// One format.
@@ -116,6 +130,7 @@ impl Format {
             "psd" => ("The flattened picture, with its layers, groups, text and smart objects listed", "Filescape (craft-psd for the layers)"),
             "fits" => ("The first picture, stretched so faint detail shows, with the object, telescope and exposure", "Filescape"),
             "model3d" => ("A shaded model to turn about; PLY point clouds are drawn as points and Gaussian splat scenes as splats, with their details", "Filescape (gltf for glTF, craft-mesh for FBX, COLLADA and Alembic)"),
+            "icns" => ("The largest picture, with every size the icon holds (including @2x)", "Filescape"),
             "heif" => ("The picture", "The system (macOS; Windows with the HEIF and AV1 extensions; Linux with libheif or ffmpeg)"),
             _ => match self.category {
                 Category::Picture => ("The picture; channels one by one", "image"),
@@ -138,6 +153,12 @@ impl Format {
                 Category::DiskImage => ("A disc's files and folders with sizes (ISO 9660 and UDF); a Mac disk image's files (DMG); a virtual disk's size, type and partitions; a Windows image's editions", "Filescape; DMG files through the system on a Mac, or 7-Zip"),
                 Category::Science => ("The picture, with the scan's or telescope's details", "Filescape"),
                 Category::ColourLut => ("A test picture before and after the colour change, slices through the cube, its format, size and precision, and Export as .cube", "Filescape"),
+                Category::Music => ("SFZ: a key map of which samples play on which keys and velocities, marking missing samples. Scala: each degree against equal steps. AHAP: intensity and sharpness over time. Each with a table and its text", "Filescape"),
+                Category::Program => ("What it's built for (processor, system and minimum version), the libraries it uses, its sections and signature; for WebAssembly, its imports and exports; for an .asar archive, its files. Nothing in it is run", "Filescape"),
+                Category::AiModel => ("The model's details and metadata, the types its weights are stored as, and every tensor in a tree by name; for ONNX and Core ML, the inputs, outputs and operations used. The weights aren't loaded", "Filescape"),
+                Category::Scene => ("A USDZ package's files, and its scene as a tree of prims when its first layer is text; a binary USD file's version", "Filescape"),
+                Category::Texture => ("The largest picture (first mipmap level, face and layer), with its compression, size, mipmaps and faces", "Filescape (texture2ddecoder for compressed textures)"),
+                Category::Numbers => ("A chart of the numbers (a line for a series, a heat map for a grid) with their range and mean, and a list of the file's arrays or variables. Python objects are never unpickled", "Filescape"),
                 Category::Map => ("The shapes, tracks and places drawn (no map behind them), with distance, climb and times for tracks", "Filescape"),
                 Category::Text | Category::Spreadsheet | Category::Document => ("A preview", "Filescape"),
             },
@@ -160,6 +181,14 @@ impl Format {
             "hdr" => head.starts_with(b"#?"),
             // Colour profiles carry "acsp" at byte 36.
             "icc" => head.len() < 40 || head.get(36..40) == Some(b"acsp"),
+            // .mat is also a 3D material or an Access shortcut, .nc also CNC G-code.
+            "numbers" => crate::numbers::signed(head),
+            "texture" | "icns" => crate::texture::signed(head),
+            // .o, .so and .sys files are sometimes something else; programs have a signature.
+            "program" => crate::program::signed(head),
+            "wasm" => head.starts_with(b"\0asm"),
+            "asar" => head.starts_with(&[4, 0, 0, 0]),
+            "gguf" | "safetensors" | "onnx" | "coreml" => crate::modelfile::signed(self.exts[0], head),
             // Netpbm pictures can be plain text (P1, P2, P3).
             "pnm" => true,
             // Text and code: not if there are NUL bytes (UTF-16 with a byte-order mark is fine).
@@ -264,7 +293,7 @@ pub static FORMATS: &[Format] = &[
     Format { id: "exr", name: "OpenEXR image", category: Category::LinearPicture, exts: &["exr"] },
     Format { id: "hdr", name: "Radiance HDR image", category: Category::LinearPicture, exts: &["hdr"] },
     Format { id: "svg", name: "SVG drawing", category: Category::Drawing, exts: &["svg", "svgz"] },
-    Format { id: "font", name: "Font", category: Category::Font, exts: &["ttf", "otf", "ttc", "otc"] },
+    Format { id: "font", name: "Font", category: Category::Font, exts: &["ttf", "otf", "ttc", "otc", "woff", "woff2"] },
     Format { id: "markdown", name: "Markdown", category: Category::Text, exts: &["md", "markdown"] },
     Format {
         id: "text",
@@ -274,7 +303,7 @@ pub static FORMATS: &[Format] = &[
             "txt", "rst", "log", "json", "jsonl", "xml", "yaml", "yml", "toml", "ini", "cfg", "conf", "rs", "py", "js", "mjs", "ts",
             "tsx", "jsx", "c", "h", "cpp", "hpp", "cc", "cs", "java", "kt", "go", "rb", "php", "swift", "m", "mm", "sh", "bash", "zsh", "fish", "ps1",
             "psm1", "bat", "cmd", "lua", "sql", "html", "htm", "css", "scss", "less", "vue", "svelte", "vex", "mel",
-            "nk", "usda", "mtl", "gitignore", "dockerfile", "makefile", "cmake", "gradle", "properties", "env", "srt", "vtt", "tex", "bib",
+            "nk", "usda", "mtlx", "rematerial", "rematerialdefinition", "mtl", "gitignore", "dockerfile", "makefile", "cmake", "gradle", "properties", "env", "srt", "vtt", "tex", "bib",
             "r", "jl", "dart", "zig", "nim", "ex", "exs", "erl", "hs", "ml", "clj", "scala", "pl", "pm", "tcl", "diff", "patch", "lock",
         ],
     },
@@ -292,7 +321,7 @@ pub static FORMATS: &[Format] = &[
         id: "audio",
         name: "Sound",
         category: Category::Audio,
-        exts: &["mp3", "wav", "flac", "m4a", "aac", "ogg", "oga", "opus", "wma", "aif", "aiff", "alac"],
+        exts: &["mp3", "wav", "flac", "m4a", "aac", "ogg", "oga", "opus", "wma", "aif", "aiff", "alac", "caf", "m4r", "aifc", "au", "snd"],
     },
     Format { id: "csv", name: "CSV or TSV table", category: Category::Spreadsheet, exts: &["csv", "tsv", "tab"] },
     Format { id: "sqlite", name: "SQLite database", category: Category::Database, exts: &["sqlite", "sqlite3", "db", "db3", "s3db", "sl3"] },
@@ -325,6 +354,20 @@ pub static FORMATS: &[Format] = &[
     Format { id: "lut", name: "Colour LUT (.cube, .3dl, .3dlut, .zcube, .spi1d, .spi3d, .csp)", category: Category::ColourLut, exts: &["cube", "3dl", "3dlut", "zcube", "spi1d", "spi3d", "csp"] },
     Format { id: "fits", name: "FITS astronomy image", category: Category::Science, exts: &["fits", "fit", "fts"] },
     Format { id: "map", name: "Map data (GeoJSON, GPX, KML)", category: Category::Map, exts: &["geojson", "gpx", "kml", "kmz"] },
+    Format { id: "sfz", name: "SFZ sampler instrument", category: Category::Music, exts: &["sfz"] },
+    Format { id: "scala", name: "Scala tuning", category: Category::Music, exts: &["scl"] },
+    Format { id: "ahap", name: "Apple haptic pattern", category: Category::Music, exts: &["ahap"] },
+    Format { id: "texture", name: "GPU texture (DDS, KTX, KTX2, ASTC, PVR)", category: Category::Texture, exts: &["dds", "ktx", "ktx2", "astc", "pvr"] },
+    Format { id: "icns", name: "Apple icon", category: Category::Texture, exts: &["icns"] },
+    Format { id: "numbers", name: "Arrays of numbers (NumPy .npy/.npz, MATLAB .mat, netCDF .nc, Weka .arff)", category: Category::Numbers, exts: &["npy", "npz", "mat", "nc", "cdf", "nc3", "nc4", "netcdf", "arff"] },
+    Format { id: "program", name: "Program or library (Mac, Linux, Windows DLL)", category: Category::Program, exts: &["dylib", "so", "dll", "sys", "ocx", "cpl", "drv", "efi", "ko", "node", "elf", "axf", "o"] },
+    Format { id: "wasm", name: "WebAssembly module", category: Category::Program, exts: &["wasm"] },
+    Format { id: "asar", name: "Electron app archive", category: Category::Program, exts: &["asar"] },
+    Format { id: "usd", name: "USD scene (package or binary)", category: Category::Scene, exts: &["usdz", "usdc", "usd"] },
+    Format { id: "gguf", name: "GGUF model", category: Category::AiModel, exts: &["gguf"] },
+    Format { id: "safetensors", name: "safetensors weights", category: Category::AiModel, exts: &["safetensors"] },
+    Format { id: "onnx", name: "ONNX model", category: Category::AiModel, exts: &["onnx"] },
+    Format { id: "coreml", name: "Core ML model", category: Category::AiModel, exts: &["mlmodel"] },
     Format { id: "icc", name: "ICC colour profile", category: Category::Colour, exts: &["icc", "icm"] },
     Format { id: "palette", name: "Colour palette (Mac colour list, Adobe ASE, Photoshop ACO/ACT, GIMP, Xcode theme)", category: Category::Colour, exts: &["clr", "ase", "aco", "act", "gpl", "xccolortheme"] },
     Format { id: "midi", name: "MIDI music", category: Category::Midi, exts: &["mid", "midi", "kar"] },
@@ -383,8 +426,22 @@ pub fn sniff(head: &[u8]) -> Option<&'static Format> {
         "exr"
     } else if at(0, b"#?RADIANCE") || at(0, b"#?RGBE") {
         "hdr"
-    } else if at(0, b"\0\x01\0\0") || at(0, b"OTTO") || at(0, b"ttcf") || at(0, b"true") {
+    } else if at(0, b"\0\x01\0\0") || at(0, b"OTTO") || at(0, b"ttcf") || at(0, b"true") || at(0, b"wOFF") || at(0, b"wOF2") {
         "font"
+    } else if at(0, b"caff") || at(0, b".snd") || (at(0, b"FORM") && at(8, b"AIFC")) {
+        "audio"
+    } else if at(0, b"DDS ") || at(0, b"\xabKTX 11\xbb\r\n\x1a\n") || at(0, b"\xabKTX 20\xbb\r\n\x1a\n") || at(0, &[0x13, 0xab, 0xa1, 0x5c]) || at(0, b"PVR\x03") {
+        "texture"
+    } else if at(0, b"\x7fELF") || (at(0, b"MZ") && !is_plain_text(head)) || crate::program::mac(head) {
+        "program"
+    } else if at(0, b"\0asm") {
+        "wasm"
+    } else if at(0, b"GGUF") {
+        "gguf"
+    } else if at(0, b"icns") {
+        "icns"
+    } else if at(0, b"\x93NUMPY") || at(0, b"MATLAB 5.0 MAT-file") || at(0, b"CDF\x01") || at(0, b"CDF\x02") {
+        "numbers"
     } else if at(36, b"acsp") {
         "icc"
     } else if at(0, b"ASEF") {

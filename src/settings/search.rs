@@ -73,6 +73,7 @@ pub const ENTRIES: &[Entry] = &[
     e(Tab::Previews, "thumbnails", "Thumbnails", "Thumbnail cache size", "thumbnail cache size limit megabytes gigabytes disk space"),
     e(Tab::Previews, "browsing", "Browsing", "Previous and next go through", "previous next file browse step arrows scope same kind extension selected audition samples photos quick look"),
     e(Tab::Previews, "browsing", "Browsing", "Wrap around at the ends", "wrap loop around end first last next previous browse"),
+    e(Tab::Previews, "browsing", "Browsing", "Follow Selection", "follow selection pan reveal map treemap scroll off screen keep in view previous next"),
     e(Tab::Previews, "playback", "Playback", "Auto-Audition sounds", "auto audition play automatically samples sounds audio wav arrow keys browse preview autoplay"),
     e(Tab::Previews, "playback", "Playback", "Auto-Audition videos", "auto audition play automatically video autoplay movies clips"),
     e(Tab::Previews, "playback", "Playback", "Auto-Audition delay", "delay wait milliseconds audition rapid arrow key hold"),

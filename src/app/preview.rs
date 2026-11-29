@@ -73,6 +73,10 @@ pub(super) enum Content {
     Tree { tree: Arc<crate::structview::Tree>, text: Option<(String, bool, Option<Arc<crate::highlight::Colours>>)> },
     /// A colour palette: its swatches with names and values.
     Palette(Arc<crate::palette::Palette>),
+    /// Numbers: a chart, with the file's arrays or rows as a table.
+    Data(Arc<crate::numbers::Data>),
+    /// An Xcode asset catalog: its images, icons and colours as a grid.
+    Gallery(Arc<crate::texture::Catalog>),
     Binary,
     /// A file no reader claims: its first bytes, and the readable text found in them.
     Hex(Arc<HexDump>),
@@ -93,6 +97,8 @@ impl Content {
             Content::Splat { scene, .. } => &scene.facts,
             Content::Palette(p) => &p.facts,
             Content::Tree { tree, .. } => &tree.facts,
+            Content::Data(d) => &d.facts,
+            Content::Gallery(c) => &c.facts,
             _ => &[],
         }
     }
@@ -230,7 +236,7 @@ pub(super) struct Look {
     /// The app's frame count, and the frame a preview last drew: a sound or video nothing
     /// shows any more is stopped (see `stop_unseen_media`).
     pub tick: u64,
-    seen: u64,
+    pub seen: u64,
     /// Frames from across the video being previewed.
     strip: Option<StripView>,
     /// Quick Look's own window: where it opened this time (kept while it's open, so the system
@@ -295,6 +301,25 @@ pub(super) struct VideoView {
     scrub: Option<(bool, f64)>,
 }
 
+impl VideoView {
+    /// A view of a video just started elsewhere (a treemap tile).
+    pub(super) fn new(video: crate::video::Video) -> Self {
+        VideoView { video, tex: None, serial: 0, scrub: None }
+    }
+
+    /// The newest frame, as a texture (shared with the preview, whichever draws first).
+    pub(super) fn frame(&mut self, ctx: &egui::Context) -> Option<(egui::TextureId, Vec2)> {
+        if let Some(f) = self.video.take_frame(&mut self.serial) {
+            let img = egui::ColorImage::from_rgba_unmultiplied(f.size, &f.rgba);
+            match &mut self.tex {
+                Some(t) => t.set(img, egui::TextureOptions::LINEAR),
+                None => self.tex = Some(ctx.load_texture("preview-video", img, egui::TextureOptions::LINEAR)),
+            }
+        }
+        self.tex.as_ref().map(|t| (t.id(), t.size_vec2()))
+    }
+}
+
 impl Look {
     /// What a file decoded to, if it's in the cache.
     pub(super) fn cached(&self, path: &Path) -> Option<&Content> {
@@ -341,6 +366,14 @@ pub(super) enum Kind {
     Science,
     /// A colour cube (.scube): a test picture before and after.
     Lut,
+    /// Arrays and tables of numbers: a chart.
+    Numbers,
+    /// GPU textures and Apple icons: the largest picture.
+    Texture,
+    /// Instruments, tunings and haptics: a key map or chart.
+    Music,
+    /// Programs, libraries, AI model files and USD packages: their parts as a tree.
+    Program,
     DiskImage,
     /// Video, sound or PDF: a picture or sound from the system.
     Media(crate::media::Media),
@@ -376,6 +409,10 @@ pub(super) fn kind_for(f: &crate::formats::Format) -> Kind {
         C::Saved => Kind::Saved,
         C::Science => Kind::Science,
         C::ColourLut => Kind::Lut,
+        C::Numbers => Kind::Numbers,
+        C::Texture => Kind::Texture,
+        C::Music => Kind::Music,
+        C::Program | C::AiModel | C::Scene => Kind::Program,
         C::DiskImage => Kind::DiskImage,
         C::Database => Kind::Database,
         C::Model => Kind::Model,
@@ -411,6 +448,20 @@ fn load(path: &Path, kind: Kind, size: u64) -> Content {
     if !crate::fsys::remote::is_remote(path) && !crate::fsys::archive::inside(path) && crate::swiftmod::claims(path) {
         return match crate::swiftmod::read(path) {
             Ok(m) => Content::Swift(Arc::new(m)),
+            Err(e) => Content::Error(e),
+        };
+    }
+    // An Xcode asset catalog: a folder, shown as a grid of what's in it.
+    if !crate::fsys::remote::is_remote(path) && path.is_dir() && path.file_name().is_some_and(|n| crate::texture::is_catalog(&n.to_string_lossy())) {
+        return match crate::texture::catalog(path) {
+            Ok(c) => Content::Gallery(Arc::new(c)),
+            Err(e) => Content::Error(e),
+        };
+    }
+    // A Core ML package: a folder, shown as the model in it.
+    if !crate::fsys::remote::is_remote(path) && path.is_dir() && path.extension().is_some_and(|x| x.eq_ignore_ascii_case("mlpackage")) {
+        return match crate::modelfile::read(path) {
+            Ok(t) => Content::Tree { tree: Arc::new(t), text: None },
             Err(e) => Content::Error(e),
         };
     }
@@ -467,8 +518,33 @@ fn load(path: &Path, kind: Kind, size: u64) -> Content {
     }
     match kind {
         Kind::Image | Kind::LinearImage => load_image(path, kind == Kind::LinearImage, size),
+        Kind::Texture => match crate::texture::read(path) {
+            Ok(p) => {
+                let (w, h) = p.image.dimensions();
+                Content::Image {
+                    look: None,
+                    pixels: Some(egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &p.image)),
+                    tex: None,
+                    size: [w, h],
+                    info: p.info,
+                    poster: false,
+                    source: None,
+                    facts: p.facts,
+                }
+            }
+            Err(e) => Content::Error(e),
+        },
+        Kind::Program => program_tree(path, size),
+        Kind::Music => match crate::music::read(path) {
+            Ok(d) => Content::Data(Arc::new(d)),
+            Err(e) => Content::Error(e),
+        },
+        Kind::Numbers => match crate::numbers::read(path) {
+            Ok(d) => Content::Data(Arc::new(d)),
+            Err(e) => Content::Error(e),
+        },
         Kind::Text => match load_text(path) {
-            Content::Text { text, truncated, .. } => as_tree(path, size, coloured(path, text, truncated)),
+            Content::Text { text, truncated, .. } => numeric(as_tree(path, size, coloured(path, text, truncated))),
             Content::Binary => hex(path, size),
             c => c,
         },
@@ -689,7 +765,10 @@ fn load(path: &Path, kind: Kind, size: u64) -> Content {
                 info: s.about.line(),
                 poster: true,
                 source: None,
-                facts: Vec::new(),
+                facts: match s.about.packed {
+                    Some((kind, packed)) => vec![("Web font", format!("{kind}, packed to {} ({}% of the font's {})", crate::scan::human(packed as u64), (packed * 100).checked_div(s.about.unpacked).unwrap_or(0), crate::scan::human(s.about.unpacked as u64)))],
+                    None => Vec::new(),
+                },
             },
             Err(e) => Content::Error(e),
         },
@@ -781,12 +860,42 @@ fn load(path: &Path, kind: Kind, size: u64) -> Content {
             }
             // Otherwise show it as text if it looks like text.
             match load_text(path) {
-                Content::Text { text, truncated, .. } if size <= TEXT_MAX as u64 * 4 => coloured(path, text, truncated),
+                Content::Text { text, truncated, .. } if size <= TEXT_MAX as u64 * 4 => numeric(coloured(path, text, truncated)),
                 Content::Error(e) => Content::Error(e),
                 // Neither: its bytes, and the readable text in them.
                 _ => hex(path, size),
             }
         }
+    }
+}
+
+/// A program's, library's or model file's parts as a tree; an .asar archive's files as a listing.
+fn program_tree(path: &Path, size: u64) -> Content {
+    let name = path.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    if [".usdz", ".usdc", ".usd"].iter().any(|x| name.ends_with(x)) {
+        return match crate::scene::read(path) {
+            Ok(t) => Content::Tree { tree: Arc::new(t), text: None },
+            Err(e) => Content::Error(e),
+        };
+    }
+    let model = [".gguf", ".safetensors", ".onnx", ".mlmodel"].iter().any(|x| name.ends_with(x));
+    if model {
+        return match crate::modelfile::read(path) {
+            Ok(t) => Content::Tree { tree: Arc::new(t), text: None },
+            Err(e) => Content::Error(e),
+        };
+    }
+    match crate::program::read(path) {
+        Ok(crate::program::Shown::Tree(t)) => Content::Tree { tree: Arc::new(t), text: None },
+        Ok(crate::program::Shown::Listing(ix, facts)) => {
+            let mut tree = crate::archtree::Tree::build(&ix, path, size);
+            // Not compressed: keep the count and the largest file, after what it is.
+            let kept: Vec<_> = tree.facts.drain(..).filter(|f| matches!(f.0, "Contents" | "Unpacked" | "Largest" | "Warning")).collect();
+            tree.facts = facts;
+            tree.facts.extend(kept);
+            Content::Archive(Arc::new(tree))
+        }
+        Err(e) => Content::Error(e),
     }
 }
 
@@ -2062,7 +2171,15 @@ impl App {
             }
             Content::Sheet(book) => {
                 let book = book.clone();
-                sheet_view(ui, path, &book, size);
+                sheet_or_chart(ui, path, &book, size);
+            }
+            Content::Data(d) => {
+                let d = d.clone();
+                data_view(ui, path, &d, size);
+            }
+            Content::Gallery(c) => {
+                let c = c.clone();
+                gallery_view(ui, path, &c, size);
             }
             Content::Pdf(shown) => {
                 let shown = shown.clone();
@@ -2280,6 +2397,16 @@ fn is_binary_plist(path: &Path) -> bool {
 fn as_tree(path: &Path, size: u64, loaded: Content) -> Content {
     let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let binary = matches!(loaded, Content::Binary);
+    // A USD scene or MaterialX document: its prims or materials as a tree, the text a click away.
+    if crate::scene::claims(&name) && !binary && !matches!(loaded, Content::Text { truncated: true, .. }) {
+        return match crate::scene::read(path) {
+            Ok(tree) => match loaded {
+                Content::Text { text, truncated, colours, .. } => Content::Tree { tree: Arc::new(tree), text: Some((text, truncated, colours)) },
+                c => c,
+            },
+            Err(_) => loaded,
+        };
+    }
     if size > crate::structview::MAX_FILE || !(binary || crate::structview::wants_tree(&name, b"")) || matches!(loaded, Content::Text { truncated: true, .. }) {
         return loaded;
     }
@@ -2321,15 +2448,20 @@ fn tree_view(ui: &mut egui::Ui, path: &Path, tree: &crate::structview::Tree, siz
                 .on_hover_text(if n.value.len() > 80 || more { n.value.as_str() } else { "" });
         });
     }
-    fn node(ui: &mut egui::Ui, n: &Node, id: egui::Id, depth: usize, open: usize, pal: &style::Pal) {
+    fn node(ui: &mut egui::Ui, n: &Node, id: egui::Id, depth: usize, open: usize, compact: bool, chain: bool, pal: &style::Pal) {
         if n.children.is_empty() {
             row(ui, n, pal);
             return;
         }
-        let st = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, depth < open);
+        // A program's, model's or scene's short lists (its libraries, inputs) open, and so does
+        // the first group at each level down (the scene's top prim, a material's shader and what
+        // feeds it); long ones stay folded.
+        let short = compact && depth == 1 && n.children.len() <= 12 && n.children.iter().all(|c| c.children.is_empty());
+        let st = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, depth < open || short || (compact && chain && depth <= 6));
+        let first = n.children.iter().position(|c| !c.children.is_empty());
         st.show_header(ui, |ui| row(ui, n, pal)).body(|ui| {
             for (i, c) in n.children.iter().take(MAX_SHOWN).enumerate() {
-                node(ui, c, id.with(i), depth + 1, open, pal);
+                node(ui, c, id.with(i), depth + 1, open, compact, chain && first == Some(i), pal);
             }
             if n.children.len() > MAX_SHOWN {
                 ui.weak(format!("{} more not shown", n.children.len() - MAX_SHOWN));
@@ -2342,8 +2474,8 @@ fn tree_view(ui: &mut egui::Ui, path: &Path, tree: &crate::structview::Tree, siz
         egui::ScrollArea::both().id_salt(("look-tree", path)).auto_shrink(false).show(ui, |ui| {
             let id = egui::Id::new(("look-tree", path));
             // A small file opens fully; a large one a level at a time.
-            let open = if tree.entries <= 300 { usize::MAX } else { 1 };
-            node(ui, &tree.root, id, 0, open, &pal);
+            let open = if tree.entries <= 300 && !tree.compact { usize::MAX } else { 1 };
+            node(ui, &tree.root, id, 0, open, tree.compact, true, &pal);
             if tree.dropped > 0 {
                 ui.weak(format!("{} more entries not read", tree.dropped));
             }
@@ -2803,6 +2935,195 @@ fn set_pane_page(ctx: &egui::Context, path: &Path, page: usize) {
 
 /// A workbook: a switch between its sheets, and the cells of the one picked, drawn only where
 /// they're on screen.
+/// An asset catalog as a grid: each set's picture or colour, with its name and kind.
+fn gallery_view(ui: &mut egui::Ui, path: &Path, c: &crate::texture::Catalog, size: Vec2) {
+    let pal = style::pal(ui);
+    let tex_id = egui::Id::new(("gallery-tex", path));
+    let mut texs: Arc<Vec<Option<egui::TextureHandle>>> = ui.data(|d| d.get_temp(tex_id)).unwrap_or_default();
+    if texs.len() != c.assets.len() {
+        texs = Arc::new(
+            c.assets
+                .iter()
+                .enumerate()
+                .map(|(i, a)| a.picture.as_ref().map(|p| ui.ctx().load_texture(format!("asset-{}-{i}", path.display()), egui::ColorImage::from_rgba_unmultiplied([p.width() as usize, p.height() as usize], p), egui::TextureOptions::LINEAR)))
+                .collect(),
+        );
+        ui.data_mut(|d| d.insert_temp(tex_id, texs.clone()));
+    }
+    egui::Frame::new().fill(pal.well).corner_radius(style::RADIUS).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
+        ui.set_min_size(size - vec2(16.0, 16.0));
+        ui.set_max_size(size - vec2(16.0, 16.0));
+        let cell = vec2(104.0, 124.0);
+        let cols = ((ui.available_width() + 8.0) / (cell.x + 8.0)).floor().max(1.0) as usize;
+        let rows = c.assets.len().div_ceil(cols);
+        egui::ScrollArea::vertical().id_salt(("look-gallery", path)).auto_shrink(false).show_rows(ui, cell.y + 8.0, rows + usize::from(c.more > 0), |ui, range| {
+            for row in range {
+                if row == rows {
+                    ui.weak(format!("… and {} more", c.more));
+                    continue;
+                }
+                ui.horizontal(|ui| {
+                    for i in row * cols..((row + 1) * cols).min(c.assets.len()) {
+                        let a = &c.assets[i];
+                        let (r, resp) = ui.allocate_exact_size(cell, Sense::hover());
+                        let well = Rect::from_min_size(r.min, vec2(cell.x, cell.x));
+                        let p = ui.painter();
+                        // A checkerboard behind pictures with transparency.
+                        let sq = 8.0;
+                        for y in 0..(well.height() / sq) as usize {
+                            for x in 0..(well.width() / sq) as usize {
+                                let shade = if (x + y) % 2 == 0 { 58 } else { 48 };
+                                p.rect_filled(Rect::from_min_size(well.min + vec2(x as f32 * sq, y as f32 * sq), vec2(sq, sq)), 0.0, Color32::from_gray(shade));
+                            }
+                        }
+                        if let Some(t) = &texs[i] {
+                            let s = t.size_vec2();
+                            let k = ((well.width() - 8.0) / s.x).min((well.height() - 8.0) / s.y).min(4.0);
+                            p.image(t.id(), Rect::from_center_size(well.center(), s * k), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                        } else if let Some([cr, cg, cb, ca]) = a.colour {
+                            p.rect_filled(well.shrink(10.0), 6.0, Color32::from_rgba_unmultiplied(cr, cg, cb, ca));
+                        } else {
+                            let empty = match a.kind {
+                                "Colour" => "No colour set",
+                                "Image" | "App icon" => "No picture",
+                                k => k,
+                            };
+                            p.text(well.center(), egui::Align2::CENTER_CENTER, empty, FontId::proportional(11.0), pal.weak);
+                        }
+                        p.rect_stroke(well, 4.0, egui::Stroke::new(1.0, pal.weak.gamma_multiply(0.3)), egui::StrokeKind::Inside);
+                        let mut job = egui::text::LayoutJob::simple_singleline(a.name.clone(), FontId::proportional(11.5), ui.visuals().text_color());
+                        job.wrap = egui::text::TextWrapping::truncate_at_width(cell.x);
+                        let g = ui.painter().layout_job(job);
+                        ui.painter().galley(pos2(r.min.x, well.max.y + 3.0), g, Color32::WHITE);
+                        ui.painter().text(pos2(r.min.x, well.max.y + 17.0), egui::Align2::LEFT_TOP, a.kind, FontId::proportional(10.0), pal.weak);
+                        let tip = match a.colour {
+                            Some([r, g, b, al]) => format!("{} · #{r:02X}{g:02X}{b:02X}{}", a.name, if al < 255 { format!(" · {}% opaque", al as u32 * 100 / 255) } else { String::new() }),
+                            None => a.name.clone(),
+                        };
+                        resp.on_hover_text(tip);
+                    }
+                });
+                ui.add_space(8.0);
+            }
+        });
+    });
+}
+
+/// Plain text that's a table of numbers: a chart, with the table and the text a click away.
+fn numeric(c: Content) -> Content {
+    match c {
+        Content::Text { text, truncated, colours, shader: None } => {
+            if crate::numbers::numeric_text(&text).is_none() {
+                return Content::Text { text, truncated, colours, shader: None };
+            }
+            match crate::numbers::from_text(text.clone(), truncated) {
+                Some(d) => Content::Data(Arc::new(d)),
+                None => Content::Text { text, truncated, colours, shader: None },
+            }
+        }
+        c => c,
+    }
+}
+
+/// A row of view tabs; returns the height it took.
+fn view_tabs(ui: &mut egui::Ui, id: egui::Id, tabs: &[(crate::numbers::Tab, &str)], first: crate::numbers::Tab) -> crate::numbers::Tab {
+    let mut pick = ui.data(|d| d.get_temp::<crate::numbers::Tab>(id)).filter(|t| tabs.iter().any(|(k, _)| k == t)).unwrap_or(first);
+    if tabs.len() > 1 {
+        ui.horizontal(|ui| {
+            for (k, label) in tabs {
+                ui.selectable_value(&mut pick, *k, *label);
+            }
+        });
+        ui.add_space(2.0);
+    }
+    ui.data_mut(|d| d.insert_temp(id, pick));
+    pick
+}
+
+/// A spreadsheet or CSV file: its cells, or a chart of its number columns when it has some.
+fn sheet_or_chart(ui: &mut egui::Ui, path: &Path, book: &Arc<crate::sheets::Book>, size: Vec2) {
+    use crate::numbers::Tab;
+    let pick = ui.data(|d| d.get_temp::<usize>(egui::Id::new(("preview-sheet", path)))).unwrap_or(0).min(book.sheets.len() - 1);
+    let key = egui::Id::new(("sheet-chart", path, pick, Arc::as_ptr(book) as usize));
+    let plot = match ui.data(|d| d.get_temp::<Arc<Option<crate::numbers::Plot>>>(key)) {
+        Some(p) => p,
+        None => {
+            let p = Arc::new(crate::numbers::chart(&book.sheets[pick]));
+            ui.data_mut(|d| d.insert_temp(key, p.clone()));
+            p
+        }
+    };
+    let Some(plot) = plot.as_ref() else {
+        return sheet_view(ui, path, book, size);
+    };
+    let top = ui.cursor().min.y;
+    let tab = view_tabs(ui, egui::Id::new(("sheet-view", path)), &[(Tab::Table, "Table"), (Tab::Chart, "Chart")], Tab::Table);
+    let size = vec2(size.x, (size.y - (ui.cursor().min.y - top)).max(60.0));
+    match tab {
+        Tab::Chart => chart_frame(ui, path, plot, size),
+        _ => sheet_view(ui, path, book, size),
+    }
+}
+
+fn chart_frame(ui: &mut egui::Ui, path: &Path, plot: &crate::numbers::Plot, size: Vec2) {
+    let pal = style::pal(ui);
+    egui::Frame::new().fill(pal.well).corner_radius(style::RADIUS).inner_margin(egui::Margin::same(6)).show(ui, |ui| {
+        super::plotview::chart(ui, path, plot, size - vec2(12.0, 12.0));
+    });
+}
+
+/// Numbers: the chart, the arrays or rows as a table, and the text, a click apart.
+fn data_view(ui: &mut egui::Ui, path: &Path, d: &Arc<crate::numbers::Data>, size: Vec2) {
+    use crate::numbers::Tab;
+    let mut tabs = Vec::new();
+    if d.plot.is_some() || d.note.is_some() {
+        tabs.push((Tab::Chart, "Chart"));
+    }
+    if d.book.is_some() {
+        tabs.push((Tab::Table, if d.text.is_some() { "Table" } else { "Contents" }));
+    }
+    if d.text.is_some() {
+        tabs.push((Tab::Text, "Text"));
+    }
+    let top = ui.cursor().min.y;
+    let first = if tabs.iter().any(|(t, _)| *t == d.first) { d.first } else { tabs.first().map_or(Tab::Chart, |t| t.0) };
+    let tab = view_tabs(ui, egui::Id::new(("data-view", path)), &tabs, first);
+    let size = vec2(size.x, (size.y - (ui.cursor().min.y - top)).max(60.0));
+    let pal = style::pal(ui);
+    match tab {
+        Tab::Chart => match &d.plot {
+            Some(p) => chart_frame(ui, path, p, size),
+            None => {
+                egui::Frame::new().fill(pal.well).corner_radius(style::RADIUS).inner_margin(egui::Margin::same(12)).show(ui, |ui| {
+                    ui.set_min_size(size - vec2(24.0, 24.0));
+                    ui.set_max_size(size - vec2(24.0, 24.0));
+                    ui.weak(d.note.as_deref().unwrap_or("Nothing to draw."));
+                });
+            }
+        },
+        Tab::Table => {
+            if let Some(b) = &d.book {
+                sheet_view(ui, path, b, size);
+            }
+        }
+        Tab::Text => {
+            if let Some((text, truncated)) = &d.text {
+                egui::Frame::new().fill(pal.well).corner_radius(style::RADIUS).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
+                    ui.set_min_size(size - vec2(16.0, 16.0));
+                    ui.set_max_size(size - vec2(16.0, 16.0));
+                    egui::ScrollArea::both().id_salt(("look-numtext", path)).auto_shrink(false).show(ui, |ui| {
+                        let job = egui::text::LayoutJob::simple(text.clone(), FontId::monospace(12.0), ui.visuals().text_color(), f32::INFINITY);
+                        numbered(ui, text, job);
+                        if *truncated {
+                            ui.weak("… (only the start of the file is shown)");
+                        }
+                    });
+                });
+            }
+        }
+    }
+}
+
 fn sheet_view(ui: &mut egui::Ui, path: &Path, book: &crate::sheets::Book, size: Vec2) {
     let pal = style::pal(ui);
     let pick_id = egui::Id::new(("preview-sheet", path));
