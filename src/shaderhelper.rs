@@ -30,9 +30,21 @@ const BUDGET_MS: f64 = 1500.0;
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub enum Request {
-    /// A shader to draw next. `lang` is "glsl" (GLSL 450) or "wgsl".
+    /// A shader to draw next. `lang` is "glsl" (a GLSL 450 fragment stage), "glsl-vertex" or "wgsl".
     Load { lang: String, source: String, defaults: Vec<(String, Vec<f32>)> },
+    /// Values the user set for the loaded shader's inputs, by name (replacing any set before).
+    Set(Vec<(String, Vec<f32>)>),
     Draw(Draw),
+}
+
+/// One of the shader's own inputs that the user could change: a number or a short vector the
+/// preview filled in, from the file's default or made up (not time, picture size and the like).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Tunable {
+    pub name: String,
+    pub value: Vec<f32>,
+    /// Given a made-up value (the file gives none).
+    pub made_up: bool,
 }
 
 /// One picture of the loaded shader.
@@ -54,6 +66,9 @@ pub struct Draw {
     pub shape: crate::shadergeom::Shape,
     #[serde(default)]
     pub lighting: Lighting,
+    /// Lines over the object's surface, showing its mesh.
+    #[serde(default)]
+    pub wireframe: bool,
 }
 
 impl Draw {
@@ -62,7 +77,7 @@ impl Draw {
     pub const TIME: f32 = 2.0;
 
     pub fn new(view: View, width: u32, height: u32) -> Draw {
-        Draw { view, width, height, time: Draw::TIME, yaw: Draw::YAW, pitch: Draw::PITCH, zoom: 1.0, pan: [0.0; 2], shape: Default::default(), lighting: Default::default() }
+        Draw { view, width, height, time: Draw::TIME, yaw: Draw::YAW, pitch: Draw::PITCH, zoom: 1.0, pan: [0.0; 2], shape: Default::default(), lighting: Default::default(), wireframe: false }
     }
 }
 
@@ -105,6 +120,9 @@ pub struct Answer {
     pub notes: Vec<String>,
     /// The graphics chip, on the first answer.
     pub adapter: Option<String>,
+    /// Inputs the user could change, with the values used.
+    #[serde(default)]
+    pub params: Vec<Tunable>,
 }
 
 fn write_msg(w: &mut impl Write, json: &[u8], extra: &[u8]) -> std::io::Result<()> {
@@ -141,6 +159,8 @@ struct Helper {
     adapter: String,
     /// What's loaded: a hash of the source and defaults.
     loaded: Option<u64>,
+    /// The values set for it, as sent.
+    set: Vec<(String, Vec<f32>)>,
 }
 
 impl Drop for Helper {
@@ -178,7 +198,7 @@ fn spawn() -> Result<Helper, String> {
             }
         }
     });
-    let mut h = Helper { child, stdin, rx, adapter: String::new(), loaded: None };
+    let mut h = Helper { child, stdin, rx, adapter: String::new(), loaded: None, set: Vec::new() };
     match h.rx.recv_timeout(START_TIMEOUT) {
         Ok(Ok((a, _))) => match a.error {
             Some(e) => Err(e),
@@ -209,7 +229,8 @@ impl Helper {
 static HELPER: std::sync::Mutex<Option<Helper>> = std::sync::Mutex::new(None);
 
 /// Draw `source` (GLSL 450 or WGSL). Blocks: call from a worker thread.
-pub fn draw(lang: &str, source: &str, defaults: &[(String, Vec<f32>)], d: Draw) -> Result<Drawn, String> {
+/// Draw `source` as `d`, with the user's values for its inputs in `set` (by name).
+pub fn draw(lang: &str, source: &str, defaults: &[(String, Vec<f32>)], set: &[(String, Vec<f32>)], d: Draw) -> Result<Drawn, String> {
     if source.len() > crate::shaderrun::SOURCE_MAX {
         return Err("Too much source to draw (over 256 KB with its includes)".into());
     }
@@ -233,6 +254,14 @@ pub fn draw(lang: &str, source: &str, defaults: &[(String, Vec<f32>)], d: Draw) 
                 return Err(e);
             }
             h.loaded = Some(key);
+            h.set.clear();
+        }
+        if h.set != set {
+            let (a, _) = h.call(&Request::Set(set.to_vec()), DRAW_TIMEOUT)?;
+            if let Some(e) = a.error {
+                return Err(e);
+            }
+            h.set = set.to_vec();
         }
         let (mut a, px) = h.call(&Request::Draw(d), DRAW_TIMEOUT)?;
         if let Some(e) = a.error {
@@ -301,6 +330,13 @@ fn worker() {
                     Err(e) => reply(&mut out, &Answer { error: Some(e), ..Default::default() }, &[]),
                 }
             }
+            Request::Set(values) => match program.as_mut() {
+                None => reply(&mut out, &Answer { error: Some("Nothing loaded".into()), ..Default::default() }, &[]),
+                Some(p) => {
+                    p.set = values.into_iter().take(256).collect();
+                    reply(&mut out, &Answer::default(), &[]);
+                }
+            },
             Request::Draw(d) => match program.as_mut() {
                 None => reply(&mut out, &Answer { error: Some("Nothing loaded".into()), ..Default::default() }, &[]),
                 Some(p) => match p.draw(&gpu, d) {
@@ -342,10 +378,23 @@ struct Program {
     inputs: Vec<crate::shaderrun::Input>,
     outputs: Vec<u32>,
     defaults: Vec<(String, Vec<f32>)>,
+    /// Values the user set, which win over the defaults.
+    set: Vec<(String, Vec<f32>)>,
     /// Bind groups the shader uses, and a free one for the 3D view's camera.
     camera_group: u32,
     /// The fastest a 64 × 64 picture was drawn, once measured.
     probe_ms: Option<f64>,
+    /// A vertex stage that moves the reference object. Without a fragment stage of its own
+    /// (`entry` empty), the surface is drawn in Filescape's clay.
+    vertex: Option<VertexStage>,
+}
+
+#[derive(Clone)]
+struct VertexStage {
+    entry: String,
+    ins: Vec<crate::shaderrun::Input>,
+    /// Where it passes on texture coordinates, and how many, for the clay's checker.
+    uv_out: Option<(u32, u32)>,
 }
 
 impl Program {
@@ -354,16 +403,52 @@ impl Program {
         if source.len() > crate::shaderrun::SOURCE_MAX {
             return Err("Too much source".into());
         }
+        let glsl = |stage| naga::front::glsl::Frontend::default().parse(&naga::front::glsl::Options::from(stage), source).map_err(|e| e.errors.first().map(|e| e.kind.to_string()).unwrap_or_default());
         let module = match lang {
-            "glsl" => naga::front::glsl::Frontend::default()
-                .parse(&naga::front::glsl::Options::from(naga::ShaderStage::Fragment), source)
-                .map_err(|e| e.errors.first().map(|e| e.kind.to_string()).unwrap_or_default())?,
+            "glsl" => glsl(naga::ShaderStage::Fragment)?,
+            "glsl-vertex" => glsl(naga::ShaderStage::Vertex)?,
             "wgsl" => naga::front::wgsl::parse_str(source).map_err(|e| e.message().to_string())?,
             other => return Err(format!("Can't draw {other}")),
         };
         crate::shaderrun::validate(&module).map_err(|e| e.0)?;
-        let ep = module.entry_points.iter().find(|e| e.stage == naga::ShaderStage::Fragment).ok_or("No fragment stage")?;
-        let inputs = crate::shaderrun::fragment_inputs(&module, ep);
+        let mut used = [false; 4];
+        for (_, g) in module.global_variables.iter() {
+            if let Some(b) = &g.binding {
+                if b.group >= 3 {
+                    return Err("It uses more bind groups than the preview supplies".into());
+                }
+                used[b.group as usize] = true;
+                match g.space {
+                    naga::AddressSpace::Uniform | naga::AddressSpace::Handle => {}
+                    naga::AddressSpace::Storage { access } if !access.contains(naga::StorageAccess::STORE) => {}
+                    _ => return Err(format!("It needs a kind of input the preview doesn't supply ({:?})", g.space)),
+                }
+            } else if matches!(g.space, naga::AddressSpace::Immediate) {
+                return Err("It uses push constants, which the preview doesn't supply".into());
+            }
+        }
+        // A vertex stage that takes a mesh moves the reference object; one that takes none
+        // just covers the frame for its fragment stage, which is drawn as usual.
+        let vertex = crate::shaderrun::mesh_vertex_entry(&module).map(|ep| {
+            let ins = crate::shaderrun::vertex_inputs(&module, ep);
+            let uv_out = crate::shaderrun::vertex_outputs(&module, ep).into_iter().find(|o| o.role == Role::Uv && o.size >= 2).map(|o| (o.location, o.size));
+            VertexStage { entry: ep.name.clone(), ins, uv_out }
+        });
+        if let Some(v) = &vertex
+            && let Some(i) = v.ins.iter().find(|i| i.size == 0)
+        {
+            return Err(format!("Its vertex input {} isn't made of floats, which the reference objects supply", i.name));
+        }
+        let ep = module.entry_points.iter().find(|e| e.stage == naga::ShaderStage::Fragment);
+        let ep = match (ep, &vertex) {
+            (Some(ep), _) => ep,
+            (None, Some(v)) => {
+                let (entry, camera_group) = (String::new(), 3);
+                return Ok(Program { module, entry, inputs: Vec::new(), outputs: vec![0], defaults, set: Vec::new(), camera_group, probe_ms: None, vertex: Some(v.clone()) });
+            }
+            (None, None) => return Err("No fragment stage".into()),
+        };
+        let inputs = if vertex.is_some() { Vec::new() } else { crate::shaderrun::fragment_inputs(&module, ep) };
         if let Some(i) = inputs.iter().find(|i| i.role == Role::Unknown || i.size == 0) {
             return Err(format!("It takes an input Filescape can't supply: {}", i.name));
         }
@@ -386,34 +471,24 @@ impl Program {
         if outputs.contains(&u32::MAX) {
             return Err("Its colour output isn't four floats (vec4), which the preview needs".into());
         }
-        let mut used = [false; 4];
-        for (_, g) in module.global_variables.iter() {
-            if let Some(b) = &g.binding {
-                if b.group >= 3 {
-                    return Err("It uses more bind groups than the preview supplies".into());
-                }
-                used[b.group as usize] = true;
-                match g.space {
-                    naga::AddressSpace::Uniform | naga::AddressSpace::Handle => {}
-                    naga::AddressSpace::Storage { access } if !access.contains(naga::StorageAccess::STORE) => {}
-                    _ => return Err(format!("It needs a kind of input the preview doesn't supply ({:?})", g.space)),
-                }
-            } else if matches!(g.space, naga::AddressSpace::Immediate) {
-                return Err("It uses push constants, which the preview doesn't supply".into());
-            }
-        }
         let camera_group = 3;
         let entry = ep.name.clone();
-        Ok(Program { module, entry, inputs, outputs, defaults, camera_group, probe_ms: None })
+        Ok(Program { module, entry, inputs, outputs, defaults, set: Vec::new(), camera_group, probe_ms: None, vertex })
     }
 
     fn draw(&mut self, gpu: &Gpu, d: Draw) -> Result<(Answer, Vec<u8>), String> {
         let mut notes = Vec::new();
+        TUNABLES.with(|t| t.borrow_mut().clear());
         let (mut w, mut h) = (d.width.clamp(16, MAX_SIDE), d.height.clamp(16, MAX_SIDE));
         // A tiny drawing first: a shader too slow for this chip is drawn smaller, or not at all.
+        let d = if self.vertex.is_some() { Draw { view: View::Object, ..d } } else { d };
         if self.probe_ms.is_none() {
             let mut reference = Vec::new();
-            self.flat(gpu, 64, 64, d.time, &mut reference, None)?;
+            if self.vertex.is_some() {
+                self.object(gpu, 64, 64, 64, Draw { width: 64, height: 64, wireframe: false, ..d }, &mut reference)?;
+            } else {
+                self.flat(gpu, 64, 64, d.time, &mut reference, None)?;
+            }
             self.probe_ms = Some(LAST_GPU_MS.with(|c| c.get()));
         }
         let probe = self.probe_ms.unwrap_or(0.0).max(0.01);
@@ -423,7 +498,10 @@ impl Program {
         // On the object a shader either runs on its surface (as many pixels as the frame, with
         // multisampling) or draws a square picture that's wrapped on (shrunk if it's slow; the
         // studio around it is Filescape's own and cheap).
-        let direct = self.inputs.iter().any(|i| matches!(i.role, Role::Normal | Role::Position));
+        let direct = self.direct();
+        if self.vertex.is_some() {
+            notes.push(if self.entry.is_empty() { "Its vertex stage moves the reference object, shown in clay: it has no fragment stage of its own".to_string() } else { "Its vertex stage moves the reference object".to_string() });
+        }
         let mut wrap = 512u32;
         let est = if d.view == View::Object && !direct {
             let e = probe * (512.0 * 512.0) / (64.0 * 64.0);
@@ -432,6 +510,9 @@ impl Program {
                 notes.push(format!("Its picture drawn at {wrap} × {wrap} to wrap on: it's slow on this graphics chip"));
             }
             0.0
+        } else if self.vertex.is_some() && self.entry.is_empty() {
+            // Moving the object costs the same at any size; the clay on it is cheap.
+            probe * 3.0
         } else {
             let passes = if d.view == View::Object { 2.0 } else { 1.0 };
             probe * passes * (w as f64 * h as f64) / (64.0 * 64.0)
@@ -444,13 +525,60 @@ impl Program {
         }
         let t = Instant::now();
         let mut reference = Vec::new();
-        let px = match d.view {
+        let mut px = match d.view {
             View::Flat | View::Filter => self.flat(gpu, w, h, d.time, &mut reference, None)?,
             View::Object => self.object(gpu, w, h, wrap, d, &mut reference)?,
         };
+        if over_checker(&mut px, w, d.view != View::Object) {
+            notes.push("See-through parts shown over a checkerboard".into());
+        }
         reference.sort();
         reference.dedup();
-        Ok((Answer { error: None, width: w, height: h, ms: t.elapsed().as_secs_f32() * 1000.0, reference, notes, adapter: None }, px))
+        let mut params: Vec<Tunable> = TUNABLES.with(|t| t.borrow().clone());
+        let mut seen = std::collections::HashSet::new();
+        params.retain(|p| seen.insert(p.name.clone()));
+        Ok((Answer { error: None, width: w, height: h, ms: t.elapsed().as_secs_f32() * 1000.0, reference, notes, adapter: None, params }, px))
+    }
+
+    /// Whether it runs on the object itself (a vertex stage, or a fragment stage that reads
+    /// normals or positions) rather than having its picture wrapped on.
+    fn direct(&self) -> bool {
+        self.vertex.is_some() || self.inputs.iter().any(|i| matches!(i.role, Role::Normal | Role::Position))
+    }
+
+    /// For a vertex stage: how the reference mesh's position, normal, texture coordinates and
+    /// material flag reach its inputs.
+    fn vertex_attributes(&self) -> Vec<wgpu::VertexAttribute> {
+        let Some(v) = &self.vertex else { return Vec::new() };
+        v.ins
+            .iter()
+            .map(|i| {
+                let (format, offset) = match i.role {
+                    Role::Position => (wgpu::VertexFormat::Float32x3, 0),
+                    Role::Normal => (wgpu::VertexFormat::Float32x3, 12),
+                    Role::Uv => (wgpu::VertexFormat::Float32x2, 24),
+                    _ => (wgpu::VertexFormat::Float32, 32),
+                };
+                wgpu::VertexAttribute { format, offset, shader_location: i.location }
+            })
+            .collect()
+    }
+
+    /// The clay surface for a vertex stage with no fragment stage, and the wireframe, reading
+    /// the scene at the camera's group.
+    fn clay_wgsl(&self) -> String {
+        let mut s = SCENE_WGSL.replace("@group(0)", &format!("@group({})", self.camera_group));
+        let uv = self.vertex.as_ref().and_then(|v| v.uv_out);
+        s.push_str("struct ClayIn { @builtin(position) p: vec4f,");
+        if let Some((loc, n)) = uv {
+            s.push_str(&format!(" @location({loc}) uv: {},", if n == 1 { "f32".to_string() } else { format!("vec{n}f") }));
+        }
+        s.push_str(" };\n@fragment fn fs_clay(i: ClayIn) -> @location(0) vec4f {\n");
+        match uv {
+            Some(_) => s.push_str("  return clay(i.p, i.uv.xy, true);\n}\n"),
+            None => s.push_str("  return clay(i.p, vec2f(0.0), false);\n}\n"),
+        }
+        s
     }
 
     /// The vertex shader that feeds this fragment shader: over the whole frame, or on a mesh.
@@ -496,7 +624,9 @@ impl Program {
     }
 
     /// Bind groups with reference resources for every binding the shader declares.
-    fn bindings(&self, gpu: &Gpu, w: u32, h: u32, time: f32, reference: &mut Vec<String>, vis: wgpu::ShaderStages) -> (Vec<wgpu::BindGroupLayout>, Vec<wgpu::BindGroup>) {
+    fn bindings(&self, gpu: &Gpu, w: u32, h: u32, time: f32, cam: Option<&Camera>, reference: &mut Vec<String>, vis: wgpu::ShaderStages) -> (Vec<wgpu::BindGroupLayout>, Vec<wgpu::BindGroup>) {
+        // The user's values first: the first found by name wins.
+        let values: Vec<(String, Vec<f32>)> = self.set.iter().chain(&self.defaults).cloned().collect();
         let dev = &gpu.device;
         let mut layouter = naga::proc::Layouter::default();
         let _ = layouter.update(self.module.to_ctx());
@@ -508,7 +638,7 @@ impl Program {
                 naga::AddressSpace::Uniform | naga::AddressSpace::Storage { .. } => {
                     let size = (layouter[g.ty].size as usize).max(16).div_ceil(16) * 16;
                     let mut bytes = vec![0u8; size + if matches!(g.space, naga::AddressSpace::Storage { .. }) { 4096 } else { 0 }];
-                    fill(&self.module, g.ty, g.name.as_deref().unwrap_or(""), 0, &mut bytes, &Ctx { w, h, time, defaults: &self.defaults }, reference);
+                    fill(&self.module, g.ty, g.name.as_deref().unwrap_or(""), 0, &mut bytes, &Ctx { w, h, time, defaults: &values, cam }, reference);
                     let uniform = matches!(g.space, naga::AddressSpace::Uniform);
                     let usage = if uniform { wgpu::BufferUsages::UNIFORM } else { wgpu::BufferUsages::STORAGE };
                     let buf = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: &bytes, usage });
@@ -576,7 +706,7 @@ impl Program {
         let scope = dev.push_error_scope(wgpu::ErrorFilter::Validation);
         let vs = dev.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(self.vertex_wgsl(false).into()) });
         let fs = self.fragment_module(gpu);
-        let (layouts, bgs) = self.bindings(gpu, w, h, time, reference, wgpu::ShaderStages::FRAGMENT);
+        let (layouts, bgs) = self.bindings(gpu, w, h, time, None, reference, wgpu::ShaderStages::FRAGMENT);
         let refs: Vec<Option<&wgpu::BindGroupLayout>> = layouts.iter().map(Some).collect();
         let pl = dev.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &refs, immediate_size: 0 });
         let format = wgpu::TextureFormat::Rgba8Unorm;
@@ -639,7 +769,7 @@ impl Program {
     fn object(&self, gpu: &Gpu, w: u32, h: u32, wrap: u32, d: Draw, reference: &mut Vec<String>) -> Result<Vec<u8>, String> {
         let dev = &gpu.device;
         let sc = &gpu.scene;
-        let direct = self.inputs.iter().any(|i| matches!(i.role, Role::Normal | Role::Position));
+        let direct = self.direct();
         // The shader's own picture, to wrap onto the object.
         let pic = target(dev, wrap, wrap, 1, wgpu::TextureUsages::TEXTURE_BINDING);
         if !direct {
@@ -647,7 +777,7 @@ impl Program {
         }
         let scope = dev.push_error_scope(wgpu::ErrorFilter::Validation);
         let cam = camera(d, w as f32 / h as f32);
-        let uniforms = sc.uniforms(&cam, !direct, d.lighting);
+        let uniforms = sc.uniforms(&cam, !direct, d.lighting, [w, h]);
         let ubuf = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck_f32(&uniforms), usage: wgpu::BufferUsages::UNIFORM });
         let pic_view = pic.create_view(&Default::default());
         let bg = dev.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -659,36 +789,59 @@ impl Program {
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&sc.sampler) },
             ],
         });
-        // The shader's own pipeline on the object, when it runs there.
+        // The shader's own pipeline on the object, when it runs there: with Filescape's vertex
+        // stage feeding its fragment stage, or its own vertex stage moving the object.
         let mut own = None;
+        let mut own_wire = None;
         if direct {
-            let vs = dev.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(self.vertex_wgsl(true).into()) });
-            let fs = self.fragment_module(gpu);
-            let (mut layouts, mut bgs) = self.bindings(gpu, w, h, d.time, reference, wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::VERTEX);
-            let cam_bytes: Vec<f32> = cam.view_proj.iter().copied().chain(cam.eye.iter().copied()).chain([1.0]).collect();
-            let cbuf = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck_f32(&cam_bytes), usage: wgpu::BufferUsages::UNIFORM });
-            let cl = dev.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: None,
-                entries: &[wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::VERTEX, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }, count: None }],
-            });
-            bgs.push(dev.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &cl, entries: &[wgpu::BindGroupEntry { binding: 0, resource: cbuf.as_entire_binding() }] }));
-            layouts.push(cl);
+            let attrs = self.vertex_attributes();
+            let vertex_layout = [Some(match &self.vertex {
+                Some(_) => wgpu::VertexBufferLayout { array_stride: 36, step_mode: wgpu::VertexStepMode::Vertex, attributes: &attrs },
+                None => Mesh::layout(),
+            })];
+            let user = self.fragment_module(gpu);
+            let (vs, vs_entry) = match &self.vertex {
+                Some(v) => (user.clone(), v.entry.clone()),
+                None => (dev.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(self.vertex_wgsl(true).into()) }), "vs".to_string()),
+            };
+            let clay = self.vertex.as_ref().map(|_| dev.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("clay"), source: wgpu::ShaderSource::Wgsl(self.clay_wgsl().into()) }));
+            let (mut layouts, mut bgs) = self.bindings(gpu, w, h, d.time, self.vertex.as_ref().map(|_| &cam), reference, wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::VERTEX);
+            if self.vertex.is_some() {
+                // The scene itself, for the clay and the wireframe.
+                bgs.push(bg.clone());
+                layouts.push(sc.layout.clone());
+            } else {
+                let cam_bytes: Vec<f32> = cam.view_proj.iter().copied().chain(cam.eye.iter().copied()).chain([1.0]).collect();
+                let cbuf = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck_f32(&cam_bytes), usage: wgpu::BufferUsages::UNIFORM });
+                let cl = dev.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                    label: None,
+                    entries: &[wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::VERTEX, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }, count: None }],
+                });
+                bgs.push(dev.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &cl, entries: &[wgpu::BindGroupEntry { binding: 0, resource: cbuf.as_entire_binding() }] }));
+                layouts.push(cl);
+            }
             let refs: Vec<Option<&wgpu::BindGroupLayout>> = layouts.iter().map(Some).collect();
             let pl = dev.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &refs, immediate_size: 0 });
-            let targets = self.targets(wgpu::TextureFormat::Rgba8Unorm);
+            let (fs, fs_entry, targets) = match &clay {
+                Some(c) if self.entry.is_empty() => (c, "fs_clay".to_string(), vec![Some(wgpu::TextureFormat::Rgba8Unorm.into())]),
+                _ => (&user, self.entry.clone(), self.targets(wgpu::TextureFormat::Rgba8Unorm)),
+            };
+            if targets.len() > 1 {
+                return Err("It writes more than one colour, which the 3D view doesn't take".into());
+            }
             let pipe = dev.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: None,
                 layout: Some(&pl),
-                vertex: wgpu::VertexState { module: &vs, entry_point: Some("vs"), buffers: &[Some(Mesh::layout())], compilation_options: Default::default() },
-                fragment: Some(wgpu::FragmentState { module: &fs, entry_point: Some(&self.entry), targets: &targets, compilation_options: Default::default() }),
+                vertex: wgpu::VertexState { module: &vs, entry_point: Some(&vs_entry), buffers: &vertex_layout, compilation_options: Default::default() },
+                fragment: Some(wgpu::FragmentState { module: fs, entry_point: Some(&fs_entry), targets: &targets, compilation_options: Default::default() }),
                 primitive: Default::default(),
                 depth_stencil: Some(depth_state()),
                 multisample: wgpu::MultisampleState { count: SAMPLES, ..Default::default() },
                 multiview_mask: None,
                 cache: None,
             });
-            if targets.len() > 1 {
-                return Err("It writes more than one colour, which the 3D view doesn't take".into());
+            if d.wireframe && let Some(c) = &clay {
+                own_wire = Some(wire_pipeline(dev, &pl, &vs, &vs_entry, c, &vertex_layout));
             }
             own = Some((pipe, bgs));
         }
@@ -741,6 +894,18 @@ impl Program {
                 }
                 None => rp.draw_indexed(ball.material.clone(), 0, 0..1),
             }
+            if d.wireframe && ball.line_count > 0 {
+                rp.set_index_buffer(ball.lines.slice(..), wgpu::IndexFormat::Uint32);
+                match &own_wire {
+                    // Through its own vertex stage, so the lines move with the surface.
+                    Some(wire) => rp.set_pipeline(wire),
+                    None => {
+                        rp.set_pipeline(&sc.wire);
+                        rp.set_bind_group(0, &bg, &[]);
+                    }
+                }
+                rp.draw_indexed(0..ball.line_count, 0, 0..1);
+            }
         }
         if let Some(e) = pollster::block_on(scope.pop()) {
             return Err(format!("The graphics chip refused it: {e}"));
@@ -754,6 +919,29 @@ const SAMPLES: u32 = 4;
 thread_local! {
     /// How long the last drawing took on the graphics chip (not counting setting it up).
     static LAST_GPU_MS: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
+    /// The inputs a user could change, as filled for the drawing under way.
+    static TUNABLES: std::cell::RefCell<Vec<Tunable>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Lines over the surface, drawn with `vs` and the scene's `fs_wire` (from `fs`): blended,
+/// in front of the surface they're on.
+fn wire_pipeline(dev: &wgpu::Device, layout: &wgpu::PipelineLayout, vs: &wgpu::ShaderModule, vs_entry: &str, fs: &wgpu::ShaderModule, buffers: &[Option<wgpu::VertexBufferLayout>]) -> wgpu::RenderPipeline {
+    dev.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("wire"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState { module: vs, entry_point: Some(vs_entry), buffers, compilation_options: Default::default() },
+        fragment: Some(wgpu::FragmentState {
+            module: fs,
+            entry_point: Some("fs_wire"),
+            targets: &[Some(wgpu::ColorTargetState { format: wgpu::TextureFormat::Rgba8Unorm, blend: Some(wgpu::BlendState::ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })],
+            compilation_options: Default::default(),
+        }),
+        primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::LineList, ..Default::default() },
+        depth_stencil: Some(wgpu::DepthStencilState { depth_write_enabled: Some(false), depth_compare: Some(wgpu::CompareFunction::LessEqual), ..depth_state() }),
+        multisample: wgpu::MultisampleState { count: SAMPLES, ..Default::default() },
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 fn depth_state() -> wgpu::DepthStencilState {
@@ -794,8 +982,8 @@ fn bytemuck_f32(v: &[f32]) -> &[u8] {
     unsafe { std::slice::from_raw_parts(v.as_ptr() as *const u8, std::mem::size_of_val(v)) }
 }
 
-/// Copy a picture back, flipping it so GL's bottom-up rows come out top first. Alpha is made
-/// opaque: previews show colour.
+/// Copy a picture back, flipping it so GL's bottom-up rows come out top first (alpha kept; see
+/// [`over_checker`]).
 fn read_back(gpu: &Gpu, mut enc: wgpu::CommandEncoder, tex: &wgpu::Texture, w: u32, h: u32, flip: bool) -> Result<Vec<u8>, String> {
     let started = Instant::now();
     let padded = (w * 4).div_ceil(256) * 256;
@@ -815,10 +1003,25 @@ fn read_back(gpu: &Gpu, mut enc: wgpu::CommandEncoder, tex: &wgpu::Texture, w: u
         let row = if flip { h - 1 - y } else { y };
         img.extend_from_slice(&data[(row * padded) as usize..(row * padded + w * 4) as usize]);
     }
-    for a in img.iter_mut().skip(3).step_by(4) {
-        *a = 255;
-    }
     Ok(img)
+}
+
+/// Make a picture opaque. Where it's see-through, it's shown over a checkerboard (true when it
+/// was) — unless it's see-through all over, which is most likely an alpha left at zero.
+fn over_checker(img: &mut [u8], w: u32, checker: bool) -> bool {
+    let partly = checker && img.chunks_exact(4).any(|p| p[3] < 250) && img.chunks_exact(4).any(|p| p[3] >= 8);
+    for (i, p) in img.chunks_exact_mut(4).enumerate() {
+        if partly && p[3] < 255 {
+            let (x, y) = (i as u32 % w, i as u32 / w.max(1));
+            let bg = if ((x / 12) + (y / 12)) % 2 == 0 { 204.0 } else { 150.0 };
+            let a = p[3] as f32 / 255.0;
+            for c in &mut p[..3] {
+                *c = (*c as f32 * a + bg * (1.0 - a)).round() as u8;
+            }
+        }
+        p[3] = 255;
+    }
+    partly
 }
 
 // ---- Reference values ----
@@ -828,7 +1031,30 @@ struct Ctx<'a> {
     h: u32,
     time: f32,
     defaults: &'a [(String, Vec<f32>)],
+    /// The 3D view's camera, for a vertex shader's matrices.
+    cam: Option<&'a Camera>,
 }
+
+/// The matrix a vertex shader's input called `name` most likely is, from the 3D view's camera:
+/// projection, view (or model-view: the object sits at the origin), both, or identity (model,
+/// normal and anything else).
+fn matrix_for(name: &str, cam: &Camera) -> [f32; 16] {
+    let l = name.to_ascii_lowercase();
+    let both = l.contains("mvp") || l.contains("viewproj") || l.contains("view_proj") || l.contains("worldviewproj") || (l.contains("view") && l.contains("proj")) || (l.contains("model") && l.contains("proj"));
+    if l.contains("normal") || l.contains("inv") {
+        IDENTITY
+    } else if both {
+        cam.view_proj
+    } else if l.contains("proj") {
+        cam.proj
+    } else if l.contains("view") || l.contains("camera") {
+        cam.view
+    } else {
+        IDENTITY
+    }
+}
+
+const IDENTITY: [f32; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
 
 /// A value for an input called `name` with `n` components, and whether it was made up (not
 /// the shader's own default or a value with a standard meaning).
@@ -839,6 +1065,28 @@ pub fn value_for(name: &str, n: usize, w: u32, h: u32, time: f32, defaults: &[(S
         v.resize(n.max(1), if v.len() == 1 { last } else { 0.0 });
         return (v, false);
     }
+    if let Some(v) = standard_value(name, n, w, h, time) {
+        return (v, false);
+    }
+    let l = name.to_ascii_lowercase();
+    let l = l.trim_start_matches("u_").trim_start_matches('_');
+    let fill = |v: Vec<f32>| {
+        let mut v = v;
+        v.resize(n.max(1), 0.0);
+        v
+    };
+    if l.contains("color") || l.contains("colour") || l.contains("tint") {
+        return (fill(vec![0.9, 0.55, 0.25, 1.0]), true);
+    }
+    if l.contains("opacity") || l.contains("alpha") || l.contains("intensity") || l.contains("strength") || l.contains("scale") || l.contains("speed") {
+        return (fill(vec![1.0; 4]), true);
+    }
+    (fill(vec![0.5; 4]), true)
+}
+
+/// The value of an input with a standard meaning (time, picture size, mouse, frame, date), set
+/// by the preview rather than the user.
+fn standard_value(name: &str, n: usize, w: u32, h: u32, time: f32) -> Option<Vec<f32>> {
     let l = name.to_ascii_lowercase();
     let l = l.trim_start_matches("u_").trim_start_matches('_');
     let fill = |v: Vec<f32>| {
@@ -848,30 +1096,32 @@ pub fn value_for(name: &str, n: usize, w: u32, h: u32, time: f32, defaults: &[(S
     };
     let (w, h) = (w as f32, h as f32);
     if l.contains("resolution") || l == "rendersize" || l == "screenparams" || l == "iresolution" || l == "viewport" || l == "screensize" {
-        return (fill(vec![w, h, 1.0, 0.0]), false);
+        return Some(fill(vec![w, h, 1.0, 0.0]));
     }
     if l == "time" || l == "itime" || l == "globaltime" || l.ends_with("shader_time") || l == "seconds" || l == "elapsed" {
-        return (fill(vec![time]), false);
+        return Some(fill(vec![time]));
     }
     if l.contains("mouse") {
-        return (fill(vec![w * 0.5, h * 0.5, 0.0, 0.0]), false);
+        return Some(fill(vec![w * 0.5, h * 0.5, 0.0, 0.0]));
     }
     if l == "frame" || l == "iframe" || l == "frameindex" {
-        return (fill(vec![(time * 60.0).round()]), false);
+        return Some(fill(vec![(time * 60.0).round()]));
     }
     if l.contains("time_delta") || l == "itimedelta" || l == "timedelta" || l == "dt" {
-        return (fill(vec![1.0 / 60.0]), false);
+        return Some(fill(vec![1.0 / 60.0]));
     }
     if l == "idate" || l == "date" {
-        return (fill(vec![2026.0, 0.0, 1.0, time]), false);
+        return Some(fill(vec![2026.0, 0.0, 1.0, time]));
     }
-    if l.contains("color") || l.contains("colour") || l.contains("tint") {
-        return (fill(vec![0.9, 0.55, 0.25, 1.0]), true);
+    None
+}
+
+/// Note an input the user could change: a float or float vector without a standard meaning.
+fn tunable(name: &str, v: &[f32], s: naga::Scalar, made: bool, c: &Ctx) {
+    if s.kind != naga::ScalarKind::Float || name.is_empty() || v.len() > 4 || standard_value(name, v.len(), c.w, c.h, c.time).is_some() {
+        return;
     }
-    if l.contains("opacity") || l.contains("alpha") || l.contains("intensity") || l.contains("strength") || l.contains("scale") || l.contains("speed") {
-        return (fill(vec![1.0; 4]), true);
-    }
-    (fill(vec![0.5; 4]), true)
+    TUNABLES.with(|t| t.borrow_mut().push(Tunable { name: name.to_string(), value: v.to_vec(), made_up: made }));
 }
 
 /// Fill a uniform or storage value of type `ty` at `offset`, member by member, by name.
@@ -900,6 +1150,7 @@ fn fill(m: &naga::Module, ty: naga::Handle<naga::Type>, name: &str, offset: usiz
             if made {
                 reference.push(name.to_string());
             }
+            tunable(name, &v[..1], *s, made, c);
             put(bytes, offset, scalar_bytes(*s, v[0]));
         }
         naga::TypeInner::Vector { size, scalar } => {
@@ -908,16 +1159,22 @@ fn fill(m: &naga::Module, ty: naga::Handle<naga::Type>, name: &str, offset: usiz
             if made {
                 reference.push(name.to_string());
             }
+            tunable(name, &v[..n.min(v.len())], *scalar, made, c);
             for (i, x) in v.iter().take(n).enumerate() {
                 put(bytes, offset + i * scalar.width as usize, scalar_bytes(*scalar, *x));
             }
         }
         naga::TypeInner::Matrix { columns, rows, scalar } => {
-            // Identity: the reference object is drawn where it is.
+            // Identity (the reference object is drawn where it is), or for a vertex shader the
+            // camera's matrices, by name.
             let stride = if *rows as u32 == 2 { 8 } else { 16 };
+            let m4 = match c.cam {
+                Some(cam) if *columns as u32 == 4 && *rows as u32 == 4 => matrix_for(name, cam),
+                _ => IDENTITY,
+            };
             for col in 0..*columns as usize {
                 for row in 0..*rows as usize {
-                    let v = if col == row { 1.0f32 } else { 0.0 };
+                    let v = if *columns as u32 == 4 && *rows as u32 == 4 { m4[col * 4 + row] } else if col == row { 1.0f32 } else { 0.0 };
                     put(bytes, offset + col * stride + row * scalar.width as usize, v.to_le_bytes());
                 }
             }
@@ -940,6 +1197,8 @@ fn fill(m: &naga::Module, ty: naga::Handle<naga::Type>, name: &str, offset: usiz
 struct Camera {
     view_proj: [f32; 16],
     eye: [f32; 3],
+    view: [f32; 16],
+    proj: [f32; 16],
 }
 
 fn camera(d: Draw, aspect: f32) -> Camera {
@@ -957,7 +1216,7 @@ fn camera(d: Draw, aspect: f32) -> Camera {
     for c in 0..4 {
         proj[c * 4 + 1] = -proj[c * 4 + 1];
     }
-    Camera { view_proj: mul(&proj, &view), eye }
+    Camera { view_proj: mul(&proj, &view), eye, view, proj }
 }
 
 fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
@@ -993,6 +1252,32 @@ fn perspective(fovy: f32, aspect: f32, near: f32, far: f32) -> [f32; 16] {
     m
 }
 
+/// The inverse of a column-major 4 × 4 matrix (zero if it has none).
+fn inverse(m: &[f32; 16]) -> [f32; 16] {
+    let mut inv = [0.0f32; 16];
+    inv[0] = m[5] * m[10] * m[15] - m[5] * m[11] * m[14] - m[9] * m[6] * m[15] + m[9] * m[7] * m[14] + m[13] * m[6] * m[11] - m[13] * m[7] * m[10];
+    inv[4] = -m[4] * m[10] * m[15] + m[4] * m[11] * m[14] + m[8] * m[6] * m[15] - m[8] * m[7] * m[14] - m[12] * m[6] * m[11] + m[12] * m[7] * m[10];
+    inv[8] = m[4] * m[9] * m[15] - m[4] * m[11] * m[13] - m[8] * m[5] * m[15] + m[8] * m[7] * m[13] + m[12] * m[5] * m[11] - m[12] * m[7] * m[9];
+    inv[12] = -m[4] * m[9] * m[14] + m[4] * m[10] * m[13] + m[8] * m[5] * m[14] - m[8] * m[6] * m[13] - m[12] * m[5] * m[10] + m[12] * m[6] * m[9];
+    inv[1] = -m[1] * m[10] * m[15] + m[1] * m[11] * m[14] + m[9] * m[2] * m[15] - m[9] * m[3] * m[14] - m[13] * m[2] * m[11] + m[13] * m[3] * m[10];
+    inv[5] = m[0] * m[10] * m[15] - m[0] * m[11] * m[14] - m[8] * m[2] * m[15] + m[8] * m[3] * m[14] + m[12] * m[2] * m[11] - m[12] * m[3] * m[10];
+    inv[9] = -m[0] * m[9] * m[15] + m[0] * m[11] * m[13] + m[8] * m[1] * m[15] - m[8] * m[3] * m[13] - m[12] * m[1] * m[11] + m[12] * m[3] * m[9];
+    inv[13] = m[0] * m[9] * m[14] - m[0] * m[10] * m[13] - m[8] * m[1] * m[14] + m[8] * m[2] * m[13] + m[12] * m[1] * m[10] - m[12] * m[2] * m[9];
+    inv[2] = m[1] * m[6] * m[15] - m[1] * m[7] * m[14] - m[5] * m[2] * m[15] + m[5] * m[3] * m[14] + m[13] * m[2] * m[7] - m[13] * m[3] * m[6];
+    inv[6] = -m[0] * m[6] * m[15] + m[0] * m[7] * m[14] + m[4] * m[2] * m[15] - m[4] * m[3] * m[14] - m[12] * m[2] * m[7] + m[12] * m[3] * m[6];
+    inv[10] = m[0] * m[5] * m[15] - m[0] * m[7] * m[13] - m[4] * m[1] * m[15] + m[4] * m[3] * m[13] + m[12] * m[1] * m[7] - m[12] * m[3] * m[5];
+    inv[14] = -m[0] * m[5] * m[14] + m[0] * m[6] * m[13] + m[4] * m[1] * m[14] - m[4] * m[2] * m[13] - m[12] * m[1] * m[6] + m[12] * m[2] * m[5];
+    inv[3] = -m[1] * m[6] * m[11] + m[1] * m[7] * m[10] + m[5] * m[2] * m[11] - m[5] * m[3] * m[10] - m[9] * m[2] * m[7] + m[9] * m[3] * m[6];
+    inv[7] = m[0] * m[6] * m[11] - m[0] * m[7] * m[10] - m[4] * m[2] * m[11] + m[4] * m[3] * m[10] + m[8] * m[2] * m[7] - m[8] * m[3] * m[6];
+    inv[11] = -m[0] * m[5] * m[11] + m[0] * m[7] * m[9] + m[4] * m[1] * m[11] - m[4] * m[3] * m[9] - m[8] * m[1] * m[7] + m[8] * m[3] * m[5];
+    inv[15] = m[0] * m[5] * m[10] - m[0] * m[6] * m[9] - m[4] * m[1] * m[10] + m[4] * m[2] * m[9] + m[8] * m[1] * m[6] - m[8] * m[2] * m[5];
+    let det = m[0] * inv[0] + m[1] * inv[4] + m[2] * inv[8] + m[3] * inv[12];
+    if det.abs() < 1e-20 {
+        return [0.0; 16];
+    }
+    inv.map(|x| x / det)
+}
+
 fn mul(a: &[f32; 16], b: &[f32; 16]) -> [f32; 16] {
     let mut r = [0.0; 16];
     for c in 0..4 {
@@ -1011,6 +1296,9 @@ struct Mesh {
     indices: wgpu::Buffer,
     count: u32,
     material: std::ops::Range<u32>,
+    /// The wireframe of the shader's part, as pairs of points.
+    lines: wgpu::Buffer,
+    line_count: u32,
 }
 
 impl Mesh {
@@ -1031,7 +1319,11 @@ impl Mesh {
         // SAFETY: u32 has no padding; read as bytes.
         let ib = unsafe { std::slice::from_raw_parts(g.indices.as_ptr() as *const u8, g.indices.len() * 4) };
         let indices = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: ib, usage: wgpu::BufferUsages::INDEX });
-        Mesh { vertices, indices, count: g.indices.len() as u32, material: 0..g.material_indices as u32 }
+        let line_idx: Vec<u32> = if g.lines.is_empty() { vec![0, 0] } else { g.lines.clone() };
+        // SAFETY: as above.
+        let lb = unsafe { std::slice::from_raw_parts(line_idx.as_ptr() as *const u8, line_idx.len() * 4) };
+        let lines = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: lb, usage: wgpu::BufferUsages::INDEX });
+        Mesh { vertices, indices, count: g.indices.len() as u32, material: 0..g.material_indices as u32, lines, line_count: g.lines.len() as u32 }
     }
 }
 
@@ -1040,6 +1332,8 @@ struct Scene {
     background: wgpu::RenderPipeline,
     ground: wgpu::RenderPipeline,
     object: wgpu::RenderPipeline,
+    /// The object's wireframe, for shaders that don't move it.
+    wire: wgpu::RenderPipeline,
     /// The reference objects, made when first wanted.
     meshes: std::sync::Mutex<std::collections::HashMap<crate::shadergeom::Shape, Mesh>>,
     ground_mesh: Mesh,
@@ -1083,6 +1377,7 @@ impl Scene {
         let background = pipe("vs_full", "fs_background", false, false);
         let ground = pipe("vs_mesh", "fs_ground", true, true);
         let object = pipe("vs_mesh", "fs_object", true, true);
+        let wire = wire_pipeline(dev, &pl, &module, "vs_mesh", &module, &mesh_buffers);
         let meshes = std::sync::Mutex::new(std::collections::HashMap::new());
         let ground_mesh = Mesh::upload(dev, &crate::shadergeom::ground());
         let sampler = dev.create_sampler(&wgpu::SamplerDescriptor {
@@ -1110,7 +1405,7 @@ impl Scene {
         let cube = tex(wgpu::Extent3d { width: 64, height: 64, depth_or_array_layers: 6 }, wgpu::TextureDimension::D2, &sky, wgpu::TextureViewDimension::Cube);
         let vol = crate::shadergeom::reference_volume(32);
         let volume = tex(wgpu::Extent3d { width: 32, height: 32, depth_or_array_layers: 32 }, wgpu::TextureDimension::D3, &vol, wgpu::TextureViewDimension::D3);
-        Scene { layout, background, ground, object, meshes, ground_mesh, sampler, compare_sampler, picture, picture_array, cube, volume }
+        Scene { layout, background, ground, object, wire, meshes, ground_mesh, sampler, compare_sampler, picture, picture_array, cube, volume }
     }
 
     /// A reference object, made the first time it's wanted.
@@ -1120,7 +1415,7 @@ impl Scene {
     }
 
     /// The scene's uniforms: camera, then the lights (see shaderscene.wgsl).
-    fn uniforms(&self, cam: &Camera, textured: bool, lighting: Lighting) -> Vec<f32> {
+    fn uniforms(&self, cam: &Camera, textured: bool, lighting: Lighting, size: [u32; 2]) -> Vec<f32> {
         let mut u: Vec<f32> = cam.view_proj.to_vec();
         u.extend_from_slice(&[cam.eye[0], cam.eye[1], cam.eye[2], 1.0]);
         // Key, fill and rim: a direction the light travels, and colour with strength. Then the
@@ -1172,6 +1467,9 @@ impl Scene {
             u.extend_from_slice(&[c[0], c[1], c[2], 1.0]);
         }
         u.extend_from_slice(&[if textured { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0]);
+        // For surfaces a vertex shader moved: back from the frame to the world.
+        u.extend_from_slice(&inverse(&cam.view_proj));
+        u.extend_from_slice(&[size[0] as f32, size[1] as f32, 0.0, 0.0]);
         u
     }
 }
@@ -1187,6 +1485,35 @@ mod tests {
         assert_eq!(value_for("speed", 1, 1, 1, 0.0, &[("speed".into(), vec![3.0])]), (vec![3.0], false));
         assert!(value_for("u_bass", 1, 1, 1, 0.0, &[]).1, "made up");
         assert_eq!(value_for("u_colour", 3, 1, 1, 0.0, &[]).0.len(), 3);
+    }
+
+    #[test]
+    fn see_through_pictures_go_over_a_checkerboard() {
+        let mut half = vec![255, 0, 0, 255, 255, 0, 0, 0];
+        assert!(over_checker(&mut half, 2, true));
+        assert_eq!(&half[..4], &[255, 0, 0, 255]);
+        assert_eq!(&half[4..], &[204, 204, 204, 255], "the checker shows through");
+        let mut none = vec![255, 0, 0, 0, 0, 255, 0, 0];
+        assert!(!over_checker(&mut none, 2, true), "alpha left at zero everywhere is shown opaque");
+        assert_eq!(&none[..4], &[255, 0, 0, 255]);
+        let mut obj = vec![255, 0, 0, 128];
+        assert!(!over_checker(&mut obj, 1, false));
+        assert_eq!(obj[3], 255);
+    }
+
+    #[test]
+    fn camera_matrices_by_name() {
+        let c = camera(Draw::new(View::Object, 100, 100), 1.0);
+        assert_eq!(matrix_for("projectionMatrix", &c), c.proj);
+        assert_eq!(matrix_for("modelViewMatrix", &c), c.view);
+        assert_eq!(matrix_for("u_mvp", &c), c.view_proj);
+        assert_eq!(matrix_for("modelViewProjectionMatrix", &c), c.view_proj);
+        assert_eq!(matrix_for("modelMatrix", &c), IDENTITY);
+        assert_eq!(matrix_for("normalMatrix", &c), IDENTITY);
+        let i = mul(&c.view_proj, &inverse(&c.view_proj));
+        for (k, v) in i.iter().enumerate() {
+            assert!((v - IDENTITY[k]).abs() < 1e-3, "{i:?}");
+        }
     }
 
     #[test]
@@ -1224,18 +1551,18 @@ mod tests {
     fn draw_shapes() {
         let (Some(f), Some(out)) = (std::env::var_os("SHADER_FILE"), std::env::var_os("SHADER_OUT")) else { return };
         let path = std::path::PathBuf::from(f);
-        let text = std::fs::read_to_string(&path).unwrap();
-        let info = crate::shader::read_file(&path, Some(&text)).unwrap();
-        let (src, a) = crate::shaderrun::source_for(&path, &text, &info).unwrap();
+        let ready = crate::shaderrun::prepare(&path, None).unwrap();
+        let (lang, src, defaults) = ready.source.unwrap();
         let gpu = Gpu::open().unwrap();
-        let lang = if info.lang == crate::shader::Lang::Wgsl { "wgsl" } else { "glsl" };
-        let mut p = Program::load(&gpu, lang, &src, a.map(|a| a.defaults).unwrap_or_default()).unwrap();
+        let mut p = Program::load(&gpu, lang, &src, defaults).unwrap();
         for (i, shape) in crate::shadergeom::Shape::ALL.into_iter().enumerate() {
             let mut d = Draw::new(View::Object, 400, 300);
             d.shape = shape;
             d.lighting = Lighting::ALL[i % 4];
+            d.wireframe = i % 2 == 1;
             let (a, px) = p.draw(&gpu, d).unwrap();
-            let o = std::path::Path::new(&out).join(format!("{shape:?}-{:?}.png", d.lighting));
+            eprintln!("{shape:?}: {:?} {:?}", a.notes, a.params.iter().map(|p| &p.name).collect::<Vec<_>>());
+            let o = std::path::Path::new(&out).join(format!("{shape:?}-{:?}{}.png", d.lighting, if d.wireframe { "-wire" } else { "" }));
             image::RgbaImage::from_raw(a.width, a.height, px).unwrap().save(&o).unwrap();
         }
     }
@@ -1253,7 +1580,7 @@ mod tests {
         eprintln!("{plan:?}");
         let crate::shaderrun::Plan::Draw(views) = plan else { return };
         let gpu = Gpu::open().unwrap();
-        let lang = if info.lang == crate::shader::Lang::Wgsl { "wgsl" } else { "glsl" };
+        let lang = crate::shaderrun::prepare(&path, None).and_then(|r| r.source).map_or("glsl", |s| s.0);
         let mut p = Program::load(&gpu, lang, &src, a.map(|a| a.defaults).unwrap_or_default()).unwrap();
         for v in views {
             let (a, px) = p.draw(&gpu, Draw::new(v, 480, 360)).unwrap();

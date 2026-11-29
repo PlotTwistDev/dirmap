@@ -11,7 +11,9 @@
 //   "latest" is, and that read happens after the redirect has been sent;
 // - only the files in FILES can be redirected to, always on downloads.filescape.app, so it can't
 //   be used as an open redirect;
-// - nothing about the person is stored: no IP address, user agent, cookie or licence. The IP and
+// - nothing about the person is stored: no IP address, user agent, cookie or licence. Where the
+//   download came from is kept only as the country Cloudflare gives the request and the site
+//   (and, when the site sends it, the page path) the link was clicked on. The IP and
 //   user agent are only used in memory, for a few minutes, to tell a repeated request or a bot
 //   from a new download (see `seen`).
 //
@@ -27,7 +29,9 @@ const RELEASE_URL = "https://api.filescape.app/v1/release";
 // The downloads there are. The key is the R2 object name after `latest/` or `<version>/`. Add a
 // line here (and upload the file under that name) to offer a new one, such as an ARM64 build.
 export const FILES = {
-  windows: { os: "windows", arch: "x64", package: "zip" },
+  // The installer from 0.3.1 on (0.3.0 and earlier: the zip); the zip is windows-portable.
+  windows: { os: "windows", arch: "x64", package: "installer" },
+  "windows-portable": { os: "windows", arch: "x64", package: "zip" },
   "windows-arm64": { os: "windows", arch: "arm64", package: "zip" },
   macos: { os: "macos", arch: "universal", package: "dmg" },
   "linux-appimage": { os: "linux", arch: "x64", package: "appimage" },
@@ -108,6 +112,44 @@ export function sourceOf(request, via) {
   } catch {
     return "direct";
   }
+}
+
+/** The two-letter country Cloudflare gives the request (no address is ever looked at here). */
+export function countryOf(request) {
+  const c = String(request.cf?.country ?? "").toUpperCase();
+  return /^[A-Z][A-Z0-9]$/.test(c) ? c : null;
+}
+
+// A path part that could be a token, a key or an id someone wouldn't want kept.
+const TOKENISH_RE = /^[A-Za-z0-9_-]{32,}$/;
+
+/**
+ * The site and page the link was clicked on, from the Referer: host (without www. or m.) and,
+ * when the site sends it, the path only. Never the query string or fragment.
+ */
+export function referrerOf(request) {
+  const ref = request.headers.get("referer");
+  if (!ref) return { host: null, path: null };
+  let u;
+  try {
+    u = new URL(ref);
+  } catch {
+    return { host: null, path: null };
+  }
+  if (u.protocol === "android-app:") return { host: u.hostname.toLowerCase().slice(0, 100) || null, path: null };
+  if (u.protocol !== "https:" && u.protocol !== "http:") return { host: null, path: null };
+  const host = u.hostname.toLowerCase().replace(/^(?:www|m|mobile)\./, "").slice(0, 100);
+  if (!host) return { host: null, path: null };
+  let path = null;
+  try {
+    const p = decodeURIComponent(u.pathname);
+    const parts = p.split("/").filter(Boolean);
+    const personal = p.includes("@") || parts.some((x) => TOKENISH_RE.test(x));
+    if (parts.length && !personal) path = ("/" + parts.join("/")).slice(0, 120);
+  } catch {
+    path = null;
+  }
+  return { host, path };
 }
 
 /** A resumed download: a range that doesn't start at the beginning. */
@@ -237,6 +279,7 @@ export async function record(env, request, link, url, now) {
     const t = await throttle(request, link, now);
     if (!t.record) return null;
     const via = (url.searchParams.get("via") ?? "").toLowerCase().slice(0, 20);
+    const ref = referrerOf(request);
     const [v, campaign] = await Promise.all([versionOf(env, link, now), campaignOf(env, (url.searchParams.get("c") ?? "").toLowerCase(), now)]);
     const row = {
       at: Math.floor(now / 1000),
@@ -253,12 +296,26 @@ export async function record(env, request, link, url, now) {
       kind: kindOf(request, via),
       repeat: t.repeat ? 1 : 0,
       resume: isResume(request) ? 1 : 0,
+      country: countryOf(request),
+      ref_host: ref.host,
+      ref_path: ref.path,
     };
-    await env.DB.prepare(
-      "INSERT INTO dl_events (at, day, file, os, arch, package, version, version_from, channel, source, campaign, kind, repeat, resume) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
-    )
-      .bind(row.at, row.day, row.file, row.os, row.arch, row.package, row.version, row.version_from, row.channel, row.source, row.campaign, row.kind, row.repeat, row.resume)
-      .run();
+    const base = [row.at, row.day, row.file, row.os, row.arch, row.package, row.version, row.version_from, row.channel, row.source, row.campaign, row.kind, row.repeat, row.resume];
+    try {
+      await env.DB.prepare(
+        "INSERT INTO dl_events (at, day, file, os, arch, package, version, version_from, channel, source, campaign, kind, repeat, resume, country, ref_host, ref_path) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+      )
+        .bind(...base, row.country, row.ref_host, row.ref_path)
+        .run();
+    } catch (e) {
+      // Migration 0002 not applied yet: still count the download, without where it came from.
+      if (!/no (?:such )?column|has no column/i.test(String(e))) throw e;
+      await env.DB.prepare(
+        "INSERT INTO dl_events (at, day, file, os, arch, package, version, version_from, channel, source, campaign, kind, repeat, resume) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+      )
+        .bind(...base)
+        .run();
+    }
     return row;
   } catch (e) {
     console.error("download not recorded:", String(e));

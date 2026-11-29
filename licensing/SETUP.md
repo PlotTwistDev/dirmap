@@ -163,11 +163,12 @@ address into **URL inspection** at the top and press **Request indexing**.
 1. **R2 > Create bucket** `filescape-downloads`. **Settings > Custom domains**: `downloads.filescape.app`.
 2. Get the files from CI: a tag push (or **Actions > build > Run workflow** with a version) puts
    them on a GitHub release; any run also keeps them as artifacts named `Filescape-windows`,
-   `Filescape-macos` and `Filescape-linux`. Linux has four files:
+   `Filescape-macos` and `Filescape-linux`. Windows has two files and Linux four:
 
    | File | For | R2 object |
    |---|---|---|
-   | `Filescape-windows.zip` | Windows 10 and 11 | `latest/windows` |
+   | `Filescape-windows-setup.exe` | Windows 10 and 11, installer (the main Windows button) | `latest/windows` |
+   | `Filescape-windows.zip` | Windows 10 and 11, portable: unzip and run | `latest/windows-portable` |
    | `Filescape-macos.dmg` | macOS 11 and later | `latest/macos` |
    | `Filescape-linux.AppImage` | any Linux, no install (the main Linux button) | `latest/linux-appimage` |
    | `Filescape-linux.deb` | Ubuntu, Debian, Mint, Pop!_OS | `latest/linux-deb` |
@@ -178,7 +179,8 @@ address into **URL inspection** at the top and press **Request indexing**.
 3. Upload each one under its object name, from the folder the files are in. `--cd` gives the
    downloaded file its proper name:
    ```
-   npx wrangler@4 r2 object put filescape-downloads/latest/windows --file Filescape-windows.zip --ct application/zip --cd "attachment; filename=Filescape-windows.zip" --remote
+   npx wrangler@4 r2 object put filescape-downloads/latest/windows --file Filescape-windows-setup.exe --ct application/vnd.microsoft.portable-executable --cd "attachment; filename=Filescape-windows-setup.exe" --remote
+   npx wrangler@4 r2 object put filescape-downloads/latest/windows-portable --file Filescape-windows.zip --ct application/zip --cd "attachment; filename=Filescape-windows.zip" --remote
    npx wrangler@4 r2 object put filescape-downloads/latest/macos --file Filescape-macos.dmg --ct application/x-apple-diskimage --cd "attachment; filename=Filescape-macos.dmg" --remote
    npx wrangler@4 r2 object put filescape-downloads/latest/linux-appimage --file Filescape-linux.AppImage --ct application/vnd.appimage --cd "attachment; filename=Filescape-linux.AppImage" --remote
    npx wrangler@4 r2 object put filescape-downloads/latest/linux-deb --file Filescape-linux.deb --ct application/vnd.debian.binary-package --cd "attachment; filename=filescape_amd64.deb" --remote
@@ -193,28 +195,74 @@ address into **URL inspection** at the top and press **Request indexing**.
    `latest/` replaced by the version, for example:
    ```
    V=0.3.0
-   npx wrangler@4 r2 object put filescape-downloads/$V/windows --file Filescape-windows.zip --ct application/zip --cd "attachment; filename=Filescape-$V-windows.zip" --remote
+   npx wrangler@4 r2 object put filescape-downloads/$V/windows --file Filescape-windows-setup.exe --ct application/vnd.microsoft.portable-executable --cd "attachment; filename=Filescape-$V-windows-setup.exe" --remote
+   npx wrangler@4 r2 object put filescape-downloads/$V/windows-portable --file Filescape-windows.zip --ct application/zip --cd "attachment; filename=Filescape-$V-windows.zip" --remote
    npx wrangler@4 r2 object put filescape-downloads/$V/macos --file Filescape-macos.dmg --ct application/x-apple-diskimage --cd "attachment; filename=Filescape-$V-macos.dmg" --remote
    npx wrangler@4 r2 object put filescape-downloads/$V/linux-appimage --file Filescape-linux.AppImage --ct application/vnd.appimage --cd "attachment; filename=Filescape-$V-linux.AppImage" --remote
    npx wrangler@4 r2 object put filescape-downloads/$V/linux-deb --file Filescape-linux.deb --ct application/vnd.debian.binary-package --cd "attachment; filename=filescape_${V}_amd64.deb" --remote
    npx wrangler@4 r2 object put filescape-downloads/$V/linux-rpm --file Filescape-linux.rpm --ct application/x-rpm --cd "attachment; filename=filescape-$V.x86_64.rpm" --remote
    npx wrangler@4 r2 object put filescape-downloads/$V/linux --file Filescape-linux.tar.gz --ct application/gzip --cd "attachment; filename=Filescape-$V-linux.tar.gz" --remote
    ```
-   These are never replaced: a version's files stay as they were released.
+   These are never replaced: a version's files stay as they were released. (Up to 0.3.0,
+   `<version>/windows` is the zip; the installer starts with the next release.)
 4. Check each link downloads with the right name: `curl -sI https://downloads.filescape.app/latest/linux-deb`
    shows the `content-disposition` line.
-5. Publish checksums, so people can check their download. In the folder with the six files, name
+5. Publish checksums, so people can check their download. In the folder with the seven files, name
    them as they arrive in a browser and write the sums into the site, then rebuild and deploy it:
    ```
    cp Filescape-linux.deb filescape_amd64.deb; cp Filescape-linux.rpm filescape.x86_64.rpm
-   { echo "# Filescape $(grep -m1 '^version' ../Cargo.toml | cut -d'"' -f2), SHA-256"; shasum -a 256 Filescape-windows.zip Filescape-macos.dmg Filescape-linux.AppImage filescape_amd64.deb filescape.x86_64.rpm Filescape-linux.tar.gz; } > licensing/site/SHA256SUMS.txt
+   { echo "# Filescape $(grep -m1 '^version' ../Cargo.toml | cut -d'"' -f2), SHA-256"; shasum -a 256 Filescape-windows-setup.exe Filescape-windows.zip Filescape-macos.dmg Filescape-linux.AppImage filescape_amd64.deb filescape.x86_64.rpm Filescape-linux.tar.gz; } > licensing/site/SHA256SUMS.txt
    ```
    (adjust the paths to where the files and the repo are). The homepage's Downloads section links
    to the file only while it exists; delete it if a later upload goes out without new sums.
 
+To build the Windows downloads yourself: install Inno Setup 6 (`winget install JRSoftware.InnoSetup`),
+then in PowerShell `cargo build --release` and `packaging/windows/package.ps1`. Both files land in
+`dist`. `packaging/windows/test-install.ps1` installs the setup silently, checks it and uninstalls it.
+
 To build the Linux packages yourself on Ubuntu (22.04 for the widest reach):
 `sudo apt install rpm`, `cargo build --release`, then
 `packaging/linux/package.sh target/release/filescape dist`.
+
+## 9a. Code signing (Windows)
+
+Without a signature, Windows SmartScreen says it "protected your PC" when people open the installer,
+and they have to choose **More info > Run anyway**. Signing names you as the publisher and lets
+the files build a reputation, after which the warning goes away. (Since 2024 an EV certificate no
+longer skips that: OV and EV certificates and Azure Artifact Signing all start from zero and earn
+it through downloads, usually within a few weeks to a few months.)
+
+Everything is ready for a certificate: `packaging/windows/sign.ps1` signs the program, its DLLs,
+the installer and the uninstaller inside it, using one command line you give it in
+`FILESCAPE_SIGN_COMMAND` (with `{file}` where the file goes). Unset, builds are simply unsigned.
+
+**What to get** (all need your identity, or your company's, checked first; allow a few days):
+
+- **Azure Artifact Signing** (formerly Trusted Signing), about US$10 a month. The cheapest, and it
+  signs from CI with no hardware. Microsoft takes organisations in the UK, EU, US and Canada (a
+  limited company with a few years' history), but individuals and sole traders only in the US and
+  Canada, so it fits only if you sell as a company. Check the current rules on the sign-up page.
+  Then install `signtool` (Windows SDK) and Microsoft's signing client (the dlib), and use:
+  `signtool sign /v /fd SHA256 /tr http://timestamp.acs.microsoft.com /td SHA256 /dlib <path>\Azure.CodeSigning.Dlib.dll /dmdf <path>\metadata.json {file}`
+  where metadata.json names your endpoint, account and certificate profile.
+- **An OV code signing certificate** from a certificate authority, for individuals and sole
+  traders: roughly £100 to £300 a year from SSL.com, Certum, Sectigo resellers or DigiCert. Since
+  2023 the key must live on a USB token or in the authority's cloud. For CI, pick a cloud one
+  (SSL.com eSigner, Certum SimplySign, DigiCert KeyLocker); with a USB token you sign on your own
+  PC, where `package.ps1` picks up the same setting. Typical commands:
+  `signtool sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /sha1 <thumbprint> {file}`
+  (token or certificate store), or SSL.com's
+  `CodeSignTool.bat sign -username=... -password=... -totp_secret=... -override=true -input_file_path={file}`.
+
+**Turning it on.** On your PC, set `FILESCAPE_SIGN_COMMAND` before running `package.ps1`. In CI,
+add it under **Settings > Secrets and variables > Actions** as the secret `FILESCAPE_SIGN_COMMAND`
+(for Azure, also the secrets `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET` and `AZURE_TENANT_ID`, which
+the Windows build step already passes on; a cloud certificate's own logins need adding to that
+step's `env` the same way). The signing tools must be on the build machine too: for CI, add a
+step before the build that installs them. Once a
+signed build works, add the variable `FILESCAPE_SIGN_REQUIRED` = `1` so an unsigned build fails
+instead of shipping. Finally take the "Not code-signed yet" sentence off the website's Download
+section and the SmartScreen step out of `docs/src/getting-started/installation.md`.
 
 ## 9b. Download statistics (dl.filescape.app)
 
@@ -245,6 +293,9 @@ point at dl.filescape.app after it exists):
    ```
    npx wrangler@4 d1 migrations apply filescape-downloads --remote
    ```
+   Run the same `migrations apply` again whenever `licensing/downloads/migrations` gains a file
+   (0002 adds country, referring site and page), before deploying. Until it's applied, downloads
+   are still counted, just without where they came from, and the admin page says so.
 2. Deploy the downloads Worker (this also creates dl.filescape.app):
    ```
    npx wrangler@4 deploy

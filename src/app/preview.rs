@@ -186,7 +186,8 @@ pub(super) struct ShaderShown {
     drawn: std::sync::Mutex<Option<ShaderPicture>>,
     /// The latest picture drawn live (turned, another object or light, another time), by its
     /// number, and the drawing last asked for.
-    live: std::sync::Mutex<(Option<(u64, egui::TextureHandle, crate::shaderhelper::Answer, crate::shaderhelper::Draw)>, Option<crate::shaderhelper::Draw>)>,
+    #[allow(clippy::type_complexity)]
+    live: std::sync::Mutex<(Option<(u64, egui::TextureHandle, crate::shaderhelper::Answer, crate::shaderhelper::Draw, crate::shaderlive::Values)>, Option<(crate::shaderhelper::Draw, crate::shaderlive::Values)>)>,
 }
 
 struct ShaderPicture {
@@ -2684,6 +2685,64 @@ fn shader_view(ui: &mut egui::Ui, path: &Path, text: &str, truncated: bool, size
     ui.data_mut(|d| d.insert_persisted(tab_id, tab));
 }
 
+/// The shader's own inputs (from the standard drawing's `params`), with a slider or colour for
+/// each and a Reset. `set`: the values the user changed, by name.
+fn shader_params(ui: &mut egui::Ui, path: &Path, params: &[crate::shaderhelper::Tunable], ranges: &[(String, [f32; 2])], set: &mut crate::shaderlive::Values, open_id: egui::Id, height: f32) {
+    let mut open = ui.data_mut(|d| d.get_persisted::<bool>(open_id)).unwrap_or(true);
+    ui.horizontal(|ui| {
+        let arrow = if open { "⏷" } else { "⏵" };
+        if ui.add(egui::Button::new(format!("{arrow} Parameters ({})", params.len())).frame(false)).on_hover_text("The shader's own inputs: change them to see what they do. Nothing here changes the file").clicked() {
+            open = !open;
+        }
+        if ui.add_enabled(!set.is_empty(), egui::Button::new("Reset parameters").small()).clicked() {
+            set.clear();
+        }
+    });
+    ui.data_mut(|d| d.insert_persisted(open_id, open));
+    if !open || height <= 24.0 {
+        return;
+    }
+    egui::ScrollArea::vertical().id_salt(("shader-params", path)).max_height(height - 26.0).auto_shrink([false, true]).show(ui, |ui| {
+        egui::Grid::new(("shader-params-grid", path)).num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
+            for p in params {
+                let mut v = set.iter().find(|(n, _)| n == &p.name).map(|x| x.1.clone()).unwrap_or_else(|| p.value.clone());
+                let before = v.clone();
+                let label = ui.label(&p.name);
+                if p.made_up {
+                    label.on_hover_text("The file gives no value for this: Filescape made one up");
+                }
+                let l = p.name.to_ascii_lowercase();
+                let colour = (l.contains("colo") || l.contains("tint")) && (v.len() == 3 || v.len() == 4);
+                ui.horizontal(|ui| {
+                    if colour {
+                        let mut c = [v[0], v[1], v[2]];
+                        ui.color_edit_button_rgb(&mut c);
+                        v[..3].copy_from_slice(&c);
+                    } else {
+                        let given = ranges.iter().find(|(n, _)| n == &p.name).map(|r| r.1);
+                        for x in v.iter_mut() {
+                            let r = given.unwrap_or_else(|| {
+                                let base = p.value.iter().fold(0.0f32, |m, y| m.max(y.abs()));
+                                if base <= 1.0 { [if p.value.iter().any(|y| *y < 0.0) { -1.0 } else { 0.0 }, 1.0] } else { [-base * 2.0, base * 2.0] }
+                            });
+                            let lo = r[0].min(*x);
+                            let hi = r[1].max(*x);
+                            ui.add(egui::Slider::new(x, lo..=hi).max_decimals(3).trailing_fill(true));
+                        }
+                    }
+                });
+                ui.end_row();
+                if v != before {
+                    match set.iter_mut().find(|(n, _)| n == &p.name) {
+                        Some(e) => e.1 = v,
+                        None => set.push((p.name.clone(), v)),
+                    }
+                }
+            }
+        });
+    });
+}
+
 /// The pane's Render Shader button, or that it's drawing.
 fn render_button(ui: &mut egui::Ui, running: bool, render: &mut bool) {
     if running {
@@ -2725,14 +2784,17 @@ fn shader_picture(ui: &mut egui::Ui, path: &Path, sh: &ShaderShown, view: crate:
                 look.time = (look.time + ctx.input(|i| i.stable_dt).min(0.1)) % 30.0;
             }
             let dragging = ctx.input(|i| i.pointer.any_down()) && ui.data(|d| d.get_temp::<bool>(egui::Id::new("preview-shader-drag"))).unwrap_or(false);
-            let live_wanted = playing || !look.standard(view);
+            // The user's values for the shader's inputs, for this file only.
+            let set_id = egui::Id::new(("preview-shader-set", path));
+            let mut set: crate::shaderlive::Values = ui.data(|d| d.get_temp(set_id)).unwrap_or_default();
+            let live_wanted = playing || !look.standard(view) || !set.is_empty();
             // Drawn live: smaller while it moves, full size once it stops.
             let mut live = sh.live.lock().unwrap_or_else(|e| e.into_inner());
             if live_wanted {
                 let size = if playing || dragging { [400, 300] } else { crate::shaderrun::PANE_SIZE };
-                let want = look.draw(view, size);
-                if live.1 != Some(want) {
-                    crate::shaderlive::ask(path, want);
+                let want = (look.draw(view, size), set.clone());
+                if live.1.as_ref() != Some(&want) {
+                    crate::shaderlive::ask(path, want.0, &want.1);
                     live.1 = Some(want);
                 }
                 if let Some(l) = crate::shaderlive::latest(path)
@@ -2740,23 +2802,29 @@ fn shader_picture(ui: &mut egui::Ui, path: &Path, sh: &ShaderShown, view: crate:
                 {
                     let px = egui::ColorImage::from_rgba_unmultiplied([l.image.width() as usize, l.image.height() as usize], l.image.as_raw());
                     let tex = ctx.load_texture(format!("shader-live:{}", path.display()), px, egui::TextureOptions::LINEAR);
-                    live.0 = Some((l.seq, tex, l.answer, l.draw));
+                    live.0 = Some((l.seq, tex, l.answer, l.draw, l.set));
                 }
             } else {
                 live.1 = None;
             }
             let shown = live.0.as_ref().filter(|x| live_wanted && x.3.view == view);
             let (tex, a, drawn_at) = match shown {
-                Some((_, t, a, d)) => (t.clone(), a.clone(), d.time),
+                Some((_, t, a, d, _)) => (t.clone(), a.clone(), d.time),
                 None => (base.clone(), base_answer.clone(), crate::shaderhelper::Draw::TIME),
             };
-            let waiting = live_wanted && (crate::shaderlive::busy() || shown.is_none_or(|x| live.1.is_some_and(|w| w != x.3)));
+            let waiting = live_wanted && (crate::shaderlive::busy() || shown.is_none_or(|x| live.1.as_ref().is_some_and(|w| w.0 != x.3 || w.1 != x.4)));
             drop(live);
             // The picture, as large as fits with room for the controls and notes under it.
             let avail = ui.available_size();
             // Short of room: the notes go in the label's tooltip.
             let roomy = avail.y > 300.0;
-            let room = vec2(avail.x, (avail.y - if roomy { 86.0 } else { 56.0 }).max(avail.y * 0.55));
+            // The shader's own inputs, listed under the controls (from the standard drawing,
+            // which names them all with the values it used).
+            let params = &base_answer.params;
+            let params_open_id = egui::Id::new("preview-shader-params-open");
+            let params_open = !params.is_empty() && ui.data_mut(|d| *d.get_persisted_mut_or_insert_with(params_open_id, || true));
+            let params_h = if params.is_empty() { 0.0 } else if params_open && roomy { (params.len() as f32 * 24.0 + 28.0).min(avail.y * 0.3) } else { 24.0 };
+            let room = vec2(avail.x, (avail.y - params_h - if roomy { 86.0 } else { 56.0 }).max(avail.y * 0.45));
             let ts = tex.size_vec2();
             let k = (room.x / ts.x).min(room.y / ts.y).max(0.05);
             let object = view == crate::shaderrun::View::Object;
@@ -2793,6 +2861,9 @@ fn shader_picture(ui: &mut egui::Ui, path: &Path, sh: &ShaderShown, view: crate:
                 }
                 resp.on_hover_text("Drag to turn it, right-drag or Shift-drag to move it, scroll to zoom, double-click to put it back");
             }
+            if !params.is_empty() {
+                shader_params(ui, path, params, sh.ready.as_ref().map(|r| &r.ranges[..]).unwrap_or(&[]), &mut set, params_open_id, params_h);
+            }
             // Object, light and time.
             ui.horizontal_wrapped(|ui| {
                 if object {
@@ -2806,7 +2877,8 @@ fn shader_picture(ui: &mut egui::Ui, path: &Path, sh: &ShaderShown, view: crate:
                             ui.selectable_value(&mut look.lighting, l, l.label());
                         }
                     });
-                    if ui.add_enabled(look != Look { time: look.time, ..Look::default() }, egui::Button::new("Reset").small()).on_hover_text("The standard view: the shader ball in the studio, from the front").clicked() {
+                    ui.toggle_value(&mut look.wireframe, "Wireframe").on_hover_text("Show the object's mesh over the shader");
+                    if ui.add_enabled(!look.is_reset(), egui::Button::new("Reset").small()).on_hover_text("The standard view: the shader ball in the studio, from the front").clicked() {
                         look.reset_view();
                     }
                 }
@@ -2846,6 +2918,7 @@ fn shader_picture(ui: &mut egui::Ui, path: &Path, sh: &ShaderShown, view: crate:
             ui.data_mut(|d| {
                 d.insert_persisted(look_id, look);
                 d.insert_temp(play_id, playing);
+                d.insert_temp(set_id, set);
             });
             if playing || waiting || dragging {
                 ctx.request_repaint_after(std::time::Duration::from_millis(if playing { 16 } else { 60 }));

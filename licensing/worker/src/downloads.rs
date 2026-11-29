@@ -33,6 +33,8 @@ pub const DIMENSIONS: &[(&str, &str)] = &[
     ("source", "Source"),
     ("campaign", "Campaign"),
     ("package", "Package"),
+    ("country", "Country"),
+    ("ref_host", "Referring site"),
 ];
 
 /// Kinds of campaign, for the admin form and the breakdown.
@@ -49,7 +51,7 @@ pub const CHANNELS: &[(&str, &str)] = &[
 ];
 
 /// Download files, as the downloads Worker names them, for campaign links.
-pub const FILES: &[(&str, &str)] = &[("windows", "Windows"), ("macos", "macOS"), ("linux-appimage", "Linux AppImage"), ("linux-deb", "Linux .deb"), ("linux-rpm", "Linux .rpm"), ("linux", "Linux .tar.gz")];
+pub const FILES: &[(&str, &str)] = &[("windows", "Windows installer"), ("windows-portable", "Windows portable .zip"), ("macos", "macOS"), ("linux-appimage", "Linux AppImage"), ("linux-deb", "Linux .deb"), ("linux-rpm", "Linux .rpm"), ("linux", "Linux .tar.gz")];
 
 /// What the pages are filtered to. Days are `YYYY-MM-DD`, both included.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -60,6 +62,10 @@ pub struct Filter {
     pub arch: Option<String>,
     pub version: Option<String>,
     pub channel: Option<String>,
+    pub source: Option<String>,
+    pub country: Option<String>,
+    /// A referring site (`ref_host`).
+    pub site: Option<String>,
 }
 
 fn day_ok(s: &str) -> bool {
@@ -67,7 +73,7 @@ fn day_ok(s: &str) -> bool {
 }
 
 fn value_ok(s: &str) -> bool {
-    !s.is_empty() && s.len() <= 40 && s.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+    !s.is_empty() && s.len() <= 100 && s.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
 }
 
 impl Filter {
@@ -77,7 +83,30 @@ impl Filter {
         let to = get("to").filter(|d| day_ok(d)).unwrap_or_else(|| crate::web::iso_day(now));
         let from = get("from").filter(|d| day_ok(d) && d.as_str() <= to.as_str()).unwrap_or_else(|| crate::web::iso_day(crate::web::parse_day(&to).unwrap_or(now) - 29 * DAY));
         let dim = |k: &str| get(k).filter(|v| value_ok(v));
-        Filter { from, to, os: dim("os"), arch: dim("arch"), version: dim("version"), channel: dim("channel") }
+        Filter {
+            from,
+            to,
+            os: dim("os"),
+            arch: dim("arch"),
+            version: dim("version"),
+            channel: dim("channel"),
+            source: dim("source"),
+            country: dim("country"),
+            site: dim("site"),
+        }
+    }
+
+    /// (column, query key, value) for each filter that narrows by a column.
+    pub fn columns(&self) -> [(&'static str, &'static str, &Option<String>); 7] {
+        [
+            ("os", "os", &self.os),
+            ("arch", "arch", &self.arch),
+            ("version", "version", &self.version),
+            ("channel", "channel", &self.channel),
+            ("source", "source", &self.source),
+            ("country", "country", &self.country),
+            ("ref_host", "site", &self.site),
+        ]
     }
 
     /// Number of days in the range.
@@ -98,7 +127,7 @@ impl Filter {
     /// The query string for links that keep this filter.
     pub fn query(&self) -> String {
         let mut q = format!("from={}&to={}", self.from, self.to);
-        for (k, v) in [("os", &self.os), ("arch", &self.arch), ("version", &self.version), ("channel", &self.channel)] {
+        for (_, k, v) in self.columns() {
             if let Some(v) = v {
                 q.push_str(&format!("&{k}={}", crate::web::encode(v)));
             }
@@ -116,7 +145,7 @@ impl Filter {
             args.push(self.to.clone().into());
             w.push(format!("day <= ?{}", args.len()));
         }
-        for (col, v) in [("os", &self.os), ("arch", &self.arch), ("version", &self.version), ("channel", &self.channel)] {
+        for (col, _, v) in self.columns() {
             if let Some(v) = v {
                 args.push(v.clone().into());
                 w.push(format!("{col} = ?{}", args.len()));
@@ -294,6 +323,40 @@ impl<D: Db, N: Net> Ctx<'_, D, N> {
             .all(&format!("SELECT COALESCE({col}, 'unknown') AS k, COUNT(*) AS requests, COALESCE(SUM({GENUINE}), 0) AS genuine FROM dl_events WHERE {w} GROUP BY k ORDER BY genuine DESC, requests DESC"), args)
             .await?;
         Ok(rows.iter().map(|r| Slice { key: db::text(r, "k").unwrap_or_default(), count: count(r) }).collect())
+    }
+
+    /// The pages on other sites that sent the most downloads (only where the site sent the page).
+    pub async fn dl_pages(&self, f: &Filter, limit: i64) -> Result<Vec<(String, String, Count)>, String> {
+        let (w, mut args) = f.sql(true);
+        args.push(limit.into());
+        let rows = self
+            .dl_db()?
+            .all(
+                &format!(
+                    "SELECT ref_host, ref_path, COUNT(*) AS requests, COALESCE(SUM({GENUINE}), 0) AS genuine FROM dl_events WHERE {w} AND ref_path IS NOT NULL AND source = 'referral' \
+                     GROUP BY ref_host, ref_path ORDER BY genuine DESC, requests DESC LIMIT ?{}",
+                    args.len()
+                ),
+                args,
+            )
+            .await?;
+        Ok(rows.iter().filter_map(|r| Some((db::text(r, "ref_host")?, db::text(r, "ref_path")?, count(r)))).collect())
+    }
+
+    /// The top countries for each source, for the "where from" table.
+    pub async fn dl_source_countries(&self, f: &Filter) -> Result<Vec<(String, String, Count)>, String> {
+        let (w, args) = f.sql(true);
+        let rows = self
+            .dl_db()?
+            .all(
+                &format!(
+                    "SELECT CASE WHEN source = 'referral' THEN COALESCE(ref_host, 'referral') ELSE source END AS k, COALESCE(country, 'unknown') AS country, COUNT(*) AS requests, COALESCE(SUM({GENUINE}), 0) AS genuine \
+                     FROM dl_events WHERE {w} GROUP BY k, country ORDER BY genuine DESC, requests DESC LIMIT 500"
+                ),
+                args,
+            )
+            .await?;
+        Ok(rows.iter().filter_map(|r| Some((db::text(r, "k")?, db::text(r, "country")?, count(r)))).collect())
     }
 
     pub async fn dl_series(&self, f: &Filter) -> Result<Series, String> {
@@ -474,8 +537,9 @@ impl<D: Db, N: Net> Ctx<'_, D, N> {
             .all(
                 &format!(
                     "SELECT {period} AS period, os, arch, package, COALESCE(version, '') AS version, channel, source, COALESCE(campaign, '') AS campaign, kind, \
+                     COALESCE(country, '') AS country, COALESCE(ref_host, '') AS ref_host, COALESCE(ref_path, '') AS ref_path, \
                      COUNT(*) AS requests, COALESCE(SUM({GENUINE}), 0) AS estimated_downloads FROM dl_events WHERE {w} \
-                     GROUP BY period, os, arch, package, version, channel, source, campaign, kind ORDER BY period, os, arch, version, kind"
+                     GROUP BY period, os, arch, package, version, channel, source, campaign, kind, country, ref_host, ref_path ORDER BY period, os, arch, version, kind"
                 ),
                 args,
             )

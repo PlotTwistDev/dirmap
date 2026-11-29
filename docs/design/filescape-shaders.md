@@ -66,9 +66,34 @@ models), `.fs` (F#), `.ps` (PostScript), `.metal` files that are SceneKit surfac
 - `shaderhelper::Lighting`: Studio, Outdoor, Neutral, High contrast rigs; `Draw` gained `pan`,
   `shape` and `lighting` (serde defaults keep older requests valid).
 
+## Phase C: parameters, vertex displacement, wireframe
+
+- Parameters: the helper records the float scalars and vectors (up to 4) it fills that have no
+  standard meaning (`Answer.params`); `Request::Set` sends the user's values, which win over the
+  file's defaults by name. The app keeps them per file for the session only (never written to
+  the file or the cache) and draws live when any are set. Ranges come from `// 1.0, [0.0, 3.0]`
+  comments (`Adapted.ranges`), else a guess from the value. `only_used` keeps to names the file
+  itself uses, so a shared preamble's inputs aren't offered.
+- Vertex stages: `shaderrun::mesh_vertex_entry` is a vertex entry point that takes inputs at
+  locations (one that takes none just covers the frame for its fragment stage and is drawn as
+  before). GLSL goes to the helper as `glsl-vertex`. Inputs are fed from the mesh by role
+  (position, normal, texture coordinates; anything else gets the material flag); `mat4`s are
+  filled from the 3D camera by name (projection, view or model-view, both, else identity).
+  Without its own fragment stage the surface is Filescape's clay (`fs_clay` in a copy of the
+  scene shader at group 3): position comes back from the frame and depth through the inverse
+  view-projection, the normal from screen-space derivatives, with a faint checker in its
+  texture coordinates when it passes them on. Only the 3D view; geometry, tessellation and mesh
+  stages still aren't drawn. The cost probe is a 64×64 3D drawing; vertex-only cost doesn't
+  scale with picture size.
+- Wireframe: `Geometry.lines` (about 48 lines each way per grid, shader part only), drawn as a
+  line list after the surface, blended, pulled slightly forward with `frag_depth`; for vertex
+  stages through the shader's own vertex stage so the lines move with the surface.
+- Flat pictures keep alpha: see-through parts go over a checkerboard, unless the picture is
+  see-through all over (most likely an alpha left at zero), which is shown opaque.
+
 ## Later phases (not built)
 
-C: parameters, vertex displacement on a subdivided mesh, wireframe.
+D (Rich's phase 4): advanced material systems. To be agreed with Rich first.
 
 The earlier list, for reference:
 

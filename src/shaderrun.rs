@@ -27,6 +27,8 @@ pub struct Adapted {
     /// Values the source gives its inputs (`uniform float speed = 2.0;`, or a `// 1.0, [0, 3]`
     /// comment as some engines write), by name.
     pub defaults: Vec<(String, Vec<f32>)>,
+    /// Ranges the file gives for its inputs ("[0.0, 3.0]" after a default in a comment).
+    pub ranges: Vec<(String, [f32; 2])>,
 }
 
 /// One problem naga found, placed in the user's file where possible.
@@ -230,6 +232,7 @@ pub fn adapt(name: &str, text: &str, stage: ShaderStage, preamble: Option<(Strin
     let mut head: Vec<String> = vec!["#version 450".into()];
     let mut loose: Vec<String> = Vec::new();
     let mut defaults: Vec<(String, Vec<f32>)> = Vec::new();
+    let mut ranges: Vec<(String, [f32; 2])> = Vec::new();
     let mut tex_binding = 0u32;
     let mut block_binding = 2u32;
     let mut loc_in = 0u32;
@@ -275,8 +278,12 @@ pub fn adapt(name: &str, text: &str, stage: ShaderStage, preamble: Option<(Strin
                     }
                 } else if let Some(cm) = c.get(5).map(|m| m.as_str()) {
                     // "1.0, [0.25, 6.0]": a default, then a range.
-                    if let Some(first) = number.find(cm).and_then(|x| x.as_str().parse::<f32>().ok()) {
+                    let nums: Vec<f32> = number.find_iter(cm).filter_map(|x| x.as_str().parse().ok()).collect();
+                    if let Some(&first) = nums.first() {
                         defaults.push((n.clone(), vec![first]));
+                    }
+                    if nums.len() >= 3 && cm.contains('[') && nums[1] < nums[2] {
+                        ranges.push((n.clone(), [nums[1], nums[2]]));
                     }
                 }
                 if ty == "bool" {
@@ -390,7 +397,7 @@ pub fn adapt(name: &str, text: &str, stage: ShaderStage, preamble: Option<(Strin
         text.push('\n');
         origins.push(o);
     }
-    Adapted { text, origins, files, notes, defaults }
+    Adapted { text, origins, files, notes, defaults, ranges }
 }
 
 /// The lines of `text` (file `f`), with its includes put in place, found next to the shader.
@@ -421,7 +428,12 @@ pub fn plan(info: &Info, checked: &Checked, module: Option<&naga::Module>) -> Pl
     match &info.standalone {
         Standalone::Library => return Plan::No("It's a library of functions for other shaders: there's nothing to draw on its own".into()),
         Standalone::NoPicture => return Plan::No("Compute work makes no picture of its own".into()),
-        Standalone::NeedsGeometry => return Plan::No("Vertex and other geometry stages aren't drawn yet (planned: on a reference mesh)".into()),
+        Standalone::NeedsGeometry => {
+            let other = info.stages.iter().any(|s| !matches!(s, Stage::Vertex | Stage::Fragment));
+            if other {
+                return Plan::No("Geometry, tessellation and mesh stages aren't drawn: only vertex and fragment stages".into());
+            }
+        }
         Standalone::EngineOnly => return Plan::No("It only runs inside its engine or app".into()),
         Standalone::NeedsApp => {
             let what = if info.includes.iter().any(|i| i.found == Some(false)) {
@@ -439,6 +451,17 @@ pub fn plan(info: &Info, checked: &Checked, module: Option<&naga::Module>) -> Pl
         Checked::Valid(_) => {}
     }
     let Some(m) = module else { return Plan::No("It couldn't be checked, so it isn't drawn".into()) };
+    if let Some(v) = mesh_vertex_entry(m) {
+        let ins = vertex_inputs(m, v);
+        if let Some(i) = ins.iter().find(|i| i.size == 0) {
+            return Plan::No(format!("Its vertex input {} isn't made of floats, which the reference objects supply", i.name));
+        }
+        // Drawn moving the reference object, in clay or with its own fragment stage.
+        return Plan::Draw(vec![View::Object]);
+    }
+    if info.standalone == Standalone::NeedsGeometry && !m.entry_points.iter().any(|e| e.stage == ShaderStage::Fragment) {
+        return Plan::No("Its vertex stage takes no mesh to move, so there's nothing to draw".into());
+    }
     let Some(ep) = m.entry_points.iter().find(|e| e.stage == ShaderStage::Fragment) else {
         return Plan::No("It has no fragment (pixel) stage to draw".into());
     };
@@ -518,6 +541,48 @@ pub fn fragment_inputs(m: &naga::Module, ep: &naga::EntryPoint) -> Vec<Input> {
     v
 }
 
+/// The vertex entry point that takes a mesh (inputs at locations), if there is one. One that
+/// takes none only covers the frame for a fragment stage.
+pub fn mesh_vertex_entry(m: &naga::Module) -> Option<&naga::EntryPoint> {
+    m.entry_points.iter().find(|e| e.stage == ShaderStage::Vertex && !vertex_inputs(m, e).is_empty())
+}
+
+/// A vertex entry point's inputs from the mesh. Ones whose name says nothing are fed the
+/// object's material flag; "vertex" names are taken for the position.
+pub fn vertex_inputs(m: &naga::Module, ep: &naga::EntryPoint) -> Vec<Input> {
+    let mut v = fragment_inputs(m, ep);
+    for i in &mut v {
+        if i.role == Role::Unknown && i.size > 0 && i.name.to_ascii_lowercase().contains("vert") {
+            i.role = Role::Position;
+        }
+    }
+    v
+}
+
+/// What a vertex entry point passes on to the fragment stage, by location.
+pub fn vertex_outputs(m: &naga::Module, ep: &naga::EntryPoint) -> Vec<Input> {
+    let mut v = Vec::new();
+    let Some(r) = &ep.function.result else { return v };
+    let mut add = |name: &str, ty: naga::Handle<naga::Type>, binding: &Option<naga::Binding>| {
+        if let Some(naga::Binding::Location { location, interpolation, .. }) = binding {
+            let size = match m.types[ty].inner {
+                naga::TypeInner::Scalar(s) if s.kind == naga::ScalarKind::Float => 1,
+                naga::TypeInner::Vector { size, scalar } if scalar.kind == naga::ScalarKind::Float => size as u32,
+                _ => 0,
+            };
+            // Only smoothly varying values can be read back the usual way.
+            let smooth = matches!(interpolation, None | Some(naga::Interpolation::Perspective));
+            let role = if size == 0 || !smooth { Role::Unknown } else { role_of(name) };
+            v.push(Input { location: *location, name: name.to_string(), size, role });
+        }
+    };
+    match &m.types[r.ty].inner {
+        naga::TypeInner::Struct { members, .. } => members.iter().for_each(|mem| add(mem.name.as_deref().unwrap_or(""), mem.ty, &mem.binding)),
+        _ => add("", r.ty, &r.binding),
+    }
+    v
+}
+
 // ---- The cache of drawn pictures ----
 
 /// What a drawn picture depends on: the shader and the files joined to it (their sizes and
@@ -538,7 +603,7 @@ pub fn cache_key(path: &Path, info: &Info, view: &str) -> Option<String> {
 }
 
 /// Bumped when drawing changes, so old pictures are drawn again (when asked).
-pub const RENDERER_VERSION: u32 = 1;
+pub const RENDERER_VERSION: u32 = 2;
 
 /// The shader and the files it depends on.
 pub fn deps(path: &Path, info: &Info) -> Vec<PathBuf> {
@@ -593,9 +658,11 @@ pub fn thumb_key(path: &Path, info: &Info) -> Option<String> {
 pub struct Ready {
     pub path: PathBuf,
     pub info: Info,
-    /// "glsl" or "wgsl", the text for the helper, and the source's own values for inputs.
+    /// "glsl", "glsl-vertex" or "wgsl", the text for the helper, and the source's own values for inputs.
     pub source: Option<(&'static str, String, Vec<(String, Vec<f32>)>)>,
     pub adapted_notes: Vec<String>,
+    /// Ranges the file gives for its inputs.
+    pub ranges: Vec<(String, [f32; 2])>,
     pub checked: Checked,
     pub plan: Plan,
 }
@@ -615,7 +682,7 @@ pub fn prepare(path: &Path, text: Option<&str>) -> Option<Ready> {
             Checked::NotChecked
         };
         let plan = Plan::No("Compiled shaders aren't drawn".into());
-        return Some(Ready { path: path.to_path_buf(), info, source: None, adapted_notes: Vec::new(), checked, plan });
+        return Some(Ready { path: path.to_path_buf(), info, source: None, adapted_notes: Vec::new(), ranges: Vec::new(), checked, plan });
     }
     let owned;
     let text = match text {
@@ -631,13 +698,19 @@ pub fn prepare(path: &Path, text: Option<&str>) -> Option<Ready> {
     let info = crate::shader::read_file(path, Some(text))?;
     let Some((src, adapted)) = source_for(path, text, &info) else {
         let plan = plan(&info, &Checked::NotChecked, None);
-        return Some(Ready { path: path.to_path_buf(), info, source: None, adapted_notes: Vec::new(), checked: Checked::NotChecked, plan });
+        return Some(Ready { path: path.to_path_buf(), info, source: None, adapted_notes: Vec::new(), ranges: Vec::new(), checked: Checked::NotChecked, plan });
     };
     let (checked, module) = if src.len() > SOURCE_MAX { (Checked::Invalid(vec![Problem { file: None, line: None, message: "Too much source to check (over 256 KB with its includes)".into() }]), None) } else { check(&info, &src, adapted.as_ref()) };
     let plan = plan(&info, &checked, module.as_ref());
-    let lang = if info.lang == Lang::Wgsl { "wgsl" } else { "glsl" };
-    let (notes, defaults) = adapted.map(|a| (a.notes, a.defaults)).unwrap_or_default();
-    Some(Ready { path: path.to_path_buf(), info, source: Some((lang, src, defaults)), adapted_notes: notes, checked, plan })
+    let lang = if info.lang == Lang::Wgsl {
+        "wgsl"
+    } else if naga_stage(&info) == Some(ShaderStage::Vertex) {
+        "glsl-vertex"
+    } else {
+        "glsl"
+    };
+    let (notes, defaults, ranges) = adapted.map(|a| (a.notes, a.defaults, a.ranges)).unwrap_or_default();
+    Some(Ready { path: path.to_path_buf(), info, source: Some((lang, src, defaults)), adapted_notes: notes, ranges, checked, plan })
 }
 
 impl Ready {
@@ -784,7 +857,7 @@ fn draw_now(path: &Path, views: &[View]) -> Result<(), String> {
         let key = key.ok_or("The file changed")?;
         let mut d = crate::shaderhelper::Draw::new(v, size[0], size[1]);
         d.time = 2.0;
-        let drawn = crate::shaderhelper::draw(lang, src, defaults, d)?;
+        let drawn = crate::shaderhelper::draw(lang, src, defaults, &[], d)?;
         let mut a = drawn.answer;
         only_used(&mut a, &text);
         store(&key, &drawn.image);
@@ -796,12 +869,14 @@ fn draw_now(path: &Path, views: &[View]) -> Result<(), String> {
     Ok(())
 }
 
-/// Name only the made-up inputs the file itself uses (not ones from a shared preamble).
+/// Name only the made-up inputs, and offer only the parameters, the file itself uses (not ones
+/// from a shared preamble).
 pub fn only_used(a: &mut crate::shaderhelper::Answer, text: &str) {
     a.reference.retain(|r| {
         let base = r.split(" (").next().unwrap_or(r);
         text.contains(base)
     });
+    a.params.retain(|p| text.contains(&p.name));
 }
 
 /// The preview's picture of `view`, if it was drawn for this version of the file and the
@@ -836,6 +911,7 @@ mod tests {
         let (info, a, c, m) = glsl("wave.frag", web);
         assert!(matches!(c, Checked::Valid(_)), "{c:?}\n{}", a.text);
         assert_eq!(a.defaults, vec![("speed".to_string(), vec![2.0]), ("u_set".to_string(), vec![0.0])]);
+        assert_eq!(a.ranges, vec![("u_set".to_string(), [0.0, 3.0])]);
         let p = plan(&info, &c, m.as_ref());
         assert_eq!(p, Plan::Draw(vec![View::Filter, View::Object]), "reads a texture: a filter");
         let toy = "void mainImage(out vec4 o, in vec2 f) { vec2 uv = f / iResolution.xy; o = vec4(uv, 0.5 + 0.5 * sin(iTime), 1.0) * texture(iChannel0, uv); }\n";
@@ -877,6 +953,26 @@ mod tests {
         let info = crate::shader::read_text("a.wgsl", wgsl, &|_| None).unwrap();
         let (c, m) = check(&info, wgsl, None);
         assert!(matches!(c, Checked::Valid(_)), "{c:?}");
+        assert_eq!(plan(&info, &c, m.as_ref()), Plan::Draw(vec![View::Flat, View::Object]));
+    }
+
+    #[test]
+    fn vertex_shaders_move_the_object() {
+        let vert = "attribute vec3 position;\nattribute vec3 normal;\nattribute vec2 uv;\nuniform mat4 projectionMatrix;\nuniform mat4 modelViewMatrix;\nuniform float amount; // 0.1, [0.0, 0.5]\nvarying vec2 vUv;\nvoid main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position + normal * amount, 1.0); }\n";
+        let (info, a, c, m) = glsl("wobble.vert", vert);
+        assert!(matches!(c, Checked::Valid(_)), "{c:?}");
+        assert_eq!(plan(&info, &c, m.as_ref()), Plan::Draw(vec![View::Object]));
+        assert_eq!(a.ranges, vec![("amount".to_string(), [0.0, 0.5])]);
+        let m = m.unwrap();
+        let ep = mesh_vertex_entry(&m).unwrap();
+        let roles: Vec<Role> = vertex_inputs(&m, ep).iter().map(|i| i.role).collect();
+        assert_eq!(roles, vec![Role::Position, Role::Normal, Role::Uv]);
+        assert!(vertex_outputs(&m, ep).iter().any(|o| o.role == Role::Uv && o.size == 2));
+        // A vertex stage that only covers the frame leaves its fragment stage to be drawn as usual.
+        let full = "@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f { return vec4f(f32(i), 0.0, 0.0, 1.0); }\n@fragment fn fs(@builtin(position) p: vec4f) -> @location(0) vec4f { return vec4f(1.0); }\n";
+        let info = crate::shader::read_text("full.wgsl", full, &|_| None).unwrap();
+        let (c, m) = check(&info, full, None);
+        assert!(mesh_vertex_entry(m.as_ref().unwrap()).is_none());
         assert_eq!(plan(&info, &c, m.as_ref()), Plan::Draw(vec![View::Flat, View::Object]));
     }
 
