@@ -4,6 +4,15 @@
 
 Released 28 November 2026.
 
+### Page through documents on the map
+
+- A PDF's tile on the treemap now has its own page arrows and counter: point at it (or select it)
+  and click **‹** **›**, press **←** **→**, hold **Shift** and turn the wheel, or click the counter
+  to type a page. Each tile keeps its own page, so several documents can be compared side by side,
+  and the pages stay put while you zoom, pan, resize or switch between Files and Storage
+  Analysis. Pages are drawn at the size the tile is shown, sharp enough to read when you zoom in.
+  See [Turning pages on a tile](../views/treemap.md#turning-pages-on-a-tile).
+
 ### Ask AI in Files
 
 - The Files preview pane has an **Ask AI** tab beside **Preview** and **Details**, and **Ask AI**

@@ -72,6 +72,9 @@ The treemap or sunburst under the list in the Files workspace. Wheel, drag and t
 | **Double-click** | Open the folder that holds the file (or frame the file if it's already in the folder on screen). |
 | **Right-click** | Zoom out one level: to the folder around the view, then to the parent folder. |
 | **Back / forward mouse buttons** | Back and Forward through places you've looked at. |
+| **Click ‹ or › on a PDF's tile** | Previous or next page, on that tile only. |
+| **Click a PDF tile's page counter** | Type a page number to go to. |
+| **Shift+wheel over a PDF's tile** | Turn its pages. |
 
 ### Sunburst
 

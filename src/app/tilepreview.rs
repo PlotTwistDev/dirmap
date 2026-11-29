@@ -47,6 +47,8 @@ pub(super) struct TilePreviews {
     hover_video: Option<HoverVideo>,
     /// A video tile the pointer has just come to rest on, and since when.
     hover_wait: Option<(PathBuf, Instant)>,
+    /// Pages turned on document tiles (see `tilepages.rs`).
+    pub(super) pages: super::tilepages::TilePages,
 }
 
 struct HoverVideo {
@@ -69,6 +71,7 @@ impl Default for TilePreviews {
             checker: None,
             hover_video: None,
             hover_wait: None,
+            pages: Default::default(),
         }
     }
 }
@@ -103,11 +106,16 @@ impl App {
         let ctx = painter.ctx().clone();
         self.tile_prev.small.poll(&ctx);
         self.tile_prev.sharp.poll(&ctx);
+        self.tile_prev.pages.poll(&ctx);
         if !self.settings.tile_previews || self.map.in_transition() {
             self.tile_prev.hover_video = None;
             self.tile_prev.hover_wait = None;
+            self.tile_prev.pages.flush();
             return shown;
         }
+        let mut rested_seen = false;
+        // Document tiles drawn this frame (the page-number box closes if its tile goes).
+        let mut docs_drawn = HashSet::new();
         let mut hover_seen = false;
         let Some(zroot) = tree.at(root) else { return shown };
         let tiles: Vec<(Rect, Vec<u32>, f32)> = self
@@ -140,6 +148,31 @@ impl App {
             let path = self.full_path(&abs);
             let stamp = thumbs::stamp(n.logical, n.modified);
             let big = r.width().max(r.height()) * ppp > SHARP_FROM;
+            // A document you can page through: its own page, drawn at the size the tile needs,
+            // once it's being looked at (pointed at for a moment, selected, or turned already)
+            // or is shown bigger than the sharp picture.
+            let pageable = crate::pages::unit_of(&n.name).is_some();
+            let is_hover = hover == Some(&rel[..]);
+            let is_sel = self.selected.as_deref() == Some(&abs[..]);
+            let mut doc = None;
+            let mut page_pic = None;
+            let mut looked = false;
+            if pageable {
+                let tp = &mut self.tile_prev.pages;
+                let page = tp.page(&path);
+                let long = r.width().max(r.height()) * ppp;
+                let rested = is_hover && tp.rested(&path, now);
+                rested_seen |= is_hover;
+                looked = is_sel || page > 0 || tp.lingers(&path) || rested;
+                let needs_sharp = long > SHARP as f32 * 1.15;
+                if looked || needs_sharp {
+                    doc = tp.want_doc(&path, stamp);
+                }
+                if looked || page > 0 || needs_sharp {
+                    page_pic = tp.picture(&path, stamp, page, long, looked).map(|(id, size)| Got::Tex(id, size));
+                }
+                docs_drawn.insert(path.clone());
+            }
             let tp = &mut self.tile_prev;
             let got = {
                 let pick = |p: &Pic| match p {
@@ -157,7 +190,7 @@ impl App {
                     tp.small.pic(&path, stamp, n.logical).map(pick).or_else(|| tp.sharp.ready(&path, stamp).map(pick).filter(|_| sharpens))
                 }
             };
-            let Some(got) = got else { continue };
+            let Some(got) = page_pic.or(got) else { continue };
             let badge = tp.sharp.badge(&path).or_else(|| tp.small.badge(&path));
             let born = {
                 let e = tp.born.entry(path.clone()).or_insert((now, now));
@@ -178,7 +211,7 @@ impl App {
                 continue;
             }
             let p = painter.with_clip_rect(clip);
-            let pdf = crate::media::media_of(&n.name) == Some(crate::media::Media::Pdf);
+            let pdf = pageable || crate::media::media_of(&n.name) == Some(crate::media::Media::Pdf);
             // The video under the pointer plays on its tile, silently, round and round.
             let mut got = got;
             if hover == Some(&rel[..]) && alpha > 0.9 && crate::media::media_of(&n.name) == Some(crate::media::Media::Video) && crate::video::supported() {
@@ -253,12 +286,20 @@ impl App {
                 p.galley(pill.min + vec2(6.0, 3.0), galley, Color32::WHITE);
             }
             // The name on a dark strip along the bottom.
+            let mut strip_top = inner.bottom();
             if inner.height() >= 60.0 {
                 let font = FontId::proportional((r.width() / 22.0).clamp(11.0, 14.0));
                 let strip = Rect::from_min_max(pos2(inner.left(), inner.bottom() - font.size - 8.0), inner.max);
+                strip_top = strip.top();
                 p.rect_filled(strip, 0.0, Color32::from_black_alpha((165.0 * alpha) as u8));
                 let text = format!("{}  ·  {}", n.name, scan::human(n.size));
                 p.text(pos2(strip.left() + 6.0, strip.center().y), Align2::LEFT_CENTER, text, font, Color32::from_white_alpha(240).gamma_multiply(alpha));
+            }
+            // A document of more than one page: its counter, and arrows while it's looked at.
+            let known = doc.or_else(|| self.tile_prev.pages.count(&path).filter(|_| pageable));
+            if let Some((count, unit)) = known.filter(|k| k.0 > 1 && alpha > 0.5) {
+                let show = is_hover || is_sel || self.tile_prev.pages.lingers(&path);
+                self.tile_prev.pages.draw_controls(&p, inner, strip_top, &path, count, unit, show, alpha);
             }
             if alpha > 0.35 {
                 shown.insert(rel);
@@ -272,6 +313,11 @@ impl App {
         tp.born.retain(|_, (_, last)| now.duration_since(*last).as_secs_f32() < KEEP);
         tp.small.flush();
         tp.sharp.flush();
+        if !rested_seen {
+            tp.pages.no_rest();
+        }
+        tp.pages.jump_box(&ctx, &docs_drawn);
+        tp.pages.flush();
         if fading {
             ctx.request_repaint();
         }

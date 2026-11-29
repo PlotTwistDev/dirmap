@@ -53,6 +53,7 @@ mod splattime;
 mod seqplayer;
 mod thumbs;
 mod tilepreview;
+mod tilepages;
 mod dialogs;
 mod views;
 mod marquee;
@@ -2441,13 +2442,27 @@ impl App {
         // whichever is under the pointer.
         let keys = !typing && !self.dialog.open && if self.map_in_dock { resp.hovered() } else { !self.browser_has_keys() };
         let fm = if self.map_in_dock { None } else { self.browser.rect };
-        let (wheel, pinch, back, forward, home, plus, minus) = ui.input(|i| {
+        // The document tile under the pointer, if its pages are known: Shift+wheel turns them.
+        let page_hover = self.map_hover.as_ref().map(|abs| self.full_path(abs)).filter(|p| self.tile_prev.pages.count(p).is_some_and(|c| c.0 > 1));
+        let mut page_wheel = 0.0f64;
+        let (wheel, pinch, back, forward, home, plus, minus, page_keys) = ui.input(|i| {
             let side = !help_hovered && !self.dialog.open && !i.pointer.hover_pos().is_some_and(|p| fm.is_some_and(|r| r.contains(p)));
             let mut wheel = 0.0f64;
             for e in &i.raw.events {
                 if let egui::Event::MouseWheel { delta, unit, modifiers, .. } = e {
                     // Ctrl+wheel arrives as a pinch zoom below on most platforms; don't count it twice.
                     if modifiers.ctrl || modifiers.command {
+                        continue;
+                    }
+                    // Shift+wheel over a document's tile turns its pages (sideways scrolling,
+                    // which Shift makes of the wheel on some systems, counts too).
+                    if (modifiers.shift || i.modifiers.shift) && page_hover.is_some() {
+                        let d = if delta.y.abs() >= delta.x.abs() { delta.y } else { delta.x };
+                        page_wheel -= match unit {
+                            egui::MouseWheelUnit::Point => d as f64 / camera::NOTCH_POINTS,
+                            egui::MouseWheelUnit::Line => d as f64,
+                            egui::MouseWheelUnit::Page => d as f64,
+                        };
                         continue;
                     }
                     wheel += match unit {
@@ -2466,8 +2481,26 @@ impl App {
                 keys && i.key_pressed(egui::Key::Home),
                 keys && (i.key_pressed(egui::Key::Plus) || i.key_pressed(egui::Key::Equals)),
                 keys && i.key_pressed(egui::Key::Minus),
+                // ← and → turn the selected document tile's pages.
+                if keys && !alt && !i.modifiers.command && !i.modifiers.ctrl { (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight)) } else { (false, false) },
             )
         });
+        // Once a frame (the map can be laid out more than once in a frame with the same input).
+        if first_pass && self.tile_prev.pages.claim_input(ctx.cumulative_frame_nr()) {
+            if let Some(path) = &page_hover
+                && page_wheel != 0.0
+            {
+                let steps = self.tile_prev.pages.wheel(path, page_wheel);
+                for _ in 0..steps.unsigned_abs().min(50) {
+                    self.tile_prev.pages.act(path, if steps > 0 { tilepages::Act::Next } else { tilepages::Act::Prev });
+                }
+            }
+            if page_keys.0 || page_keys.1 {
+                if let Some(path) = self.selected.as_ref().map(|abs| self.full_path(abs)).filter(|p| self.tile_prev.pages.count(p).is_some()) {
+                    self.tile_prev.pages.act(&path, if page_keys.0 { tilepages::Act::Prev } else { tilepages::Act::Next });
+                }
+            }
+        }
         if let Some(p) = pointer.filter(|_| first_pass) {
             let mut amount = wheel * camera::NOTCH * feel.sensitivity;
             if (pinch - 1.0).abs() > 1e-6 {
@@ -2499,12 +2532,26 @@ impl App {
             ctx.set_cursor_icon(egui::CursorIcon::Grab);
         }
         let mut select = None;
+        // A document tile's page arrows and counter (drawn last frame) take their clicks.
+        let on_page_ctl = pointer.and_then(|p| self.tile_prev.pages.control_at(p));
+        if on_page_ctl.is_some() && !self.map.dragging {
+            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
         // Modern style: a folder's name tag opens that folder.
         let on_tag = pointer.and_then(|p| self.map_tags.iter().find(|(r, _)| r.contains(p)).map(|(_, path)| path.clone()));
         if on_tag.is_some() && !self.map.dragging {
             ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
         }
-        if let Some(path) = on_tag.filter(|_| first_pass && resp.clicked() && !self.map.in_transition()) {
+        if let Some(c) = on_page_ctl.filter(|_| resp.clicked() || resp.double_clicked()) {
+            if first_pass {
+                match c.act {
+                    tilepages::Act::Jump => self.tile_prev.pages.start_jump(&c.path, c.rect),
+                    act => {
+                        self.tile_prev.pages.act(&c.path, act);
+                    }
+                }
+            }
+        } else if let Some(path) = on_tag.filter(|_| first_pass && resp.clicked() && !self.map.in_transition()) {
             if path.len() > self.zoom.len() && path.starts_with(&self.zoom) {
                 self.zoom = path;
             } else {
