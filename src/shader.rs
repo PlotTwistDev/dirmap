@@ -257,6 +257,8 @@ pub struct Info {
     pub missing: Vec<String>,
     /// Where missing names were found instead (a sibling preamble the app joins on).
     pub found_elsewhere: Option<String>,
+    /// That file, relative to the shader's folder ("../preamble.glsl").
+    pub preamble: Option<String>,
     pub uses_time: bool,
     pub lines: usize,
     pub standalone: Standalone,
@@ -285,6 +287,7 @@ impl Info {
             purposes: Vec::new(),
             missing: Vec::new(),
             found_elsewhere: None,
+            preamble: None,
             uses_time: false,
             lines: 0,
             standalone: Standalone::Library,
@@ -1032,6 +1035,7 @@ fn find_missing(info: &mut Info, code: &str, near: Near) {
             let pre_code = strip_comments(&pre);
             if used.iter().any(|u| Regex::new(&format!(r"\b{}\b", regex::escape(u))).map(|r| r.is_match(&pre_code)).unwrap_or(false)) {
                 info.found_elsewhere = Some(cand.trim_start_matches("../").to_string() + if cand.starts_with("../") { " (in the folder above)" } else { "" });
+                info.preamble = Some(cand.to_string());
                 // Read its uniforms as this shader's.
                 let mut pre_info = Info::new(Lang::Glsl);
                 read_glsl(&mut pre_info, "glsl", &pre_code, &|_| None);

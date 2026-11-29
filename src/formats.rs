@@ -89,7 +89,7 @@ impl Format {
         match self.id {
             "markdown" => ("Formatted text, with the source a click away", "Filescape"),
             "text" => ("The text, in syntax colours for code (about 200 languages)", "Filescape (syntect, two-face)"),
-            "shader" => ("The source in syntax colours, and what it is: language, stage, parameters, includes, what it needs to run and whether it runs on its own (never compiled or run)", "Filescape (syntect, two-face)"),
+            "shader" => ("The source in syntax colours, and what it is: language, stage, parameters, includes, what it needs to run and whether it runs on its own, checked for problems (GLSL and WGSL); drawn in 2D or on a shader ball only when you click **Render Shader**", "Filescape (syntect, two-face, naga, wgpu)"),
             "shaderbin" => ("What its header says: kind, version, entry points and functions. Never run", "Filescape"),
             "aep" => ("The version that saved it, its compositions and the footage files it uses, marking any missing", "craft-aep"),
             "cad" => ("DWG: the drawing (lines, curves and blocks; text isn't drawn). STEP and IGES: the program that made it, units, author and parts (not drawn)", "Filescape (craft-dwg with acadrust for DWG)"),

@@ -49,6 +49,8 @@ pub(super) enum Act {
     Jump,
     /// The tile's menu: show in the preview pane, keep in step with it, open, Quick Look.
     Menu,
+    /// Draw a shader tile's shader (only ever when clicked).
+    RenderShader,
 }
 
 /// What was picked on a tile's menu, for the app to do.
@@ -269,7 +271,7 @@ impl TilePages {
             Act::Next => (p + 1).min(n.saturating_sub(1)),
             Act::First => 0,
             Act::Last => n.saturating_sub(1),
-            Act::Jump | Act::Menu => {
+            Act::Jump | Act::Menu | Act::RenderShader => {
                 return false;
             }
         };
@@ -497,6 +499,38 @@ impl Unit {
 }
 
 impl TilePages {
+    /// A shader tile's Render Shader button, in its top right corner while it's pointed at or
+    /// selected; "Drawing…" while it draws. `drawn`: the tile already shows its picture.
+    pub(super) fn shader_control(&mut self, painter: &egui::Painter, inner: Rect, path: &Path, abs: &[u32], running: bool, drawn: bool, alpha: f32) {
+        let ctx = painter.ctx().clone();
+        let roomy = inner.width() >= 150.0;
+        let label = match (running, drawn, roomy) {
+            (true, _, _) => "Drawing…",
+            (_, true, true) => "Render again",
+            (_, false, true) => "Render Shader",
+            _ => "Render",
+        };
+        let font = egui::FontId::proportional(12.5);
+        let g = painter.layout_no_wrap(label.to_string(), font, Color32::from_white_alpha((240.0 * alpha) as u8));
+        let r = Rect::from_min_size(pos2(inner.right() - g.size().x - 26.0, inner.top() + 6.0), g.size() + vec2(20.0, 10.0));
+        let hot = !running && ctx.pointer_hover_pos().is_some_and(|p| r.contains(p));
+        painter.rect_filled(r, r.height() / 2.0, Color32::from_black_alpha(((if hot { 230.0 } else { 195.0 }) * alpha) as u8));
+        if hot {
+            painter.rect_stroke(r, r.height() / 2.0, egui::Stroke::new(1.0, Color32::from_white_alpha(90)), egui::StrokeKind::Inside);
+        }
+        painter.galley(r.min + vec2(10.0, 5.0), g, Color32::WHITE);
+        if running {
+            ctx.request_repaint_after(Duration::from_millis(200));
+        } else {
+            self.controls.push(Ctl { rect: r, path: path.to_path_buf(), abs: abs.to_vec(), act: Act::RenderShader });
+            if hot && ctx.input(|i| i.pointer.time_since_last_movement()) > 0.5 {
+                egui::Tooltip::always_open(ctx.clone(), painter.layer_id(), egui::Id::new(("tile-shader-tip", path)), egui::PopupAnchor::Pointer).gap(12.0).show(|ui| {
+                    ui.label("Run this shader in Filescape's shader helper and show what it draws on the tile and in the preview");
+                });
+            }
+        }
+    }
+
     /// Draw a document tile's page counter and, while it's pointed at, selected or just turned
     /// (`show`), its arrows; and note them for the map's clicks. `inner` is the tile inside its
     /// frame, `bottom` the top of the name strip (the controls stay clear of the name and size).

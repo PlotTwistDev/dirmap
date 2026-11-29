@@ -48,14 +48,24 @@ pub struct Downloads {
     pub linux: Option<String>,
 }
 
-/// The website's download buttons use these (R2 bucket `filescape-downloads`).
+/// The download links: the downloads Worker, which counts each download anonymously and sends
+/// it on to the file in R2 (`downloads.filescape.app/latest/<os>`).
+pub const DOWNLOAD_BASE: &str = "https://dl.filescape.app";
+
+/// The website's download buttons use these.
 pub fn default_download(os: &str) -> String {
     match os {
         // Linux has four downloads (AppImage, .deb, .rpm, .tar.gz): let people pick the one they
         // installed from, on the website's download section.
         "linux" => "https://filescape.app/#download".into(),
-        _ => format!("https://downloads.filescape.app/latest/{os}"),
+        _ => format!("{DOWNLOAD_BASE}/{os}"),
     }
+}
+
+/// `url` saying where the download was started from (`app`, `account`...), for the download
+/// statistics. Only plain dl.filescape.app links are changed; nothing about the person is added.
+pub fn tagged(url: &str, via: &str) -> String {
+    if url.starts_with(&format!("{DOWNLOAD_BASE}/")) && !url.contains(['?', '#']) { format!("{url}?via={via}") } else { url.to_string() }
 }
 
 /// Manifests signed longer than this before the build's own release date are ignored, so an old
@@ -74,6 +84,11 @@ impl ReleaseManifest {
             _ => None,
         };
         given.filter(|u| is_ours(u)).map(String::from).unwrap_or_else(|| default_download(os))
+    }
+
+    /// [`Self::download_for`], as the app's update notice opens it: counted as an update.
+    pub fn app_download(&self, os: &str) -> String {
+        tagged(&self.download_for(os), "app")
     }
 
     pub fn notes(&self) -> Option<&str> {
@@ -282,16 +297,19 @@ mod tests {
         let mut m = ReleaseManifest { version: "0.3.0".into(), released_at: NOW, signed_at: NOW, summary: None, notes_url: Some("javascript:alert(1)".into()), downloads: Downloads::default() };
         assert_eq!(m.notes(), None);
         assert_eq!(m.download_for("linux"), "https://filescape.app/#download");
-        assert_eq!(m.download_for("windows"), "https://downloads.filescape.app/latest/windows");
+        assert_eq!(m.download_for("windows"), "https://dl.filescape.app/windows");
         m.notes_url = Some("https://filescape.app/whats-new".into());
         assert_eq!(m.notes(), Some("https://filescape.app/whats-new"));
         m.downloads.linux = Some("https://filescape.app/#download".into());
         m.downloads.windows = Some("https://evil.example/filescape.app".into());
         m.downloads.macos = Some("https://filescape.app.evil.example/x".into());
         assert_eq!(m.download_for("linux"), "https://filescape.app/#download");
-        assert_eq!(m.download_for("windows"), "https://downloads.filescape.app/latest/windows");
-        assert_eq!(m.download_for("macos"), "https://downloads.filescape.app/latest/macos");
+        assert_eq!(m.download_for("windows"), "https://dl.filescape.app/windows");
+        assert_eq!(m.download_for("macos"), "https://dl.filescape.app/macos");
         m.downloads.macos = Some("https://user@evil.example/".into());
-        assert_eq!(m.download_for("macos"), "https://downloads.filescape.app/latest/macos");
+        assert_eq!(m.download_for("macos"), "https://dl.filescape.app/macos");
+        assert_eq!(m.app_download("macos"), "https://dl.filescape.app/macos?via=app");
+        assert_eq!(m.app_download("linux"), "https://filescape.app/#download");
+        assert_eq!(tagged("https://dl.filescape.app/0.3.0/windows?c=x", "app"), "https://dl.filescape.app/0.3.0/windows?c=x");
     }
 }

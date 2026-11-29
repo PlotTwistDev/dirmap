@@ -237,6 +237,7 @@ impl App {
             let pdf = crate::media::media_of(&n.name) == Some(crate::media::Media::Pdf) || (pageable && self.tile_prev.pages.count(&path).is_some_and(|c| c.0 > 1));
             // The video under the pointer plays on its tile, silently, round and round.
             let mut got = got;
+            let is_picture = matches!(got, Got::Tex(..));
             let media = crate::media::media_of(&n.name);
             let is_video = media == Some(crate::media::Media::Video);
             // A video started from its tile (or the preview) plays here, with its sound.
@@ -333,6 +334,14 @@ impl App {
             if let Some((count, unit)) = known.filter(|k| k.0 > 1 && alpha > 0.5) {
                 let show = is_hover || is_sel || self.tile_prev.pages.lingers(&path) || self.tile_prev.pages.menu.as_ref().is_some_and(|m| m.0 == path);
                 self.tile_prev.pages.draw_controls(&p, inner, strip_top, &path, &abs, count, unit, show, alpha);
+            }
+            // A shader that can be drawn: Render Shader on the tile while it's looked at.
+            if alpha > 0.5 && inner.width() >= 80.0 && inner.height() >= 60.0 && self.tile_prev.small.renders(&path) {
+                let running = crate::shaderrun::job(&path) == Some(crate::shaderrun::Job::Running);
+                if is_hover || is_sel || running {
+                    let drawn = is_picture;
+                    self.tile_prev.pages.shader_control(&p, inner, &path, &abs, running, drawn, alpha);
+                }
             }
             if alpha > 0.35 {
                 shown.insert(rel);
