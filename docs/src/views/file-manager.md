@@ -194,6 +194,11 @@ To choose items:
 
 - **Ctrl+click** adds or removes one item.
 - **Shift+click** (or **Shift+↑**/**↓**) selects a range.
+- **Drag a box** from empty space to select every item it touches: beside the names (in the
+  Size, Type or Date column, or below the last row). Hold **Shift** to add to what's selected,
+  or **Ctrl** (**⌘** on a Mac) to flip items in or out of it. Holding the pointer past the top
+  or bottom edge scrolls the list, and **Escape** during the drag puts the old selection back.
+  A drag that starts on an item's icon or name still moves the items.
 - **Ctrl+A** selects everything shown, and **Escape** selects nothing.
 - **Typing** the start of a name jumps to it.
 
@@ -294,7 +299,8 @@ a render or a photo at a glance.
 - **Keys.** **←** and **→** move along a row, **↑** and **↓** to the row above or below. Everything
   else works as in Details: Shift and Ctrl to select several, **Enter** to open, **Space** for
   Quick Look, typing a name to jump to it.
-- Clicking, dragging, dropping onto folders and the right-click menu work as in Details.
+- Clicking, dragging, dropping onto folders and the right-click menu work as in Details. Drag
+  from the space between icons to select with a box.
 
 Pictures are made for the same image types as the [preview](#quick-look-and-the-preview-pane),
 including OpenEXR and HDR, and for videos and PDFs where the system can make one. This happens in the background and only for the icons on screen. Scrolling quickly
@@ -541,6 +547,7 @@ the next. The selection stays as it is.
 | LightCraft libraries | A LightCraft library folder previews like a file: how many photos and albums it holds, what its catalogue, thumbnail cache and imported photos take on disk, and the photos it uses from other folders, marking any missing. The library still opens like any folder. Changes LightCraft made since it last saved its catalogue's summary aren't counted. |
 | Music projects | Ableton Live sets (.als), REAPER (.rpp), FL Studio (.flp), Cubase and Nuendo (.cpr, .npr): the version that saved the project, tempo and time signature, its tracks, the plugins it uses and the sound files it refers to. The sound files are listed as described in [Files a project uses](#files-a-project-uses). Cubase and Nuendo projects show less, since most of the file isn't readable outside the app. Plugins are never loaded. Logic Pro projects (.logicx) preview like a file even though they're folders: Logic's own picture of the project window, with the version, tempo, time signature, key, number of tracks, sample rate and sound files. |
 | Medical and astronomy images | DICOM scans (CT, MR, X-ray and so on) show their first picture, with the kind of scan, study, body part, date, scanner, size and slice thickness. Patient details are never read into the preview or shown. Uncompressed scans are drawn, and so are scans compressed with RLE, JPEG (baseline, extended including 12-bit, and lossless), JPEG-LS (greyscale) and JPEG 2000. Colour JPEG-LS and high-throughput JPEG 2000 show their details only. FITS images from telescopes are stretched so faint detail shows, with the object, telescope, instrument, filter, date and exposure. |
+| Colour cubes (LUTs) | Apple Core Image colour cubes (`.scube`), the look-up tables behind the Photos effects such as Noir, Chrome, Instant and Fade. The preview shows a test picture as it is at the top and through the cube under it, with eight slices through the cube along the bottom, from no blue to full blue. The details show the cube's size, which Apple effect it is, and whether it makes pictures black and white. Where Apple ships several versions of one effect (`CIPhotoEffectNoir.scube` and `CIPhotoEffectNoir.1.scube`), the highest number is the one current versions of macOS use. **Export as .cube** under the preview saves it as a standard `.cube` LUT for DaVinci Resolve, Premiere, Final Cut, Photoshop and other apps; for a cube inside an app or framework, which can't be written to, it offers your Downloads folder. The original is only read. |
 | Disk images | Nothing is changed. A CD or DVD image (ISO) shows its files and folders as a tree with sizes, using its long file names, with the volume name, when it was made and whether it boots. Virtual machine disks (VHD, VHDX, VMDK, qcow2, VDI) show their full size, how much of it the file holds, their type and the program that made them, and the partitions of a fixed-size disk. Mac disk images (DMG) list their files and folders as a tree with sizes, as well as their size, file system and partitions: on a Mac the system opens the image read-only for a moment, hidden from Finder, and closes it again (one that's already open is read where it is); on Windows and Linux 7-Zip reads it, when it's installed (APFS images need 7-Zip 22 or later; older 7-Zips, such as p7zip 16, read only HFS+). Encrypted DMGs, and ones that ask you to agree to a licence first, show only their details. Windows images (WIM, ESD) list the editions inside, and raw disk images (IMG) list their partitions. DVD, Blu-ray and Windows install discs that use UDF are listed from their UDF file system. |
 | Other files | The file's details, and **Open**. A file with a missing or unknown extension that is really a picture, video, sound or PDF (judged by its first bytes) is previewed as one. |
 

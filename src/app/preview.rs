@@ -226,6 +226,8 @@ pub(super) enum Kind {
     Saved,
     /// DICOM or FITS: decoded here.
     Science,
+    /// A colour cube (.scube): a test picture before and after.
+    Lut,
     DiskImage,
     /// Video, sound or PDF: a picture or sound from the system.
     Media(crate::media::Media),
@@ -259,6 +261,7 @@ pub(super) fn kind_for(f: &crate::formats::Format) -> Kind {
         C::Cad => Kind::Cad,
         C::Saved => Kind::Saved,
         C::Science => Kind::Science,
+        C::ColourLut => Kind::Lut,
         C::DiskImage => Kind::DiskImage,
         C::Database => Kind::Database,
         C::Model => Kind::Model,
@@ -469,6 +472,23 @@ fn load(path: &Path, kind: Kind, size: u64) -> Content {
                 source: None,
                 facts: s.facts,
             },
+            Err(e) => Content::Error(e),
+        },
+        Kind::Lut => match crate::lutfile::read(path) {
+            Ok(lut) => {
+                let (w, h, px) = lut.preview();
+                let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                Content::Image {
+                    look: None,
+                    pixels: Some(egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &px)),
+                    tex: None,
+                    size: [w, h],
+                    info: "A test picture before (top) and after (middle)".into(),
+                    poster: true,
+                    source: None,
+                    facts: lut.facts(&name),
+                }
+            }
             Err(e) => Content::Error(e),
         },
         Kind::Saved => match crate::savedpic::read(path) {
@@ -1339,6 +1359,7 @@ impl App {
                 }
                 if !e.is_dir {
                     app.extract_button(ui, &path);
+                    app.export_cube_button(ui, &path);
                 }
                 if app.ask_in_files() && local && kit::button(ui, K::Secondary, Some(Icon::Ai), "Ask AI").on_hover_text("Ask a model running on this computer about it").clicked() {
                     app.open_files_ask(Some(path.clone()));
@@ -2075,12 +2096,36 @@ fn numbered(ui: &mut egui::Ui, text: &str, mut job: egui::text::LayoutJob) {
     p.galley(r.min + vec2(gutter, 0.0), galley, ui.visuals().text_color());
 }
 
+/// Ask the preview of this file (in a preview pane or Quick Look) to show a page or sheet
+/// (from 0): a PDF scrolls to it, a workbook switches to it. Used by the treemap's tiles.
+pub(super) fn pane_goto(ctx: &egui::Context, path: &Path, page: usize) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new(("pane-goto", path)), page));
+    ctx.request_repaint();
+}
+
+fn take_goto(ctx: &egui::Context, path: &Path) -> Option<usize> {
+    ctx.data_mut(|d| d.remove_temp::<usize>(egui::Id::new(("pane-goto", path))))
+}
+
+/// The page or sheet (from 0) the preview of this file last showed, if it has pages.
+pub(super) fn pane_page(ctx: &egui::Context, path: &Path) -> Option<usize> {
+    ctx.data(|d| d.get_temp::<usize>(egui::Id::new(("pane-page", path))))
+}
+
+fn set_pane_page(ctx: &egui::Context, path: &Path, page: usize) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new(("pane-page", path)), page));
+}
+
 /// A workbook: a switch between its sheets, and the cells of the one picked, drawn only where
 /// they're on screen.
 fn sheet_view(ui: &mut egui::Ui, path: &Path, book: &crate::sheets::Book, size: Vec2) {
     let pal = style::pal(ui);
     let pick_id = egui::Id::new(("preview-sheet", path));
+    if let Some(p) = take_goto(ui.ctx(), path) {
+        ui.data_mut(|d| d.insert_temp(pick_id, p));
+    }
     let mut pick = ui.data(|d| d.get_temp::<usize>(pick_id)).unwrap_or(0).min(book.sheets.len() - 1);
+    set_pane_page(ui.ctx(), path, pick);
     egui::Frame::new().fill(pal.well).corner_radius(style::RADIUS).inner_margin(egui::Margin::same(6)).show(ui, |ui| {
         ui.set_min_size(size - vec2(12.0, 12.0));
         ui.set_max_size(size - vec2(12.0, 12.0));
@@ -2769,7 +2814,13 @@ fn pdf_view(ui: &mut egui::Ui, path: &Path, shown: &Arc<PdfShown>, size: Vec2) {
         let width = ui.available_width() - 4.0;
         let heights: Vec<f32> = shown.doc.sizes.iter().map(|[w, h]| width * h / w).collect();
         let total = heights.iter().sum::<f32>() + GAP * n.saturating_sub(1) as f32;
-        let out = egui::ScrollArea::vertical().id_salt(("look-pdf", path)).auto_shrink(false).show_viewport(ui, |ui, view| {
+        let mut scroll = egui::ScrollArea::vertical().id_salt(("look-pdf", path)).auto_shrink(false);
+        // A page asked for from the map: scrolled to, its top at the top.
+        if let Some(p) = take_goto(ui.ctx(), path) {
+            let y: f32 = heights.iter().take(p.min(n)).map(|h| h + GAP).sum();
+            scroll = scroll.vertical_scroll_offset(y);
+        }
+        let out = scroll.show_viewport(ui, |ui, view| {
             let (r, _) = ui.allocate_exact_size(vec2(width, total), Sense::hover());
             let want = ((width * ppp).round() as u32).clamp(64, 2400);
             let near = view.expand2(vec2(0.0, view.height()));
@@ -2782,7 +2833,8 @@ fn pdf_view(ui: &mut egui::Ui, path: &Path, shown: &Arc<PdfShown>, size: Vec2) {
                 let local = Rect::from_min_size(pos2(0.0, y), vec2(width, *h));
                 let pr = Rect::from_min_size(r.min + vec2(0.0, y), vec2(width, *h));
                 y += h + GAP;
-                if local.center().y <= view.center().y || i == 0 {
+                // The page the middle of the view is on.
+                if local.min.y <= view.center().y || i == 0 {
                     current = i;
                 }
                 if !local.intersects(keep) {
@@ -2840,6 +2892,7 @@ fn pdf_view(ui: &mut egui::Ui, path: &Path, shown: &Arc<PdfShown>, size: Vec2) {
             }
             current
         });
+        set_pane_page(ui.ctx(), path, out.inner);
         // Which page is in the middle of the view, over the bottom left corner.
         let label = format!("Page {} of {}", out.inner + 1, group(n as u64));
         let g = ui.painter().layout_no_wrap(label, FontId::proportional(11.0), Color32::WHITE);

@@ -11,6 +11,7 @@
 //! new transform. Mouse movement never rebuilds anything.
 
 use crate::camera::{self, Camera, Feel};
+use crate::focus::{self, Focus, Source};
 use crate::scan::Node;
 use crate::tilegpu::{self, Backend, Draw, Instance, Uniforms};
 use crate::treemap::{self, Cushion, DRect, Detail, HitCache, Memo};
@@ -239,6 +240,17 @@ struct Transition {
     secs: f64,
 }
 
+/// The map was laid out again for a new size: the old layout fades out over the new one. Both
+/// show the focused item in the same place, so it stays put while the tiles around it change.
+struct Fade {
+    old: Scene,
+    /// The old scene's view and the new scene's view at the moment of the swap; while the camera
+    /// moves on, the old scene follows it through the same mapping.
+    old_view: DRect,
+    new_view: DRect,
+    t: f64,
+}
+
 /// What to do once a change of folder has finished animating.
 #[derive(Clone, Debug)]
 enum After {
@@ -246,6 +258,8 @@ enum After {
     View(DRect),
     /// Frame this entry (path from the scan root).
     Frame(Vec<u32>),
+    /// Show this item as it was noted (a place in Back/Forward from a map of another shape).
+    Focus(Focus),
 }
 
 /// A place in the Back/Forward history.
@@ -254,6 +268,10 @@ struct Entry {
     root: Vec<u32>,
     /// Visible part, as fractions of the folder's layout.
     view: DRect,
+    /// The layout `view` is a part of, and what was being looked at there: when the map has
+    /// changed shape since, the item is found again in the new layout instead.
+    world: DRect,
+    focus: Option<Focus>,
 }
 
 impl Entry {
@@ -275,6 +293,9 @@ const LIGHT_SPECULAR: f32 = 0.06;
 
 /// Padding around something being framed, as a fraction of the viewport.
 const FRAME_PAD: f64 = 0.08;
+
+/// How long the old layout takes to fade out after the map was laid out for a new size.
+const FADE_SECS: f64 = 0.22;
 
 pub struct MapView {
     pub backend: Backend,
@@ -300,6 +321,19 @@ pub struct MapView {
     /// When the camera last moved; history records a place once it has been still a moment.
     last_motion: Instant,
     resize_since: Option<Instant>,
+    /// The folder laid out for the map's new size, building its tiles (and when it started);
+    /// it replaces the scene once they're ready, so the map never shows a gap.
+    pending: Option<(Scene, Instant)>,
+    fade: Option<Fade>,
+    /// What the view is looking at, noted when the map started changing size and kept until the
+    /// view is moved, so that every size the map goes through (and going back to the old size)
+    /// shows the same item the same way.
+    focus: Option<Focus>,
+    /// Lock Focus and the selection (paths from the scan root): the first things to keep in view.
+    focus_pin: Option<Vec<u32>>,
+    focus_sel: Option<Vec<u32>>,
+    /// The tile under the pointer at the last wheel zoom (path from the scan root).
+    zoom_focus: Option<Vec<u32>>,
     frame_no: u64,
     pub dragging: bool,
     /// Hovered tile fading in (rect, strength) and the previous one fading out.
@@ -350,6 +384,12 @@ impl MapView {
             was_animating: false,
             last_motion: Instant::now(),
             resize_since: None,
+            pending: None,
+            fade: None,
+            focus: None,
+            focus_pin: None,
+            focus_sel: None,
+            zoom_focus: None,
             frame_no: 0,
             dragging: false,
             hover: None,
@@ -380,6 +420,10 @@ impl MapView {
         self.memo = Arc::new(Memo::default());
         self.hover = None;
         self.hover_prev = None;
+        self.pending = None;
+        self.fade = None;
+        self.focus = None;
+        self.zoom_focus = None;
     }
 
     /// Before the tree changes in place (a change on disk noticed after the scan, the size
@@ -412,6 +456,11 @@ impl MapView {
         self.memo = Arc::new(Memo::default());
         self.root_request = None;
         self.after = None;
+        // A new layout under way was for the old sizes; the size check starts it again.
+        self.pending = None;
+        self.fade = None;
+        self.focus = None;
+        self.zoom_focus = None;
         let root = held.root.as_ref().and_then(&mut to_tree).filter(|r| tree.at(r).is_some_and(|n| n.is_dir));
         let (Some(root), Some(scene)) = (root, self.scene.as_mut()) else {
             self.clear();
@@ -437,13 +486,24 @@ impl MapView {
                 if i <= self.cursor {
                     cursor = history.len();
                 }
-                history.push(Entry { root: r, view: e.view });
+                // Paths moved with the change: the focus noted with it may name something else.
+                history.push(Entry { root: r, focus: None, ..e });
             }
         }
         self.history = history;
         self.cursor = cursor;
         self.hover = None;
         self.hover_prev = None;
+    }
+
+    /// What to keep in view first when the map changes shape: the item Lock Focus pinned, then
+    /// the selection (paths from the scan root). Call each frame before `sync`.
+    pub fn set_focus_hints(&mut self, pinned: Option<&[u32]>, selected: Option<&[u32]>) {
+        if self.focus_pin.as_deref() != pinned || self.focus_sel.as_deref() != selected {
+            self.focus_pin = pinned.map(<[u32]>::to_vec);
+            self.focus_sel = selected.map(<[u32]>::to_vec);
+            self.focus = None;
+        }
     }
 
     pub fn set_paint(&mut self, paint: Paint) {
@@ -492,9 +552,16 @@ impl MapView {
 
     // ---------- navigation ----------
 
-    pub fn zoom_wheel(&mut self, amount: f64, at: Pos2, bounds: Rect, feel: &Feel) {
+    pub fn zoom_wheel(&mut self, tree: &Node, amount: f64, at: Pos2, bounds: Rect, feel: &Feel) {
         if self.trans.is_some() {
             self.finish_transition(feel);
+        }
+        self.focus = None;
+        // What's being zoomed towards: kept in view if the map then changes shape.
+        if let Some((rel, _)) = self.hit(tree, bounds, at) {
+            let mut abs = self.root().unwrap_or(&[]).to_vec();
+            abs.extend_from_slice(&rel);
+            self.zoom_focus = Some(abs);
         }
         let p = self.cam_point(bounds, at);
         self.camera.zoom_by(amount, p, feel);
@@ -509,6 +576,7 @@ impl MapView {
         if self.trans.is_some() {
             return;
         }
+        self.focus = None;
         let (vw, vh) = self.camera.viewport();
         let (dx, dy) = (delta.x as f64 * vw / bounds.width() as f64, delta.y as f64 * vh / bounds.height() as f64);
         self.camera.pan_by(dx, dy);
@@ -518,21 +586,55 @@ impl MapView {
         self.camera.release(velocity.x as f64, velocity.y as f64, feel);
     }
 
+    /// Zoom so the entry (path from the scan root) fills the view.
+    pub fn fit_item(&mut self, tree: &Node, abs: &[u32], feel: &Feel) {
+        self.frame_padded(tree, abs, 0.015, feel);
+    }
+
+    /// Pan to put the entry in the middle of the view, keeping the zoom (zooming out only as far
+    /// as it takes to see all of it). Elsewhere than the folder on screen: framed there instead.
+    pub fn centre_on(&mut self, tree: &Node, abs: &[u32], feel: &Feel) {
+        let Some(scene) = &self.scene else { return };
+        let r = abs.strip_prefix(&scene.root[..]).and_then(|rel| tree.at(&scene.root).and_then(|n| treemap::locate(n, scene.world, rel, self.cushion())));
+        let Some((r, _)) = r else {
+            self.frame_path(tree, abs, feel);
+            return;
+        };
+        if self.trans.is_some() {
+            self.finish_transition(feel);
+        }
+        self.focus = None;
+        let view = self.camera.destination();
+        let (w, h) = (view.w(), view.h());
+        let to = if r.w() > w * (1.0 - 2.0 * FRAME_PAD) || r.h() > h * (1.0 - 2.0 * FRAME_PAD) {
+            self.camera.framing(&r, FRAME_PAD)
+        } else {
+            let (cx, cy) = r.center();
+            camera::clamp_view(&self.camera.world(), DRect::new(cx - w / 2.0, cy - h / 2.0, cx + w / 2.0, cy + h / 2.0))
+        };
+        self.camera.fly_to(to, feel);
+    }
+
     /// Animate to frame an entry (path from the scan root), changing folder first if it isn't
     /// inside the one on screen.
     pub fn frame_path(&mut self, tree: &Node, abs: &[u32], feel: &Feel) {
+        self.frame_padded(tree, abs, FRAME_PAD, feel);
+    }
+
+    fn frame_padded(&mut self, tree: &Node, abs: &[u32], pad: f64, feel: &Feel) {
         if self.scene.is_none() {
             return;
         }
         if self.trans.is_some() {
             self.finish_transition(feel);
         }
+        self.focus = None;
         let scene = self.scene.as_ref().unwrap();
         if abs.starts_with(&scene.root) {
             let Some(root) = tree.at(&scene.root) else { return };
             let cushion = self.cushion();
             if let Some((r, _)) = treemap::locate(root, scene.world, &abs[scene.root.len()..], cushion) {
-                self.camera.frame(&r, FRAME_PAD, feel);
+                self.camera.frame(&r, pad, feel);
             }
         } else {
             let common = abs.iter().zip(&scene.root).take_while(|(a, b)| a == b).count();
@@ -547,6 +649,7 @@ impl MapView {
         if self.trans.is_some() {
             self.finish_transition(feel);
         }
+        self.focus = None;
         let Some(scene) = &mut self.scene else { return };
         let Some(root) = tree.at(&scene.root) else { return };
         let zoom = self.camera.zoom();
@@ -581,6 +684,7 @@ impl MapView {
         if self.trans.is_some() {
             self.finish_transition(feel);
         }
+        self.focus = None;
         let Some(scene) = &self.scene else { return };
         if scene.root.is_empty() {
             self.camera.reset(feel);
@@ -589,50 +693,61 @@ impl MapView {
         }
     }
 
-    pub fn back(&mut self, feel: &Feel) {
-        self.commit_now();
+    pub fn back(&mut self, tree: &Node, feel: &Feel) {
+        self.commit_now(tree);
         if self.cursor > 0 {
             self.cursor -= 1;
-            self.go(self.history[self.cursor].clone(), feel);
+            self.go(tree, self.history[self.cursor].clone(), feel);
         }
     }
 
-    pub fn forward(&mut self, feel: &Feel) {
-        self.commit_now();
+    pub fn forward(&mut self, tree: &Node, feel: &Feel) {
+        self.commit_now(tree);
         if self.cursor + 1 < self.history.len() {
             self.cursor += 1;
-            self.go(self.history[self.cursor].clone(), feel);
+            self.go(tree, self.history[self.cursor].clone(), feel);
         }
     }
 
-    fn go(&mut self, e: Entry, feel: &Feel) {
+    /// Go to a place in the history. Where the map has changed shape since, the part of the layout
+    /// it showed would be somewhere else, so the item looked at there is found again instead.
+    fn go(&mut self, tree: &Node, e: Entry, feel: &Feel) {
         if self.trans.is_some() {
             self.finish_transition(feel);
         }
+        self.focus = None;
         let Some(scene) = &self.scene else { return };
+        let vp = self.camera.viewport();
         if e.root == scene.root {
-            let to = camera::clamp_view(&scene.world, camera::absolute(&scene.world, &e.view));
+            let to = match &e.focus {
+                Some(f) if e.world != scene.world => self.place_focus(tree, f, &e.root, scene.world, vp),
+                _ => camera::clamp_view(&scene.world, camera::absolute(&scene.world, &e.view)),
+            };
             self.camera.fly_to(to, feel);
         } else {
             self.root_request = Some(e.root.clone());
-            self.after = Some(After::View(e.view));
+            self.after = Some(match e.focus {
+                Some(f) if e.world != DRect::from_size(vp.0, vp.1) => After::Focus(f),
+                _ => After::View(e.view),
+            });
         }
     }
 
     fn current_entry(&self) -> Option<Entry> {
         let s = self.scene.as_ref()?;
-        Some(Entry { root: s.root.clone(), view: camera::relative(&s.world, &self.camera.view()) })
+        Some(Entry { root: s.root.clone(), view: camera::relative(&s.world, &self.camera.view()), world: s.world, focus: None })
     }
 
     /// Record where we are if it's somewhere new.
-    fn commit_now(&mut self) {
-        if self.trans.is_some() || self.camera.is_moving() {
+    fn commit_now(&mut self, tree: &Node) {
+        if self.trans.is_some() || self.camera.is_moving() || self.pending.is_some() {
             return;
         }
-        let Some(e) = self.current_entry() else { return };
+        let Some(mut e) = self.current_entry() else { return };
         if self.history.get(self.cursor).is_some_and(|h| h.same(&e)) {
             return;
         }
+        e.focus = Some(self.note_focus(tree));
         if !self.history.is_empty() {
             self.history.truncate(self.cursor + 1);
         }
@@ -645,6 +760,97 @@ impl MapView {
 
     fn cushion(&self) -> Cushion {
         self.paint.as_ref().map(|p| p.cushion).unwrap_or(Cushion { height: 0.38, scale: 0.91 })
+    }
+
+    // ---------- keeping the focus ----------
+
+    /// What the view is looking at (noting it now if it isn't noted yet).
+    fn focus_for(&mut self, tree: &Node) -> Focus {
+        if self.focus.is_none() {
+            self.focus = Some(self.note_focus(tree));
+        }
+        self.focus.clone().unwrap()
+    }
+
+    /// The item the view is looking at now, by `focus::Source` order: the pinned item, the
+    /// selection or the tile zoomed towards while they are the subject of the view, otherwise
+    /// the item in the middle of the view (the smallest one there of a fair size on screen, so
+    /// what's around it comes along). Fully zoomed out, the whole folder.
+    fn note_focus(&self, tree: &Node) -> Focus {
+        let Some(s) = &self.scene else { return Focus::Whole };
+        let Some(root) = tree.at(&s.root) else { return Focus::Whole };
+        let view = self.camera.destination();
+        let vp = self.camera.viewport();
+        let rect_of = |abs: &[u32]| -> Option<DRect> {
+            let rel = abs.strip_prefix(&s.root[..]).filter(|r| !r.is_empty())?;
+            let a = treemap::ancestors(root, s.world, rel);
+            (a.len() == rel.len() + 1).then(|| *a.last().unwrap())
+        };
+        let try_note = |p: &Option<Vec<u32>>, src: Source| p.as_ref().and_then(|p| focus::note(p.clone(), &rect_of(p)?, &view, vp, src));
+        if let Some(f) = try_note(&self.focus_pin, Source::Pinned) {
+            return f;
+        }
+        if s.world.w() / view.w() < 1.02 && s.world.h() / view.h() < 1.02 {
+            return Focus::Whole;
+        }
+        for (p, src) in [(&self.focus_sel, Source::Selected), (&self.zoom_focus, Source::Zoomed)] {
+            if let Some(f) = try_note(p, src) {
+                return f;
+            }
+        }
+        let (cx, cy) = view.center();
+        let unit = view.w() / vp.0.max(1.0);
+        let Some((rel, _)) = HitCache::default().hit(root, s.world, cx, cy, Detail { unit }, Some(&self.memo)) else { return Focus::Whole };
+        if rel.is_empty() {
+            return Focus::Whole;
+        }
+        let rects = treemap::ancestors(root, s.world, &rel);
+        let pick = (1..rects.len())
+            .rev()
+            .find(|&k| {
+                let r = focus::on_screen(&view, vp, &rects[k]);
+                r.w().min(r.h()) >= 32.0
+            })
+            .unwrap_or(rects.len() - 1);
+        let mut abs = s.root.clone();
+        abs.extend_from_slice(&rel[..pick]);
+        focus::note(abs, &rects[pick], &view, vp, Source::Centre).unwrap_or(Focus::Whole)
+    }
+
+    /// The view of folder `root` laid out in `world` that shows `focus` as it was noted, on a
+    /// viewport of `vp`. An item that's gone (deleted, filtered out) falls back to the nearest
+    /// folder above it that's still there, shown whole.
+    fn place_focus(&self, tree: &Node, focus: &Focus, root: &[u32], world: DRect, vp: (f64, f64)) -> DRect {
+        let Focus::Item { path, area, at, whole } = focus else { return world };
+        let Some(node) = tree.at(root) else { return world };
+        let Some(rel) = path.strip_prefix(root) else { return world };
+        let mut rel = rel.to_vec();
+        let gone = node.at(&rel).is_none();
+        while !rel.is_empty() && node.at(&rel).is_none() {
+            rel.pop();
+        }
+        if rel.is_empty() {
+            return world;
+        }
+        let rects = treemap::ancestors(node, world, &rel);
+        if rects.len() != rel.len() + 1 {
+            return world;
+        }
+        let f = Focus::Item { path: path.clone(), area: *area, at: *at, whole: *whole || gone };
+        focus::place(rects.last().unwrap(), &f, &world, vp)
+    }
+
+    /// Put the new layout for the map's new size on screen at `view`, the old one fading out.
+    fn swap_in(&mut self, view: DRect, feel: &Feel) {
+        let Some((new, _)) = self.pending.take() else { return };
+        let old_view = self.camera.view();
+        let world = new.world;
+        let old = self.scene.replace(new);
+        self.camera.relayout(world, view);
+        self.resize_since = None;
+        self.hover = None;
+        self.hover_prev = None;
+        self.fade = old.filter(|_| feel.smooth).map(|old| Fade { old, old_view, new_view: view, t: 0.0 });
     }
 
     // ---------- per frame ----------
@@ -667,32 +873,51 @@ impl MapView {
             return;
         }
 
-        // Window resized: once it settles, lay the folder out again for the new shape.
-        if let Some(s) = &self.scene {
-            let changed = (s.world.w() - size.0).abs() > 0.5 || (s.world.h() - size.1).abs() > 0.5;
-            if changed {
-                let since = *self.resize_since.get_or_insert(now);
-                if now.duration_since(since).as_millis() >= 150 || !recently_drawn {
-                    self.resize_since = None;
-                    self.finish_transition(feel);
-                    let world = DRect::from_size(size.0, size.1);
-                    let s = self.scene.as_mut().unwrap();
-                    s.world = world;
-                    s.hits.clear();
-                    s.base_job = None;
-                    s.detail_job = None;
-                    self.camera.rebase(world, size);
-                } else {
-                    ctx.request_repaint_after(std::time::Duration::from_millis(160));
+        // The map changed size (window resized, a panel opened or closed, the map moved between
+        // Storage Analysis and the Files dock). At once: the item being looked at stays the same
+        // size in the same place, the old layout scaled to the new shape. Once the size has
+        // settled: the folder is laid out again for the new shape, and the item found in it and
+        // shown the same way (see `focus`). Only the layout is redone; nothing is read from disk.
+        if self.scene.is_some() {
+            let vp = self.camera.viewport();
+            if (vp.0 - size.0).abs() > 0.5 || (vp.1 - size.1).abs() > 0.5 {
+                self.finish_transition(feel);
+                self.fade = None;
+                self.pending = None;
+                self.resize_since = Some(now);
+                let focus = self.focus_for(tree);
+                let s = self.scene.as_ref().unwrap();
+                let view = self.place_focus(tree, &focus, &s.root, s.world, size);
+                self.camera.reshape(size, view);
+            }
+            let s = self.scene.as_ref().unwrap();
+            if (s.world.w() - size.0).abs() > 0.5 || (s.world.h() - size.1).abs() > 0.5 {
+                if self.pending.is_none() {
+                    let since = *self.resize_since.get_or_insert(now);
+                    // Not on screen lately (another workspace, the sunburst): no need to wait.
+                    if now.duration_since(since).as_millis() >= 150 || !recently_drawn {
+                        let root = s.root.clone();
+                        let id = self.id();
+                        self.pending = Some((Scene::new(id, root, DRect::from_size(size.0, size.1)), now));
+                        ctx.request_repaint();
+                    } else {
+                        ctx.request_repaint_after(std::time::Duration::from_millis(160));
+                    }
                 }
             } else {
                 self.resize_since = None;
+                self.pending = None;
             }
         }
 
         if self.scene.as_ref().is_some_and(|s| s.root == root) {
             return;
         }
+        // Another folder: what was being looked at in this one doesn't carry over.
+        self.pending = None;
+        self.fade = None;
+        self.focus = None;
+        self.zoom_focus = None;
         let world = DRect::from_size(size.0, size.1);
         let id = self.id();
         let new = Scene::new(id, root.to_vec(), world);
@@ -712,6 +937,7 @@ impl MapView {
             if let Some((rf, _)) = tree.at(&old.root).and_then(|n| treemap::locate(n, old.world, &root[old.root.len()..], cushion)) {
                 let v = match &after {
                     Some(After::View(v)) => *v,
+                    Some(After::Focus(f)) => camera::relative(&world, &self.place_focus(tree, f, root, world, size)),
                     _ => DRect::new(0.0, 0.0, 1.0, 1.0),
                 };
                 let from = self.camera.view();
@@ -725,6 +951,7 @@ impl MapView {
                 let mut cam = Camera::new(world, size);
                 let to = match &after {
                     Some(After::View(v)) => camera::clamp_view(&world, camera::absolute(&world, v)),
+                    Some(After::Focus(f)) => self.place_focus(tree, f, root, world, size),
                     Some(After::Frame(p)) if p.starts_with(root) => tree
                         .at(root)
                         .and_then(|n| treemap::locate(n, world, &p[root.len()..], cushion))
@@ -770,6 +997,11 @@ impl MapView {
                 self.camera.fly_to(camera::clamp_view(&w, camera::absolute(&w, &v)), feel);
             }
             Some(After::Frame(p)) => self.frame_path(tree, &p, feel),
+            Some(After::Focus(f)) => {
+                let Some(s) = &self.scene else { return };
+                let to = self.place_focus(tree, &f, &s.root.clone(), s.world, self.camera.viewport());
+                self.camera.fly_to(to, feel);
+            }
             None => {}
         }
     }
@@ -830,17 +1062,40 @@ impl MapView {
         if animating || self.dragging {
             self.last_motion = now;
         } else if now.duration_since(self.last_motion).as_secs_f64() > 0.45 {
-            self.commit_now();
+            self.commit_now(tree);
+        }
+        if let Some(f) = &mut self.fade {
+            f.t = (f.t + dt * feel.speed.max(0.1) / FADE_SECS).min(1.0);
+            animating = true;
+            if f.t >= 1.0 {
+                self.fade = None;
+            }
         }
         self.label_fade = (self.label_fade + dt as f32 / 0.25).min(1.0);
         self.last_dt = dt as f32;
 
         // Builds.
         self.poll(&ctx);
-        let draws = self.plan(bounds);
         let raster = !self.backend.is_gpu();
+        // The new layout for a new size: build the tiles for the view it will show, and swap it
+        // in once they're ready (until then the old layout stays up, scaled).
+        if self.pending.is_some() {
+            let focus = self.focus_for(tree);
+            let (world, root) = self.pending.as_ref().map(|(p, _)| (p.world, p.root.clone())).unwrap();
+            let target = self.place_focus(tree, &focus, &root, world, self.camera.viewport());
+            self.want(2, &target, bounds_px, ppp, tree, raster);
+            let (p, since) = self.pending.as_ref().unwrap();
+            let built = p.base_job.is_none() && p.detail_job.is_none();
+            if p.base.is_some() && (built || since.elapsed().as_secs_f64() > 1.0) {
+                self.swap_in(target, feel);
+                animating = true;
+            }
+        }
+        let draws = self.plan(bounds);
         for (which, view, _, _) in &draws {
-            self.want(*which, view, bounds_px, ppp, tree, raster);
+            if *which < 2 {
+                self.want(*which, view, bounds_px, ppp, tree, raster);
+            }
         }
 
         // Hover and the pointer light.
@@ -903,16 +1158,37 @@ impl MapView {
         self.scene.iter().chain(self.trans.as_ref().map(|t| &t.old))
     }
 
+    /// Scene 0 is the one on screen, 1 the old one of a drill animation, 2 the new layout being
+    /// built for a new size, 3 the old layout fading out after it.
     fn scene_mut(&mut self, which: usize) -> Option<&mut Scene> {
-        if which == 0 { self.scene.as_mut() } else { self.trans.as_mut().map(|t| &mut t.old) }
+        match which {
+            0 => self.scene.as_mut(),
+            1 => self.trans.as_mut().map(|t| &mut t.old),
+            2 => self.pending.as_mut().map(|p| &mut p.0),
+            _ => self.fade.as_mut().map(|f| &mut f.old),
+        }
     }
 
     fn scene_ref(&self, which: usize) -> Option<&Scene> {
-        if which == 0 { self.scene.as_ref() } else { self.trans.as_ref().map(|t| &t.old) }
+        match which {
+            0 => self.scene.as_ref(),
+            1 => self.trans.as_ref().map(|t| &t.old),
+            2 => self.pending.as_ref().map(|p| &p.0),
+            _ => self.fade.as_ref().map(|f| &f.old),
+        }
     }
 
-    /// What to draw this frame: (scene: 0 current / 1 transition's old one, its view, alpha, clip).
+    /// What to draw this frame: (scene, as numbered for `scene_ref`; its view, alpha, clip).
     fn plan(&self, bounds: Rect) -> Vec<(usize, DRect, f32, Rect)> {
+        let mut out = self.plan_scenes(bounds);
+        if let Some(f) = &self.fade {
+            let v = camera::absolute(&f.old_view, &camera::relative(&f.new_view, &self.camera.view()));
+            out.push((3, v, (1.0 - camera::ease(f.t)) as f32, bounds));
+        }
+        out
+    }
+
+    fn plan_scenes(&self, bounds: Rect) -> Vec<(usize, DRect, f32, Rect)> {
         let Some(scene) = &self.scene else { return Vec::new() };
         let Some(t) = &self.trans else {
             return vec![(0, self.camera.view(), 1.0, bounds)];
@@ -944,7 +1220,7 @@ impl MapView {
         while let Ok(b) = self.rx.try_recv() {
             let Built { scene, kind, mut set, millis } = b;
             let mut wanted = false;
-            for which in [0, 1] {
+            for which in [0, 1, 2] {
                 let Some(s) = self.scene_mut(which) else { continue };
                 if s.id != scene {
                     continue;
@@ -1058,6 +1334,14 @@ impl MapView {
     pub fn locate(&self, tree: &Node, rel: &[u32]) -> Option<DRect> {
         let s = self.scene.as_ref()?;
         treemap::locate(tree.at(&s.root)?, s.world, rel, self.cushion()).map(|r| r.0)
+    }
+
+    /// Where an entry (path from the scan root) is on screen, if it's in the folder on screen.
+    pub fn screen_rect_of(&self, tree: &Node, bounds: Rect, abs: &[u32]) -> Option<Rect> {
+        let s = self.scene.as_ref()?;
+        let rel = abs.strip_prefix(&s.root[..])?;
+        let a = treemap::ancestors(tree.at(&s.root)?, s.world, rel);
+        (a.len() == rel.len() + 1).then(|| self.to_screen(bounds, a.last().unwrap()))
     }
 
     pub fn root(&self) -> Option<&[u32]> {

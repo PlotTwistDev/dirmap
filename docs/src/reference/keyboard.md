@@ -100,6 +100,7 @@ In Storage Analysis, when the treemap is showing (not the sunburst), the cursor 
 | **Home** | **Home** | Whole map: back to the complete scan. |
 | **Alt+←** | **⌥←** | Back to the previous place. |
 | **Alt+→** | **⌥→** | Forward again. |
+| **← / →** | **← / →** | Previous / next page (or sheet, or slide) of the selected document tile. |
 
 ### File manager
 

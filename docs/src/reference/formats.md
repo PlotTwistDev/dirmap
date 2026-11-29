@@ -24,7 +24,7 @@ for the settings.
 | WebP image | `.webp` | The picture; channels one by one | image |
 | JPEG XL image | `.jxl` | The picture; channels one by one | jxl-oxide |
 | JPEG 2000 image | `.jp2` `.j2k` `.j2c` `.jpc` `.jpf` `.jpg2` | The picture; channels one by one | hayro-jpeg2000 |
-| TIFF image | `.tif` `.tiff` | The picture; channels one by one | image |
+| TIFF image | `.tif` `.tiff` | The picture; channels one by one; on map tiles, each page of a multi-page TIFF | image, tiff |
 | BMP image | `.bmp` | The picture; channels one by one | image |
 | Targa image | `.tga` | The picture; channels one by one | image |
 | Windows icon | `.ico` | The picture; channels one by one | image |
@@ -58,21 +58,23 @@ for the settings.
 | Swift module | `.swiftmodule` `.swiftinterface` | Platform, deployment target, architectures, Swift version and size per architecture; the API as a searchable outline and the interface as Swift (a prebuilt module's from the SDK) | Filescape |
 | DICOM medical image | `.dcm` `.dicom` | The scan (uncompressed, RLE, JPEG including 12-bit, JPEG-LS or JPEG 2000) in its window, and what kind of scan it is; patient details are never shown | Filescape (craft-jpeg for 12-bit JPEG) |
 | Disk image | `.iso` `.img` `.dmg` `.vhd` `.vhdx` `.avhdx` `.vmdk` `.qcow2` `.qcow` `.vdi` `.wim` `.esd` | A disc's files and folders with sizes (ISO 9660 and UDF); a Mac disk image's files (DMG); a virtual disk's size, type and partitions; a Windows image's editions | Filescape; DMG files through the system on a Mac, or 7-Zip |
+| Apple Core Image colour cube (LUT) | `.scube` | A test picture before and after the colour change, slices through the cube, and Export as .cube | Filescape |
 | FITS astronomy image | `.fits` `.fit` `.fts` | The first picture, stretched so faint detail shows, with the object, telescope and exposure | Filescape |
 | Map data (GeoJSON, GPX, KML) | `.geojson` `.gpx` `.kml` `.kmz` | The shapes, tracks and places drawn (no map behind them), with distance, climb and times for tracks | Filescape |
 | MIDI music | `.mid` `.midi` `.kar` | A piano roll, with tempo and instruments | midly |
-| PDF document | `.pdf` | Every page | hayro (the system for protected PDFs) |
+| PDF document | `.pdf` | Every page, in the pane and on map tiles | hayro (the system for protected PDFs) |
 | Word document | `.docx` `.docm` `.dotx` | Formatted text: headings, lists, tables | Filescape |
-| Spreadsheet | `.xlsx` `.xlsm` `.xlsb` `.xls` `.xltx` `.xltm` `.ods` `.ots` | Each sheet's cells, as last saved | calamine |
+| Spreadsheet | `.xlsx` `.xlsm` `.xlsb` `.xls` `.xltx` `.xltm` `.ods` `.ots` | Each sheet's cells, as last saved; on map tiles, a sheet at a time | calamine |
 | OpenDocument text | `.odt` `.ott` | Formatted text: headings, lists, tables | Filescape |
-| PowerPoint presentation | `.pptx` `.pptm` `.ppsx` `.potx` | Each slide's title and points | Filescape |
-| OpenDocument presentation | `.odp` `.otp` | Each slide's title and points | Filescape |
+| PowerPoint presentation | `.pptx` `.pptm` `.ppsx` `.potx` | Each slide's title and points; on map tiles, a slide at a time | Filescape |
+| OpenDocument presentation | `.odp` `.otp` | Each slide's title and points; on map tiles, a slide at a time | Filescape |
 | EPUB book | `.epub` | Chapters, formatted; the cover in Icons view | Filescape |
 | Email message | `.eml` `.emlx` | Sender, recipients, date, the text (HTML as plain text, nothing loaded) and a list of attachments | Filescape |
 | Mailbox | `.mbox` `.mbx` | A list of the messages: date, sender and subject | Filescape |
 | Contact cards (vCard) | `.vcf` `.vcard` | A contact card, or a list of contacts | Filescape |
 | Calendar (iCalendar) | `.ics` `.ical` `.ifb` | An event's time, place and details, or a list of events and to-dos | Filescape |
 | Archives | `.zip` `.7z` `.rar` `.tar` `.tar.gz` `.tgz` `.tar.xz` `.txz` `.tar.bz2` `.tbz2` `.tar.zst` `.tzst` | A tree of what's inside, with sizes and how much was saved | Filescape (zip, sevenz-rust2, tar); RAR through 7-Zip, bsdtar or unar on the computer |
+| Comic book (zip) | `.cbz` | Its pages, on map tiles: the first page, and arrows to turn the rest | Filescape (zip, image) |
 | Compressed files | `.gz` `.xz` `.bz2` `.zst` | Not shown inside; **Extract** unpacks the file beside the original | Filescape (flate2, lzma-rust2, bzip2, ruzstd) |
 
 <!-- END GENERATED -->

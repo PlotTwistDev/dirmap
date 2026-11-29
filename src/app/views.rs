@@ -571,7 +571,7 @@ impl App {
                 let g = ui.fonts_mut(|f| f.layout_job(job));
                 p.galley(pos2(cell.center().x, pic.bottom() + 6.0), g, tc);
                 let pinned = e.is_dir && favourites.iter().any(|g| g.items.iter().any(|f| f.path == path));
-                let ic = ItemCtx { t, l, dir, sizes, two: two_panes, can_paste, marks, apps, open };
+                let ic = ItemCtx { t, l, dir, sizes, two: two_panes, can_paste, marks, apps, open, grab: None };
                 let resp = resp.on_hover_text_at_pointer(e.name.to_string());
                 item_actions(ui, resp, i, &ic, pinned, picks, &mut drops);
             }

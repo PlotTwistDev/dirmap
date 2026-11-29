@@ -31,8 +31,11 @@ pub(super) fn stamp(size: u64, modified: i64) -> u64 {
 /// picture saved with them), and videos, PDFs and sound (album covers) where the system can make
 /// a picture of them.
 pub(super) fn wants_thumb(name: &str) -> bool {
+    if crate::pages::is_comic(name) {
+        return true;
+    }
     match preview::kind_of(name) {
-        Kind::Image | Kind::LinearImage | Kind::Drawing | Kind::Font | Kind::Raw | Kind::Psd | Kind::Doc | Kind::Saved | Kind::Science | Kind::Media(_) => true,
+        Kind::Image | Kind::LinearImage | Kind::Drawing | Kind::Font | Kind::Raw | Kind::Psd | Kind::Doc | Kind::Saved | Kind::Science | Kind::Lut | Kind::Media(_) => true,
         Kind::Midi | Kind::Model | Kind::Map | Kind::Splat => crate::thumbcache::rich(),
         Kind::Cad => crate::thumbcache::rich() && name.to_ascii_lowercase().ends_with(".dxf"),
         _ => false,
@@ -367,6 +370,13 @@ fn picture(job: &Job, config: Config, kind: Kind, name: &str) -> Option<Decoded>
         job.path.clone()
     };
     let max = config.max;
+    // A comic book: its first page.
+    if crate::pages::is_comic(name) {
+        return match crate::pages::open(&local).ok()?.draw(0, max).ok()? {
+            crate::pages::Shown::Picture(p) => Some(Decoded::Image(egui::ColorImage::from_rgba_unmultiplied(p.size, &p.rgba))),
+            crate::pages::Shown::Text(_) => None,
+        };
+    }
     match kind {
         Kind::Media(crate::media::Media::Video) => crate::video::poster(&local, max).ok().map(|(w, h, rgba)| Decoded::Image(egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba))),
         Kind::Media(_) => crate::media::thumbnail(&local, max).ok().map(|(w, h, rgba)| Decoded::Image(egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba))),
@@ -397,6 +407,11 @@ fn picture(job: &Job, config: Config, kind: Kind, name: &str) -> Option<Decoded>
             let img = if img.width() > max || img.height() > max { img.thumbnail(max, max) } else { img };
             let rgba = img.to_rgba8();
             Decoded::Image(egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], &rgba))
+        }),
+        // The "after" half of the preview: what the effect does to the test picture.
+        Kind::Lut => crate::lutfile::read(&local).ok().map(|lut| {
+            let (w, h, px) = lut.after(max.min(384) as usize);
+            Decoded::Image(egui::ColorImage::from_rgba_unmultiplied([w, h], &px))
         }),
         Kind::Saved => crate::savedpic::read(&local).ok().and_then(|s| s.picture).map(|img| {
             let img = if img.width() > max || img.height() > max { img.thumbnail(max, max) } else { img };

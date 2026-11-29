@@ -98,19 +98,32 @@ impl Camera {
         self.flight.is_some() || self.zoom_gap != 0.0 || self.zoom_vel != 0.0 || self.glide != (0.0, 0.0)
     }
 
-    /// Replace the world (the map was laid out again, e.g. after a resize), keeping the same
-    /// part of it on screen.
-    pub fn rebase(&mut self, world: DRect, vp: (f64, f64)) {
-        let map = |r: DRect| relative(&self.world, &r);
-        let view = map(self.view);
-        let flight = self.flight.map(|f| Flight { from: map(f.from), to: map(f.to), ..f });
-        self.world = world;
-        self.vp = vp;
-        self.view = absolute(&world, &view);
-        self.flight = flight.map(|f| Flight { from: absolute(&world, &f.from), to: absolute(&world, &f.to), ..f });
-        if self.flight.is_none() {
-            self.fit_aspect();
+    /// The viewport changed size: show `view` (of the same world) in it. A framed flight lands
+    /// first and a glide stops; a wheel zoom in progress carries on, its anchor moved with the
+    /// viewport.
+    pub fn reshape(&mut self, vp: (f64, f64), view: DRect) {
+        let (ox, oy) = self.vp;
+        if ox > 0.0 && oy > 0.0 {
+            self.anchor = (self.anchor.0 / ox * vp.0, self.anchor.1 / oy * vp.1);
         }
+        self.vp = vp;
+        self.flight = None;
+        self.glide = (0.0, 0.0);
+        self.view = view;
+    }
+
+    /// The map was laid out again into `world`: show `view` of it. A wheel zoom in progress
+    /// carries on (it works in screen terms, so it means the same in the new layout).
+    pub fn relayout(&mut self, world: DRect, view: DRect) {
+        self.world = world;
+        self.flight = None;
+        self.glide = (0.0, 0.0);
+        self.view = view;
+    }
+
+    /// Where a framed flight in progress is heading (the view itself when there's none).
+    pub fn destination(&self) -> DRect {
+        self.flight.map(|f| f.to).unwrap_or(self.view)
     }
 
     /// Jump straight to `view` (no animation), stopping any motion.
@@ -619,14 +632,16 @@ mod tests {
     }
 
     #[test]
-    fn rebase_keeps_the_same_part_on_screen() {
+    fn a_zoom_in_progress_survives_a_new_layout() {
         let feel = Feel::default();
         let mut c = cam();
         c.zoom_by(NOTCH * 4.0, (300.0, 300.0), &feel);
+        c.update(1.0 / 60.0, &feel);
+        let v = c.view();
+        c.reshape((600.0, 400.0), v);
+        c.relayout(DRect::from_size(600.0, 400.0), DRect::new(10.0, 10.0, 70.0, 50.0));
+        assert!(c.is_moving(), "the wheel zoom carries on");
         run(&mut c, 1.0, 1.0 / 60.0, &feel);
-        let rel = relative(&c.world(), &c.view());
-        c.rebase(DRect::from_size(1500.0, 1000.0), (1500.0, 1000.0));
-        let rel2 = relative(&c.world(), &c.view());
-        assert!((rel.x0 - rel2.x0).abs() < 1e-9 && (rel.y1 - rel2.y1).abs() < 1e-9);
+        assert!(c.world().contains_rect(&c.view()));
     }
 }

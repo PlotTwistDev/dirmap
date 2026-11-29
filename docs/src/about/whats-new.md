@@ -1,8 +1,34 @@
 # What's new
 
+## Next version
+
+Not released yet.
+
+### Colour cubes
+
+- Apple Core Image colour cubes (`.scube`), the look-up tables behind effects such as Noir,
+  Chrome and Instant, preview as a test picture before and after, with slices through the cube,
+  and **Export as .cube** saves one as a standard LUT for video and photo apps. See
+  [Quick Look and the preview pane](../views/file-manager.md#quick-look-and-the-preview-pane).
+
 ## Version 0.3.0
 
 Released 28 November 2026.
+
+### Page through documents on the map
+
+- A PDF's tile on the treemap now has its own page arrows and counter: point at it (or select it)
+  and click **‹** **›**, press **←** **→**, hold **Shift** and turn the wheel, or click the counter
+  to type a page. Each tile keeps its own page, so several documents can be compared side by side,
+  and the pages stay put while you zoom, pan, resize or switch between Files and Storage
+  Analysis. Pages are drawn at the size the tile is shown, sharp enough to read when you zoom in.
+  See [Turning pages on a tile](../views/treemap.md#turning-pages-on-a-tile).
+- Pages turn on the tiles of multi-page TIFFs and comic books (`.cbz`, which now show their
+  first page on tiles and in Icons view too), and sheets and slides turn on spreadsheet and
+  presentation tiles, shown as text.
+- A document tile's **⋯** menu shows its page in the preview pane, keeps the tile and the pane
+  in step if you like (off by default, so they can show different pages), goes back to the first
+  page, opens the file or Quick Looks it at that page.
 
 ### Ask AI in Files
 
