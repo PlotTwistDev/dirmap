@@ -10,12 +10,13 @@ routes = [
   { pattern = "dl.filescape.app", custom_domain = true },
 ]
 
-# Download statistics. Created with `wrangler d1 create filescape-downloads` (SETUP.md step 9b);
-# paste the ID it prints here.
+# Download statistics. Created with `wrangler d1 create filescape-downloads` (SETUP.md step 9b).
+# The ID isn't a secret (only the Cloudflare account can use it); it's here so the release
+# workflow can deploy this Worker.
 [[d1_databases]]
 binding = "DB"
 database_name = "filescape-downloads"
-database_id = "REPLACE-WITH-THE-ID-FROM-wrangler-d1-create"
+database_id = "412dc5e2-b8b7-4ddd-bed5-8a8168cca50e"
 migrations_dir = "migrations"
 
 # Read only: to check that latest/<file> is the same file as <version>/<file>, so the version

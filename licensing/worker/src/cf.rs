@@ -98,7 +98,8 @@ fn config(env: &Env) -> std::result::Result<Config, String> {
         (Some(account_id), Some(token)) => Some(AnalyticsConfig { account_id, token, bucket: opt(env, "DOWNLOADS_BUCKET").unwrap_or_else(|| "filescape-downloads".into()) }),
         _ => None,
     };
-    Ok(Config { signer, serial_key, paddle, mail, access, dev: opt(env, "DEV").is_some_and(|d| d == "1"), hosts, contact, admin_owners, analytics })
+    let release_token = opt(env, "RELEASE_TOKEN").map(|t| t.trim().to_string()).filter(|t| t.len() >= 32);
+    Ok(Config { signer, serial_key, paddle, mail, access, dev: opt(env, "DEV").is_some_and(|d| d == "1"), hosts, contact, admin_owners, analytics, release_token })
 }
 
 #[event(fetch)]

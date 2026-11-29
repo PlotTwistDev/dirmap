@@ -102,7 +102,8 @@ pub async fn route<D: Db, N: Net>(cx: &Ctx<'_, D, N>, req: &Req, path: &str) -> 
             resp.headers.push(("cache-control".into(), "public, max-age=300".into()));
             Ok(resp)
         }
-        (_, "/v1/activate" | "/v1/offline" | "/v1/validate" | "/v1/deactivate" | "/v1/paddle" | "/v1/release" | "/v1/renew") => Ok(Resp::text(405, "Method not allowed.")),
+        ("POST", "/v1/admin/release") => publish_release(cx, req).await,
+        (_, "/v1/activate" | "/v1/offline" | "/v1/validate" | "/v1/deactivate" | "/v1/paddle" | "/v1/release" | "/v1/renew" | "/v1/admin/release") => Ok(Resp::text(405, "Method not allowed.")),
         _ => Ok(Resp::text(404, "Not found.")),
     }
 }
@@ -122,4 +123,36 @@ async fn renew_link<D: Db, N: Net>(cx: &Ctx<'_, D, N>, b: &ByActivation) -> Resu
         }
         Err(e) => Ok(Resp::json(403, &serde_json::json!({ "error": "renewal_unavailable", "message": e.message() }))),
     }
+}
+
+/// `POST /v1/admin/release`: the release workflow announces a release, as the admin site's
+/// Releases form does (same fields, form-encoded: version, released_at, summary, notes_url, and
+/// `list_only=1` to add it to the download lists without announcing it). Needs
+/// `Authorization: Bearer <RELEASE_TOKEN>`; without that secret set the endpoint doesn't exist.
+async fn publish_release<D: Db, N: Net>(cx: &Ctx<'_, D, N>, req: &Req) -> Result<Resp, String> {
+    let Some(token) = cx.cfg.release_token.as_deref() else { return Ok(Resp::text(404, "Not found.")) };
+    let given = req.header("authorization").and_then(|h| h.strip_prefix("Bearer ").map(|t| t.trim().to_string())).unwrap_or_default();
+    if !same(given.as_bytes(), token.as_bytes()) {
+        return Ok(Resp::json(401, &serde_json::json!({ "error": "unauthorized" })));
+    }
+    if req.body.len() > 16 * 1024 {
+        return Ok(Resp::text(413, "Too large."));
+    }
+    let form = crate::web::Form::parse(&String::from_utf8_lossy(&req.body));
+    let m = match crate::admin::release_from_form(&form, cx.now) {
+        Ok(m) => m,
+        Err(e) => return Ok(Resp::json(400, &serde_json::json!({ "error": "bad_release", "message": e }))),
+    };
+    let announced = !form.has("list_only");
+    if announced {
+        cx.set_latest_release(Some(&m), "release workflow").await?;
+    } else {
+        cx.add_release(&m, "release workflow").await?;
+    }
+    Ok(Resp::json(200, &serde_json::json!({ "ok": true, "version": m.version, "released_at": m.released_at, "announced": announced })))
+}
+
+/// Compares in time that doesn't depend on where the bytes first differ.
+fn same(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
 }

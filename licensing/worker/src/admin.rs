@@ -536,7 +536,7 @@ async fn activations<D: Db, N: Net>(cx: &Ctx<'_, D, N>, a: &A<'_>) -> Result<Res
 }
 
 /// The release from the Releases form, checked.
-fn release_from_form(form: &Form, now: i64) -> Result<ReleaseManifest, String> {
+pub(crate) fn release_from_form(form: &Form, now: i64) -> Result<ReleaseManifest, String> {
     let version = form.get("version").trim_start_matches(['v', 'V']).to_string();
     if release::version_key(&version).is_none() {
         return Err("The version must look like 0.3.0.".into());

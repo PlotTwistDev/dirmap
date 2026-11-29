@@ -287,9 +287,9 @@ point at dl.filescape.app after it exists):
    cd licensing/downloads
    npx wrangler@4 d1 create filescape-downloads
    ```
-   Copy the `database_id` it prints into `licensing/downloads/wrangler.toml` (replacing
-   `REPLACE-WITH-THE-ID-FROM-wrangler-d1-create`), and into `licensing/worker/wrangler.toml`,
-   where you also remove the `#` in front of the four `DL` lines. Then:
+   Put the `database_id` it prints into `licensing/downloads/wrangler.toml` and into the `DL`
+   lines of `licensing/worker/wrangler.toml` (both hold the current database's ID; it isn't a
+   secret, and the release workflow needs it to deploy). Then:
    ```
    npx wrangler@4 d1 migrations apply filescape-downloads --remote
    ```
@@ -369,6 +369,9 @@ to edit at release time. If you ever make a new signing key, add its public half
 
 ## 10b. Releasing a new version (the in-app update notice)
 
+Once step 10c is set up, only step 1 below is yours: the release workflow does steps 2 to 5 (and
+step 9's uploads) by itself. These are the steps it follows, for doing it by hand.
+
 Every copy of Filescape asks `https://api.filescape.app/v1/release` at launch. The Worker answers
 with the release set on the admin site's **Releases** page, signed with the same key as the
 licences, so there's no extra key or file to look after. Until a release is set there, the app
@@ -399,6 +402,57 @@ Announcing also adds the version to **All versions** on the same page, which is 
 download from at account.filescape.app/versions. **Hide** takes a pulled version off that list.
 To list a version released before the catalogue existed, fill in the form and press **Add to the
 download lists only** (it isn't announced), after uploading its files under `<version>/` in R2.
+
+## 10c. Automatic releases
+
+Once this is set up, a release is: merge the version bump (step 10b, 1), then start the release
+(**Actions > build > Run workflow**, Version `v0.4.0`, optionally a one-line summary; or push the
+tag). The workflow builds and tests everything, makes the GitHub release, and then its **publish**
+job runs `packaging/publish.sh`, which does steps 9 and 10b in order, each only after the one before
+it worked:
+
+1. uploads the seven files to R2 under `<version>/` and `latest/` (with `no-cache`) and checks
+   downloads.filescape.app serves them at the right sizes,
+2. applies new D1 migrations and deploys the downloads Worker, then the licence Worker, and checks
+   dl.filescape.app,
+3. deploys the website and waits until What's new shows the version,
+4. announces the release in the app (`POST api.filescape.app/v1/admin/release`, the same check as the
+   Releases page) with the build's release date and `filescape.app/whats-new#version-…` as notes.
+
+The run's summary lists each step. If one fails, nothing after it happens; fix it and use **Re-run
+failed jobs** (uploading again is harmless). Untick **Announce it in the app** to publish without
+the notice and announce later on the Releases page.
+
+**One-time setup** (about ten minutes):
+
+1. **A Cloudflare API token.** Dashboard > **My Profile > API Tokens > Create Token**, template
+   **Edit Cloudflare Workers**. Add the permissions **Account > D1 > Edit** and **Account >
+   Cloudflare Pages > Edit**. Under **Account Resources** pick your account only, under **Zone
+   Resources** only `filescape.app`. Create it and copy it.
+2. **Your account ID**: on the dashboard's home page, the account's **⋯** menu > **Copy account ID**
+   (or Workers & Pages, right-hand column).
+3. **A release token**, a long random password that lets the workflow announce releases and nothing
+   else. Make one and give it to the licence Worker:
+   ```
+   openssl rand -hex 32
+   cd licensing/worker
+   npx wrangler@4 secret put RELEASE_TOKEN
+   ```
+   (paste the value when asked). Until it's set, `/v1/admin/release` doesn't exist and the workflow
+   stops before announcing, telling you to use the Releases page.
+4. **GitHub**: the repository's **Settings > Environments > release** (the first publish run
+   creates it; or **New environment** named `release`). Under **Deployment branches and tags**
+   choose **Selected branches and tags** and add `main` and `v*`, so only releases from main can
+   use the secrets. Then **Add environment secret** three times: `CLOUDFLARE_API_TOKEN`,
+   `CLOUDFLARE_ACCOUNT_ID` and `RELEASE_TOKEN` (the same value as step 3).
+
+Keep the API token and release token in your password manager. If either leaks, roll the API token
+in Cloudflare and run `wrangler secret put RELEASE_TOKEN` with a new value, then update the GitHub
+secrets.
+
+By hand, on a computer where wrangler is signed in, the same script works on a folder with the seven
+files: `RELEASE_TOKEN=… packaging/publish.sh ~/Downloads/filescape-0.4.0` (leave `RELEASE_TOKEN` out
+to announce on the Releases page yourself).
 
 ## 11. Try a real purchase
 
