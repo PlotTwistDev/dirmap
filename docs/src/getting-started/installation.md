@@ -1,16 +1,26 @@
 # Installation and first launch
 
-Filescape needs no installer and nothing runs in the background. On Windows it is a folder with
-the program and the files its AI engine runs on; on Linux you can also install it as a package,
-so it shows up in your application menu.
+Nothing of Filescape's runs in the background. On Windows you can install it or run it from a
+folder; on Linux you can also install it as a package, so it shows up in your application menu.
 
 ## Windows
 
-1. Download `Filescape-windows.zip` and extract the `Filescape` folder in it anywhere, for example
-   to your Desktop or `C:\Tools`. Keep the files in it together: the `.dll` files beside
-   `Filescape.exe` are the AI engine for Ask AI and the Lab.
-2. Double-click `Filescape.exe` in that folder.
-3. If Windows SmartScreen warns about an unrecognised app, choose **More info**, then **Run anyway**.
+1. Download `Filescape-windows-setup.exe` and open it. It installs Filescape just for you, so it
+   doesn't ask for an administrator password, and adds it to the Start menu.
+2. If Windows SmartScreen warns about an unrecognised app, choose **More info**, then **Run anyway**.
+3. Leave **Launch Filescape** ticked on the last page, or start it from the Start menu later.
+
+It goes in `%LOCALAPPDATA%\Programs\Filescape`. To remove it, open **Settings > Apps > Installed
+apps**, find Filescape and choose **Uninstall**. Your settings and licence are kept, in case you
+install it again. To install a newer version, run its setup: it replaces the old one in place.
+
+**Portable copy.** If you'd rather not install anything, download `Filescape-windows.zip` instead
+and extract the `Filescape` folder in it anywhere, for example to a USB drive or `C:\Tools`, then
+double-click `Filescape.exe` in it. Keep the files in the folder together: the `.dll` files beside
+`Filescape.exe` are the AI engine for Ask AI and the Lab.
+
+**For administrators.** `Filescape-windows-setup.exe /ALLUSERS` installs it for everyone on the
+computer, in Program Files. Add `/VERYSILENT` to install without any windows.
 
 The first time it starts without administrator rights, Filescape asks whether to restart as
 administrator:

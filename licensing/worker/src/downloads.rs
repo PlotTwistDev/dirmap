@@ -49,7 +49,7 @@ pub const CHANNELS: &[(&str, &str)] = &[
 ];
 
 /// Download files, as the downloads Worker names them, for campaign links.
-pub const FILES: &[(&str, &str)] = &[("windows", "Windows"), ("macos", "macOS"), ("linux-appimage", "Linux AppImage"), ("linux-deb", "Linux .deb"), ("linux-rpm", "Linux .rpm"), ("linux", "Linux .tar.gz")];
+pub const FILES: &[(&str, &str)] = &[("windows", "Windows installer"), ("windows-portable", "Windows portable .zip"), ("macos", "macOS"), ("linux-appimage", "Linux AppImage"), ("linux-deb", "Linux .deb"), ("linux-rpm", "Linux .rpm"), ("linux", "Linux .tar.gz")];
 
 /// What the pages are filtered to. Days are `YYYY-MM-DD`, both included.
 #[derive(Debug, Clone, Default, PartialEq)]
