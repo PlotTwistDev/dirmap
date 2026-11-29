@@ -21,11 +21,13 @@ pub struct Look {
     pub pan: [f32; 2],
     /// Seconds into the shader.
     pub time: f32,
+    #[serde(default)]
+    pub wireframe: bool,
 }
 
 impl Default for Look {
     fn default() -> Self {
-        Look { shape: Shape::default(), lighting: Lighting::default(), yaw: Draw::YAW, pitch: Draw::PITCH, zoom: 1.0, pan: [0.0; 2], time: Draw::TIME }
+        Look { shape: Shape::default(), lighting: Lighting::default(), yaw: Draw::YAW, pitch: Draw::PITCH, zoom: 1.0, pan: [0.0; 2], time: Draw::TIME, wireframe: false }
     }
 }
 
@@ -40,9 +42,14 @@ impl Look {
         }
     }
 
-    /// The camera, object and light put back, keeping the time.
+    /// The camera, object and light put back, keeping the time and the wireframe.
     pub fn reset_view(&mut self) {
-        *self = Look { time: self.time, ..Look::default() };
+        *self = Look { time: self.time, wireframe: self.wireframe, ..Look::default() };
+    }
+
+    /// Whether the camera, object and light are as standard.
+    pub fn is_reset(&self) -> bool {
+        *self == Look { time: self.time, wireframe: self.wireframe, ..Look::default() }
     }
 
     pub fn draw(&self, view: View, size: [u32; 2]) -> Draw {
@@ -55,16 +62,21 @@ impl Look {
             d.pan = self.pan;
             d.shape = self.shape;
             d.lighting = self.lighting;
+            d.wireframe = self.wireframe;
         }
         d
     }
 }
+
+/// Values the user set for a shader's inputs, by name.
+pub type Values = Vec<(String, Vec<f32>)>;
 
 /// A picture drawn live.
 #[derive(Clone)]
 pub struct Live {
     pub path: PathBuf,
     pub draw: Draw,
+    pub set: Values,
     pub image: Arc<image::RgbaImage>,
     pub answer: Answer,
     /// Counts up with each picture.
@@ -73,9 +85,9 @@ pub struct Live {
 
 #[derive(Default)]
 struct State {
-    want: Option<(PathBuf, Draw)>,
+    want: Option<(PathBuf, Draw, Values)>,
     /// What the helper is drawing now.
-    drawing: Option<(PathBuf, Draw)>,
+    drawing: Option<(PathBuf, Draw, Values)>,
     running: bool,
     got: Option<Live>,
     failed: Option<(PathBuf, String)>,
@@ -89,17 +101,17 @@ fn state<R>(f: impl FnOnce(&mut State) -> R) -> R {
     f(g.get_or_insert_with(State::default))
 }
 
-/// Draw `path` as `d` when the helper is free (replacing anything asked for before and not yet
-/// started). Only for a shader the user has drawn already.
-pub fn ask(path: &Path, d: Draw) {
+/// Draw `path` as `d`, with the user's values `set`, when the helper is free (replacing
+/// anything asked for before and not yet started). Only for a shader the user has drawn already.
+pub fn ask(path: &Path, d: Draw, set: &Values) {
     let start = state(|s| {
-        let wanted = (path.to_path_buf(), d);
+        let wanted = (path.to_path_buf(), d, set.clone());
         if s.running {
             // Drawing already: this comes next, unless it's the one being drawn.
             s.want = (s.drawing.as_ref() != Some(&wanted)).then_some(wanted);
             return false;
         }
-        if s.got.as_ref().is_some_and(|g| g.path == path && g.draw == d) {
+        if s.got.as_ref().is_some_and(|g| g.path == path && g.draw == d && &g.set == set) {
             return false;
         }
         s.want = Some(wanted);
@@ -130,7 +142,7 @@ fn run() {
     // The last file read, kept so a drag doesn't check the file again for each picture.
     let mut ready: Option<(PathBuf, crate::shaderrun::Ready, String)> = None;
     loop {
-        let Some((path, d)) = state(|s| {
+        let Some((path, d, set)) = state(|s| {
             let w = s.want.take();
             if w.is_none() {
                 s.running = false;
@@ -147,7 +159,7 @@ fn run() {
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let (_, r, text) = ready.as_ref().ok_or("It isn't a shader Filescape can read")?;
             let (lang, src, defaults) = r.source.as_ref().ok_or("Nothing to draw")?;
-            let mut drawn = crate::shaderhelper::draw(lang, src, defaults, d)?;
+            let mut drawn = crate::shaderhelper::draw(lang, src, defaults, &set, d)?;
             crate::shaderrun::only_used(&mut drawn.answer, text);
             Ok::<_, String>(drawn)
         }))
@@ -155,7 +167,7 @@ fn run() {
         state(|s| match r {
             Ok(drawn) => {
                 s.seq += 1;
-                s.got = Some(Live { path: path.clone(), draw: d, image: Arc::new(drawn.image), answer: drawn.answer, seq: s.seq });
+                s.got = Some(Live { path: path.clone(), draw: d, set: set.clone(), image: Arc::new(drawn.image), answer: drawn.answer, seq: s.seq });
                 s.failed = None;
             }
             Err(e) => s.failed = Some((path.clone(), e)),
@@ -179,6 +191,10 @@ mod tests {
         l.reset_view();
         assert_eq!(l.yaw, Draw::YAW);
         assert_eq!(l.time, 5.0, "reset keeps the time");
+        l.wireframe = true;
+        assert!(!l.standard(View::Object), "wireframe isn't the cached picture");
+        l.reset_view();
+        assert!(l.wireframe && l.is_reset(), "reset keeps the wireframe");
         let d = Look { shape: Shape::Torus, ..Look::default() }.draw(View::Flat, [10, 10]);
         assert_eq!(d.shape, Shape::Ball, "flat pictures have no object");
     }

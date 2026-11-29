@@ -15,6 +15,9 @@ struct Scene {
     bg_bottom: vec4f,
     // x: 1 when the object wears the shader's picture.
     params: vec4f,
+    // From the frame back to the world, and the frame's size: for surfaces a vertex shader moved.
+    inv_view_proj: mat4x4f,
+    viewport: vec4f,
 };
 
 @group(0) @binding(0) var<uniform> sc: Scene;
@@ -107,4 +110,32 @@ fn shade(albedo: vec3f, n0: vec3f, world: vec3f, shine: f32, spec: f32) -> vec3f
     // Fades into the background where the floor meets it.
     let bg = mix(sc.bg_bottom.rgb, sc.bg_top.rgb, 0.45);
     return vec4f(mix(srgb(lit), bg, far), 1.0);
+}
+
+// The wireframe: a thin dark line, a little in front of the surface so it isn't hidden by it.
+struct Wire { @builtin(position) pos: vec4f };
+struct WireOut { @location(0) c: vec4f, @builtin(frag_depth) depth: f32 };
+
+@fragment fn fs_wire(i: Wire) -> WireOut {
+    var o: WireOut;
+    o.c = vec4f(0.02, 0.02, 0.03, 0.55);
+    o.depth = i.pos.z * 0.9998;
+    return o;
+}
+
+// A surface a vertex shader moved, in Filescape's clay: where it is comes back from the
+// frame and its depth, and which way it faces from how that changes across the frame.
+fn clay(p: vec4f, uv: vec2f, has_uv: bool) -> vec4f {
+    let ndc = vec4f(p.x / sc.viewport.x * 2.0 - 1.0, 1.0 - p.y / sc.viewport.y * 2.0, p.z, 1.0);
+    let w = sc.inv_view_proj * ndc;
+    let world = w.xyz / w.w;
+    let n = cross(dpdx(world), dpdy(world));
+    var albedo = vec3f(0.30, 0.26, 0.22);
+    if (has_uv) {
+        // A faint checker in its texture coordinates, so stretching shows.
+        let c = floor(uv * 8.0);
+        let odd = (i32(c.x) + i32(c.y)) & 1;
+        albedo = albedo * select(1.0, 0.8, odd == 1);
+    }
+    return vec4f(srgb(shade(albedo, n, world, 30.0, 0.25)), 1.0);
 }

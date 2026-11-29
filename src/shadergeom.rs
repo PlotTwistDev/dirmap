@@ -13,11 +13,13 @@ pub struct Geometry {
     pub material: Vec<f32>,
     pub indices: Vec<u32>,
     pub material_indices: usize,
+    /// A wireframe of the shader's part: pairs of points, about 48 lines each way per grid.
+    pub lines: Vec<u32>,
 }
 
 impl Geometry {
     fn new() -> Geometry {
-        Geometry { points: Vec::new(), normals: Vec::new(), uvs: Vec::new(), material: Vec::new(), indices: Vec::new(), material_indices: 0 }
+        Geometry { points: Vec::new(), normals: Vec::new(), uvs: Vec::new(), material: Vec::new(), indices: Vec::new(), material_indices: 0, lines: Vec::new() }
     }
 
     /// A grid of `cols` × `rows` quads; `at(u, v)` gives the point and its texture
@@ -41,6 +43,20 @@ impl Geometry {
             }
         }
         let w = cols as u32 + 1;
+        if material > 0.5 {
+            // Every so many rows and columns, so the wireframe reads at any mesh density.
+            let (cs, rs) = ((cols / 48).max(1) as u32, (rows / 48).max(1) as u32);
+            for r in (0..=rows as u32).step_by(rs as usize) {
+                for c in 0..cols as u32 {
+                    self.lines.extend_from_slice(&[base + r * w + c, base + r * w + c + 1]);
+                }
+            }
+            for c in (0..=cols as u32).step_by(cs as usize) {
+                for r in 0..rows as u32 {
+                    self.lines.extend_from_slice(&[base + r * w + c, base + (r + 1) * w + c]);
+                }
+            }
+        }
         let first = self.indices.len();
         for r in 0..rows as u32 {
             for c in 0..cols as u32 {
@@ -253,7 +269,8 @@ fn torus() -> Geometry {
 fn plane() -> Geometry {
     let mut g = Geometry::new();
     let (s, lean) = (0.95f32, 0.12f32);
-    g.grid(32, 32, 1.0, [0.0, 1.0, -5.0], |u, v| {
+    // Finely divided, for shaders that move its points.
+    g.grid(128, 128, 1.0, [0.0, 1.0, -5.0], |u, v| {
         let y = 1.0 + (0.5 - v) * 2.0 * s * lean.cos();
         let z = -(0.5 - v) * 2.0 * s * lean.sin();
         ([(u - 0.5) * 2.0 * s, y, z], [u, 1.0 - v])
@@ -427,6 +444,7 @@ mod tests {
             // Nothing under the ground, and something near the camera's target height.
             assert!(g.points.iter().all(|p| p[1] >= -1e-3), "{s:?} goes under the ground");
             assert!(g.points.iter().any(|p| p[1] > 0.9), "{s:?}");
+            assert!(!g.lines.is_empty() && g.lines.len() % 2 == 0 && g.lines.iter().all(|&i| (i as usize) < g.points.len()), "{s:?} wireframe");
         }
         // The torus's inside faces the hole.
         let t = torus();

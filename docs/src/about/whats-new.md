@@ -89,6 +89,16 @@ Not released yet.
   the same as you go from shader to shader, so they're easy to compare.
 - Shaders that move have **Play** and a time slider. They only play when you press it, and
   stop when you look at another file or switch away from Filescape.
+- **Parameters**: a drawn shader's own inputs (a speed, a colour, an amount) get sliders and
+  colour pickers under the picture, using the ranges the file gives where it gives them, and the
+  picture follows as you change them. **Reset parameters** puts the file's values back; nothing
+  is saved to the file.
+- Vertex shaders (GLSL `.vert` and WGSL with a vertex stage) are drawn too: they move the
+  reference object, which is finely divided so the movement shows, and the surface is shown in
+  clay (or with the shader's own fragment stage). Matrices are filled from the 3D view's camera
+  by their names (`projectionMatrix`, `modelViewMatrix`, `mvp`), so turning and zooming work.
+- **Wireframe** shows the object's mesh over the shader, moving with it.
+- Shaders that are see-through in places are shown over a checkerboard.
 
 ## Version 0.3.0
 
