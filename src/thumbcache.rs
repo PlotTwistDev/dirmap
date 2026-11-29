@@ -17,6 +17,9 @@ static LIMIT: AtomicU64 = AtomicU64::new(512 << 20);
 /// Written since the folder was last tidied.
 static WRITTEN: AtomicU64 = AtomicU64::new(0);
 
+/// A kept thumbnail's date is brought up to date when it's used, if older than this.
+const TOUCH_AFTER: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
 /// Thumbnails of 3D models and MIDI files (drawn here, so slower than most) are made.
 static RICH: AtomicBool = AtomicBool::new(true);
 
@@ -82,10 +85,15 @@ pub fn get(path: &Path, stamp: u64, max: u32) -> Option<(usize, usize, Vec<u8>)>
     }
     let f = file_for(&folder()?, &key(path, stamp, max));
     let mut data = Vec::new();
-    std::fs::File::open(&f).ok()?.take(64 << 20).read_to_end(&mut data).ok()?;
+    let mut file = std::fs::File::open(&f).ok()?;
+    let modified = file.metadata().and_then(|m| m.modified()).ok();
+    (&mut file).take(64 << 20).read_to_end(&mut data).ok()?;
     let img = image::load_from_memory_with_format(&data, image::ImageFormat::Qoi).ok()?.to_rgba8();
-    // Used: newest first when the folder is tidied.
-    if let Ok(file) = std::fs::File::options().append(true).open(&f) {
+    // Used: newest first when the folder is tidied. Marked at most once a day: opening the file
+    // again to write its date costs a second open (and on Windows a virus scan as it closes) on
+    // every picture shown, which slowed previews appearing.
+    let stale = modified.and_then(|m| m.elapsed().ok()).is_none_or(|age| age > TOUCH_AFTER);
+    if stale && let Ok(file) = std::fs::File::options().append(true).open(&f) {
         let _ = file.set_modified(std::time::SystemTime::now());
     }
     Some((img.width() as usize, img.height() as usize, img.into_raw()))

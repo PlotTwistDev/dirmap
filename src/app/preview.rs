@@ -1048,8 +1048,14 @@ fn open_image(path: &Path, size: u64) -> Result<image::DynamicImage, String> {
 /// size and a description of the pixel format. Linear-light and float images go through the sRGB
 /// curve. Runs on worker threads (thumbnails).
 pub(super) fn decode_image(path: &Path, linear: bool, size: u64, max: u32) -> Result<(egui::ColorImage, [u32; 2], String), String> {
-    let img = open_image(path, size)?;
-    let (w, h) = (img.width(), img.height());
+    let (img, (w, h)) = match (!linear).then(|| jpeg_scaled(path, size, max)).flatten() {
+        Some(scaled) => scaled,
+        None => {
+            let img = open_image(path, size)?;
+            let wh = (img.width(), img.height());
+            (img, wh)
+        }
+    };
     let info = describe(img.color());
     let small = if w > max || h > max { img.thumbnail(max, max) } else { img };
     let pixels = if linear || matches!(small.color(), image::ColorType::Rgb32F | image::ColorType::Rgba32F) {
@@ -1069,6 +1075,36 @@ pub(super) fn decode_image(path: &Path, linear: bool, size: u64, max: u32) -> Re
     };
     let info = if linear { format!("{info} · linear, shown as sRGB") } else { info };
     Ok((pixels, [w, h], info))
+}
+
+/// A big JPEG wanted much smaller (a thumbnail, a tile preview) decoded straight at a fraction of
+/// its size (1/2, 1/4 or 1/8, still at least `max` across), which skips most of the work of
+/// decoding every pixel and then shrinking: a 24-megapixel photo comes out several times faster.
+/// The picture and the photo's full size; `None` for anything else (decoded as usual).
+fn jpeg_scaled(path: &Path, size: u64, max: u32) -> Option<(image::DynamicImage, (u32, u32))> {
+    if size > IMAGE_MAX_FILE || max == 0 || max > u16::MAX as u32 {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    if !bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return None;
+    }
+    let mut d = jpeg_decoder::Decoder::new(std::io::Cursor::new(&bytes));
+    d.read_info().ok()?;
+    let info = d.info()?;
+    let (w, h) = (info.width as u32, info.height as u32);
+    // Not worth it unless at least halving; CMYK and 16-bit go the usual way.
+    if w < max * 2 && h < max * 2 || w > 16_384 || h > 16_384 || !matches!(info.pixel_format, jpeg_decoder::PixelFormat::L8 | jpeg_decoder::PixelFormat::RGB24) {
+        return None;
+    }
+    d.set_max_decoding_buffer_size(512 << 20);
+    let (sw, sh) = d.scale(max as u16, max as u16).ok()?;
+    let px = d.decode().ok()?;
+    let img = match info.pixel_format {
+        jpeg_decoder::PixelFormat::L8 => image::DynamicImage::ImageLuma8(image::GrayImage::from_raw(sw as u32, sh as u32, px)?),
+        _ => image::DynamicImage::ImageRgb8(image::RgbImage::from_raw(sw as u32, sh as u32, px)?),
+    };
+    Some((img, (w, h)))
 }
 
 /// Linear light to the sRGB display curve.
@@ -4261,6 +4297,29 @@ fn checkerboard(p: &egui::Painter, r: Rect, pal: style::Pal) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn big_jpegs_decode_at_a_fraction_of_their_size() {
+        let dir = std::env::temp_dir().join(format!("filescape-jpeg-scaled-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("photo.jpg");
+        image::RgbImage::from_pixel(2400, 1600, image::Rgb([40, 120, 220])).save(&p).unwrap();
+        let size = std::fs::metadata(&p).unwrap().len();
+        let (img, full) = jpeg_scaled(&p, size, 256).expect("scaled decode");
+        assert_eq!(full, (2400, 1600));
+        // An eighth: still at least 256 high, a fraction of the work.
+        assert_eq!((img.width(), img.height()), (300, 200));
+        let (px, wh, _) = decode_image(&p, false, size, 256).unwrap();
+        assert_eq!(wh, [2400, 1600]);
+        assert_eq!(px.size, [256, 171]);
+        let c = px.pixels[px.pixels.len() / 2];
+        assert!((c.r() as i32 - 40).abs() < 8 && (c.g() as i32 - 120).abs() < 8 && (c.b() as i32 - 220).abs() < 8, "{c:?}");
+        // Small ones aren't worth it: the usual decoder.
+        let small = dir.join("small.jpg");
+        image::RgbImage::from_pixel(300, 200, image::Rgb([1, 2, 3])).save(&small).unwrap();
+        assert!(jpeg_scaled(&small, std::fs::metadata(&small).unwrap().len(), 256).is_none());
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn pictures_keep_the_views_shape() {
