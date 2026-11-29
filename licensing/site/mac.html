@@ -6,12 +6,12 @@
 <title>Opening Filescape on a Mac · Filescape</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <meta name="claude:viewport-fit-sides" content="cover">
-<meta name="description" content="How to open Filescape the first time on macOS, when it says it can&#x27;t verify the app, and how to give it Full Disk Access.">
+<meta name="description" content="How to open Filescape the first time on macOS, when it says it can&#x27;t verify the app, and how to give it Full Disk Access and App Management.">
 <link rel="canonical" href="https://filescape.app/mac">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Filescape">
 <meta property="og:title" content="Opening Filescape on a Mac">
-<meta property="og:description" content="How to open Filescape the first time on macOS, when it says it can&#x27;t verify the app, and how to give it Full Disk Access.">
+<meta property="og:description" content="How to open Filescape the first time on macOS, when it says it can&#x27;t verify the app, and how to give it Full Disk Access and App Management.">
 <meta property="og:url" content="https://filescape.app/mac">
 <meta property="og:image" content="https://filescape.app/img/og.png">
 <meta property="og:image:width" content="1200">
@@ -542,6 +542,14 @@ footer .ver { margin-top: 32px; font-family: var(--mono); font-size: 11px; color
 <li>Enter your password or use Touch ID if asked.</li>
 <li>Quit Filescape and open it again, then scan again.</li>
 </ol><p class="note">Filescape shows an <b>Allow Full Disk Access…</b> button in its status bar when a scan couldn't read everything, which opens this page of System Settings for you. Clicked <b>Don't Allow</b> earlier? Turn the folder back on under <b>Privacy &amp; Security &gt; Files &amp; Folders &gt; Filescape</b>.</p></div>
+<h2 id="app-management">Deleting or moving apps</h2><p>Since macOS 13 Ventura, an app needs your permission to change or delete other apps. Without it, deleting, moving or renaming an app such as <b>Zoom.app</b> in Filescape fails with <b>Operation not permitted</b>, and macOS may say <b>"Filescape" was prevented from modifying apps on your Mac</b>. Nothing is changed when that happens. Filescape doesn't need this to show, open or measure apps.</p>
+<div class="card"><h2>Give Filescape App Management</h2><ol>
+<li>Open <b>System Settings &gt; Privacy &amp; Security &gt; App Management</b>.</li>
+<li>If Filescape is in the list, turn it on. If not, click <b>+</b>, choose <b>Filescape</b> in Applications and click <b>Open</b>.</li>
+<li>Enter your password or use Touch ID if asked.</li>
+<li>Try again. If it still fails, quit Filescape and open it again first.</li>
+</ol><p class="note">After an error like this, Filescape's status bar shows an <b>Allow App Management…</b> button that opens this page of System Settings. Apps that come with macOS, such as Safari and Mail, can't be deleted by any app.</p></div>
+<div class="card"><h2>Moving things to the Trash</h2><p>Filescape moves items to the Trash through Finder, so <b>Put Back</b> works. The first time, macOS asks <b>"Filescape" wants access to control "Finder"</b>. Click <b>Allow</b>. If you clicked <b>Don't Allow</b>, turn on <b>Finder</b> under <b>Filescape</b> in <b>System Settings &gt; Privacy &amp; Security &gt; Automation</b>.</p></div>
 <p>Still stuck? <a href="/contact">Contact us</a> and we'll help.</p></article>
 </div>
 </main>

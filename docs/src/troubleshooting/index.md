@@ -157,6 +157,21 @@ reopen it. After a scan with unreadable items, the status bar's **Allow Full Dis
 opens that page. If you clicked **Don't Allow** for a folder, turn it back on under **Files &
 Folders > Filescape**. See [Folder access on macOS](../disk-usage/hidden-and-unreadable.md#folder-access-on-macos).
 
+## macOS: deleting or moving an app fails with "Operation not permitted"
+
+macOS stops apps from changing or deleting other apps unless they have **App Management**. Turn on
+Filescape in **System Settings > Privacy & Security > App Management** (click **+** and choose
+Filescape if it isn't listed), then try again. The status bar's **Allow App Management…** button,
+shown after such an error, opens that page. Apps that come with macOS can't be deleted at all. See
+[App Management](../getting-started/macos-permissions.md#app-management).
+
+## macOS: Move to Trash says it's not authorized to control Finder
+
+Filescape moves items to the Trash through Finder. If you clicked **Don't Allow** when macOS asked,
+turn on **Finder** under **Filescape** in **System Settings > Privacy & Security > Automation**,
+or use the status bar's **Allow Finder control…** button. See
+[Automation (Finder)](../getting-started/macos-permissions.md#automation-finder).
+
 ## Still stuck? Contact us
 
 Choose **❓ Help > Contact Filescape…** to open the contact form at

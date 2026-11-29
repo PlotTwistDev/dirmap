@@ -3059,7 +3059,8 @@ impl eframe::App for App {
                     ui.separator();
                 } else if let Some((text, error)) = self.ops.notice.clone() {
                     if error {
-                        ui.colored_label(ui.visuals().error_fg_color, text);
+                        ui.colored_label(ui.visuals().error_fg_color, &text);
+                        self.mac_permission_button(ui, &text);
                     } else {
                         ui.label(text);
                     }

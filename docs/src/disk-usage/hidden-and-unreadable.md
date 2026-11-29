@@ -62,6 +62,7 @@ protections.
 
 ## Related topics
 
+- [macOS permissions](../getting-started/macos-permissions.md)
 - [Running as administrator](../settings/administrator.md)
 - [Troubleshooting](../troubleshooting/index.md)
 - [Windows system storage](../advanced/windows-storage.md)
