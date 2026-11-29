@@ -63,6 +63,8 @@ pub(super) enum Content {
     Pdf(Arc<PdfShown>),
     /// An archive: what's in it, as a tree with sizes.
     Archive(Arc<crate::archtree::Tree>),
+    /// A Swift module: what it was built for, and its API.
+    Swift(Arc<crate::swiftmod::Module>),
     /// A 3D model, drawn from the angle it's turned to.
     Model { mesh: Arc<crate::model3d::Mesh>, tex: Option<egui::TextureHandle>, drawn: Option<(crate::model3d::Angle, [usize; 2], usize)> },
     /// A Gaussian splat scene or point cloud, drawn as points from the angle it's turned to.
@@ -82,6 +84,7 @@ impl Content {
             Content::Doc { facts, .. } => facts,
             Content::Sheet(b) => &b.facts,
             Content::Archive(t) => &t.facts,
+            Content::Swift(m) => &m.facts,
             Content::Model { mesh, .. } => &mesh.facts,
             Content::Splat { scene, .. } => &scene.facts,
             _ => &[],
@@ -307,6 +310,13 @@ fn load(path: &Path, kind: Kind, size: u64) -> Content {
     if !crate::fsys::remote::is_remote(path) && path.is_dir() && crate::lightcraft::is_library(path) {
         return match crate::lightcraft::read(path) {
             Ok((blocks, facts)) => Content::Doc { blocks: Arc::new(blocks), facts },
+            Err(e) => Content::Error(e),
+        };
+    }
+    // A Swift module (a folder, or one compiled file) or interface.
+    if !crate::fsys::remote::is_remote(path) && !crate::fsys::archive::inside(path) && crate::swiftmod::claims(path) {
+        return match crate::swiftmod::read(path) {
+            Ok(m) => Content::Swift(Arc::new(m)),
             Err(e) => Content::Error(e),
         };
     }
@@ -1899,6 +1909,10 @@ impl App {
                 let tree = tree.clone();
                 archive_view(ui, path, &tree, size);
             }
+            Content::Swift(m) => {
+                let m = m.clone();
+                super::swiftpane::swift_view(ui, path, &m, size);
+            }
             Content::Model { mesh, tex, drawn } => model_view(ui, path, mesh, tex, drawn, size),
             Content::Splat { scene, tex, drawn } => {
                 // Scenes that change over time get a time bar underneath.
@@ -2060,7 +2074,7 @@ fn is_markdown(name: &str) -> bool {
 /// A Markdown file, formatted (as the Help Centre draws its pages) or as raw text, with a switch
 /// between the two that's remembered.
 /// Text in a scrolling well, wrapped, in syntax colours for code.
-fn text_view(ui: &mut egui::Ui, path: &Path, text: &str, truncated: bool, size: Vec2, colours: Option<&crate::highlight::Colours>) {
+pub(super) fn text_view(ui: &mut egui::Ui, path: &Path, text: &str, truncated: bool, size: Vec2, colours: Option<&crate::highlight::Colours>) {
     let pal = style::pal(ui);
     egui::Frame::new().fill(pal.well).corner_radius(style::RADIUS).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
         ui.set_min_size(size - vec2(16.0, 16.0));
