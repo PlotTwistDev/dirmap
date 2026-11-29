@@ -3,7 +3,9 @@
 Every kind of file Filescape previews itself, in the preview pane, Quick Look, Icons view and on
 map tiles. Other files still show their details, with **Open**. A file with a missing or wrong
 extension that is really a picture, video, sound, PDF, font, database, MIDI file or glTF model
-(judged by its first bytes) is previewed as one.
+(judged by its first bytes) is previewed as one. When a file's contents plainly don't match its
+name (a binary file named as code, a text file named as a video), the contents win. Files nothing
+here can read show their first bytes in hexadecimal, with the readable text found in them.
 
 Nothing in a file is ever run: no macros, scripts, formulas or links are followed, and files are
 only read, never changed. Everything is read by Filescape itself or by your system's own
@@ -60,9 +62,12 @@ for the settings.
 | Swift module | `.swiftmodule` `.swiftinterface` | Platform, deployment target, architectures, Swift version and size per architecture; the API as a searchable outline and the interface as Swift (a prebuilt module's from the SDK) | Filescape |
 | DICOM medical image | `.dcm` `.dicom` | The scan (uncompressed, RLE, JPEG including 12-bit, JPEG-LS or JPEG 2000) in its window, and what kind of scan it is; patient details are never shown | Filescape (craft-jpeg for 12-bit JPEG) |
 | Disk image | `.iso` `.img` `.dmg` `.vhd` `.vhdx` `.avhdx` `.vmdk` `.qcow2` `.qcow` `.vdi` `.wim` `.esd` | A disc's files and folders with sizes (ISO 9660 and UDF); a Mac disk image's files (DMG); a virtual disk's size, type and partitions; a Windows image's editions | Filescape; DMG files through the system on a Mac, or 7-Zip |
-| Apple Core Image colour cube (LUT) | `.scube` | A test picture before and after the colour change, slices through the cube, and Export as .cube | Filescape |
+| Apple Core Image colour cube (LUT) | `.scube` | A test picture before and after the colour change, slices through the cube, its format, size and precision, and Export as .cube | Filescape |
+| Colour LUT (.cube, .3dl, .3dlut, .zcube, .spi1d, .spi3d, .csp) | `.cube` `.3dl` `.3dlut` `.zcube` `.spi1d` `.spi3d` `.csp` | A test picture before and after the colour change, slices through the cube, its format, size and precision, and Export as .cube | Filescape |
 | FITS astronomy image | `.fits` `.fit` `.fts` | The first picture, stretched so faint detail shows, with the object, telescope and exposure | Filescape |
 | Map data (GeoJSON, GPX, KML) | `.geojson` `.gpx` `.kml` `.kmz` | The shapes, tracks and places drawn (no map behind them), with distance, climb and times for tracks | Filescape |
+| ICC colour profile | `.icc` `.icm` | The colours drawn: a profile's gamut against sRGB and its tone curves, or a palette's swatches with names and values | Filescape |
+| Colour palette (Mac colour list, Adobe ASE, Photoshop ACO/ACT, GIMP, Xcode theme) | `.clr` `.ase` `.aco` `.act` `.gpl` `.xccolortheme` | The colours drawn: a profile's gamut against sRGB and its tone curves, or a palette's swatches with names and values | Filescape |
 | MIDI music | `.mid` `.midi` `.kar` | A piano roll, with tempo and instruments | midly |
 | PDF document | `.pdf` | Every page, in the pane and on map tiles | hayro (the system for protected PDFs) |
 | Word document | `.docx` `.docm` `.dotx` | Formatted text: headings, lists, tables | Filescape |

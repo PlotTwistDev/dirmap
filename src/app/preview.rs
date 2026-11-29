@@ -69,9 +69,13 @@ pub(super) enum Content {
     Model { mesh: Arc<crate::model3d::Mesh>, tex: Option<egui::TextureHandle>, drawn: Option<(crate::model3d::Angle, [usize; 2], usize)> },
     /// A Gaussian splat scene or point cloud, drawn as points from the angle it's turned to.
     Splat { scene: Arc<crate::splat::Scene>, tex: Option<egui::TextureHandle>, drawn: SplatDrawn },
+    /// A property list, JSON or XML file as a tree to fold open, with its text when it has some.
+    Tree { tree: Arc<crate::structview::Tree>, text: Option<(String, bool, Option<Arc<crate::highlight::Colours>>)> },
+    /// A colour palette: its swatches with names and values.
+    Palette(Arc<crate::palette::Palette>),
     Binary,
-    /// Nothing to show beyond the facts.
-    None,
+    /// A file no reader claims: its first bytes, and the readable text found in them.
+    Hex(Arc<HexDump>),
     Error(String),
 }
 
@@ -87,9 +91,82 @@ impl Content {
             Content::Swift(m) => &m.facts,
             Content::Model { mesh, .. } => &mesh.facts,
             Content::Splat { scene, .. } => &scene.facts,
+            Content::Palette(p) => &p.facts,
+            Content::Tree { tree, .. } => &tree.facts,
             _ => &[],
         }
     }
+}
+
+/// The start of a file no reader claims, for the bytes view.
+pub(super) struct HexDump {
+    pub bytes: Vec<u8>,
+    /// The file's whole size.
+    pub total: u64,
+    /// Why it's shown this way, when its name said otherwise ("Named like a Text, code and
+    /// settings file, but it isn't text").
+    pub note: Option<String>,
+    /// Runs of readable text in the bytes (names, versions, paths), longest first.
+    pub strings: Vec<String>,
+}
+
+/// Bytes read for the bytes view.
+const HEX_MAX: usize = 64 << 10;
+
+/// The bytes view of a file: its first 64 KB.
+fn hex(path: &Path, size: u64) -> Content {
+    let mut bytes = Vec::with_capacity(HEX_MAX.min(size as usize));
+    match std::fs::File::open(path).and_then(|f| f.take(HEX_MAX as u64).read_to_end(&mut bytes)) {
+        Ok(_) => {}
+        Err(e) => return Content::Error(crate::fsys::listing::describe(&e)),
+    }
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let note = crate::formats::by_name(&name).map(|f| format!("Named like a {} file, but its contents don't match, so its bytes are shown.", f.name.to_lowercase()));
+    let strings = readable_runs(&bytes, 6, 80);
+    Content::Hex(Arc::new(HexDump { bytes, total: size, note, strings }))
+}
+
+/// Runs of at least `min` printable ASCII characters, up to `most` of them, in file order.
+pub(super) fn readable_runs(b: &[u8], min: usize, most: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut start = None;
+    for (i, &c) in b.iter().chain(std::iter::once(&0)).enumerate() {
+        let ok = (0x20..0x7f).contains(&c) || c == b'\t';
+        match (ok, start) {
+            (true, None) => start = Some(i),
+            (false, Some(s)) => {
+                // Mostly letters, digits and the punctuation of names and paths, so runs of
+                // compressed or random bytes that happen to be printable are left out.
+                let run = &b[s..i];
+                let wordy = run.iter().filter(|c| c.is_ascii_alphanumeric() || b" ._-/#()".contains(c)).count();
+                if run.len() >= min && wordy * 5 >= run.len() * 4 {
+                    out.push(String::from_utf8_lossy(run).trim().to_string());
+                    if out.len() >= most {
+                        break;
+                    }
+                }
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The kind a file's name says, unless its first bytes clearly say otherwise (see
+/// `formats::Format::accepts`): then the kind of what its signature says, or Other.
+pub(super) fn checked(path: &Path, kind: Kind) -> Kind {
+    if kind == Kind::Other {
+        return kind;
+    }
+    let Some(name) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else { return kind };
+    // Chosen some other way (by a signature, or as a splat scene): trusted.
+    if crate::formats::by_name(&name).is_none_or(|f| kind_for(f) != kind) || !path.is_file() {
+        return kind;
+    }
+    let mut head = [0u8; 512];
+    let Ok(n) = std::fs::File::open(path).and_then(|mut file| file.read(&mut head)) else { return kind };
+    crate::formats::detect(&name, &head[..n]).map_or(Kind::Other, kind_for)
 }
 
 /// A shader's source, read: what it is, and its overview laid out for the inspector.
@@ -238,6 +315,8 @@ pub(super) enum Kind {
     Doc,
     /// MIDI: a piano roll.
     Midi,
+    /// A colour profile (gamut and curves drawn) or palette (swatches).
+    Colour,
     /// GeoJSON, GPX or KML: the shapes drawn.
     Map,
     /// DXF drawn; DWG, STEP and IGES described.
@@ -277,6 +356,7 @@ pub(super) fn kind_for(f: &crate::formats::Format) -> Kind {
         C::SystemPicture => Kind::Media(Media::Picture),
         C::Document => Kind::Doc,
         C::Midi => Kind::Midi,
+        C::Colour => Kind::Colour,
         C::Map => Kind::Map,
         C::Cad => Kind::Cad,
         C::Saved => Kind::Saved,
@@ -366,13 +446,16 @@ fn load(path: &Path, kind: Kind, size: u64) -> Content {
             Err(e) => Content::Error(e),
         };
     }
+    // The name's kind, unless the file's first bytes say it's something else.
+    let kind = checked(path, kind);
     if kind != Kind::Splat && may_be_splat(path) && crate::splat::claims(path) {
         return load_splat(path);
     }
     match kind {
         Kind::Image | Kind::LinearImage => load_image(path, kind == Kind::LinearImage, size),
         Kind::Text => match load_text(path) {
-            Content::Text { text, truncated, .. } => coloured(path, text, truncated),
+            Content::Text { text, truncated, .. } => as_tree(path, size, coloured(path, text, truncated)),
+            Content::Binary => hex(path, size),
             c => c,
         },
         Kind::Doc => load_doc(path),
@@ -425,6 +508,26 @@ fn load(path: &Path, kind: Kind, size: u64) -> Content {
                     poster: true,
                     source: None,
                     facts: r.facts,
+                }
+            }
+            Err(e) => Content::Error(e),
+        },
+        Kind::Colour if crate::palette::is_palette(&path.to_string_lossy()) || !crate::iccview::looks_like(path) => match crate::palette::read(path) {
+            Ok(p) => Content::Palette(Arc::new(p)),
+            Err(e) => Content::Error(e),
+        },
+        Kind::Colour => match crate::iccview::read(path) {
+            Ok(p) => {
+                let (w, h, rgba) = p.draw(720);
+                Content::Image {
+                    look: None,
+                    pixels: Some(egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba)),
+                    tex: None,
+                    size: [w, h],
+                    info: if p.primaries.is_some() { "The profile's primaries (solid) against sRGB's (dashed) over the colours the eye sees, and its tone curves".into() } else { "The profile's tone curves".into() },
+                    poster: true,
+                    source: None,
+                    facts: p.facts(),
                 }
             }
             Err(e) => Content::Error(e),
@@ -648,6 +751,15 @@ fn load(path: &Path, kind: Kind, size: u64) -> Content {
                 _ => "No picture of this video: the system has no thumbnailer for it".into(),
             }),
         },
+        Kind::Other if crate::structview::is_strings_table(&path.to_string_lossy()) => match crate::structview::read_strings(path) {
+            Ok(b) => Content::Sheet(Arc::new(b)),
+            Err(_) => load(path, Kind::Text, size),
+        },
+        Kind::Other if is_binary_plist(path) => as_tree(path, size, Content::Binary),
+        Kind::Other if crate::structview::wants_tree(&path.to_string_lossy(), b"") => match load_text(path) {
+            Content::Text { text, truncated, .. } => as_tree(path, size, coloured(path, text, truncated)),
+            _ => hex(path, size),
+        },
         Kind::Other => {
             // Unknown or missing extension: its first bytes may say what it is.
             if let Some(k) = sniffed(path).filter(|k| *k != Kind::Other) {
@@ -657,7 +769,8 @@ fn load(path: &Path, kind: Kind, size: u64) -> Content {
             match load_text(path) {
                 Content::Text { text, truncated, .. } if size <= TEXT_MAX as u64 * 4 => coloured(path, text, truncated),
                 Content::Error(e) => Content::Error(e),
-                _ => Content::None,
+                // Neither: its bytes, and the readable text in them.
+                _ => hex(path, size),
             }
         }
     }
@@ -1770,6 +1883,25 @@ impl App {
                 return;
             }
         }
+        // A structured file: the tree, or its text.
+        if let Content::Tree { text, .. } = c {
+            let has_text = text.is_some();
+            if has_text {
+                let pick = egui::Id::new("preview-tree-text");
+                let mut show_text = ui.data_mut(|d| *d.get_persisted_mut_or_default::<bool>(pick));
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut show_text, false, "Tree");
+                    ui.selectable_value(&mut show_text, true, "Text");
+                });
+                ui.data_mut(|d| d.insert_persisted(pick, show_text));
+                size.y -= ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
+                if show_text && let Some((t, truncated, colours)) = text {
+                    let (t, truncated, colours) = (t.clone(), *truncated, colours.clone());
+                    text_view(ui, path, &t, truncated, size, colours.as_deref());
+                    return;
+                }
+            }
+        }
         // A picture: its layers, channels and exposure.
         if let Content::Image { look: Some(lk), pixels, .. } = c {
             let p = &lk.planes;
@@ -1942,7 +2074,19 @@ impl App {
                     });
                 });
             }
-            Content::Binary | Content::None | Content::Error(_) => {
+            Content::Hex(h) => {
+                let h = h.clone();
+                hex_view(ui, path, &h, size);
+            }
+            Content::Tree { tree, .. } => {
+                let tree = tree.clone();
+                tree_view(ui, path, &tree, size);
+            }
+            Content::Palette(p) => {
+                let p = p.clone();
+                palette_view(ui, path, &p, size);
+            }
+            Content::Binary | Content::Error(_) => {
                 let note = match c {
                     Content::Error(e) => e.clone(),
                     Content::Binary => "No preview for this kind of file".into(),
@@ -2088,6 +2232,192 @@ pub(super) fn text_view(ui: &mut egui::Ui, path: &Path, text: &str, truncated: b
             numbered(ui, text, job);
             if truncated {
                 ui.weak("… (only the first 256 KB is shown)");
+            }
+        });
+    });
+}
+
+/// The bytes view: offsets, bytes in hex and as characters, with a switch to the readable text
+/// found in them. Only the rows on screen are laid out.
+fn is_binary_plist(path: &Path) -> bool {
+    let mut head = [0u8; 8];
+    std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut head)).is_ok() && &head == b"bplist00"
+}
+
+/// A structured file (property list, JSON, XML) as a tree, keeping its text for the Text view.
+/// Files too large, truncated or that don't parse stay as they were loaded.
+fn as_tree(path: &Path, size: u64, loaded: Content) -> Content {
+    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let binary = matches!(loaded, Content::Binary);
+    if size > crate::structview::MAX_FILE || !(binary || crate::structview::wants_tree(&name, b"")) || matches!(loaded, Content::Text { truncated: true, .. }) {
+        return loaded;
+    }
+    match crate::structview::read(path) {
+        Ok(tree) => Content::Tree {
+            tree: Arc::new(tree),
+            text: match loaded {
+                Content::Text { text, truncated, colours, .. } => Some((text, truncated, colours)),
+                _ => None,
+            },
+        },
+        Err(_) if binary => hex(path, size),
+        Err(_) => loaded,
+    }
+}
+
+/// A tree of keys and values, folded open a level at a time.
+fn tree_view(ui: &mut egui::Ui, path: &Path, tree: &crate::structview::Tree, size: Vec2) {
+    use crate::structview::{Node, Shape};
+    const MAX_SHOWN: usize = 2000;
+    let pal = style::pal(ui);
+    fn colour(shape: Shape, pal: &style::Pal) -> Color32 {
+        match shape {
+            Shape::Text => Color32::from_rgb(214, 157, 133),
+            Shape::Number => Color32::from_rgb(181, 206, 168),
+            Shape::Bool | Shape::Null => Color32::from_rgb(86, 156, 214),
+            Shape::Date => Color32::from_rgb(197, 134, 192),
+            Shape::Data => Color32::from_rgb(220, 220, 170),
+            Shape::Dict | Shape::List | Shape::Element => pal.weak,
+        }
+    }
+    fn row(ui: &mut egui::Ui, n: &Node, pal: &style::Pal) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.label(egui::RichText::new(&n.key).strong());
+            let first_line = n.value.lines().next().unwrap_or("");
+            let more = n.value.contains('\n');
+            ui.add(egui::Label::new(egui::RichText::new(if more { format!("{first_line} …") } else { first_line.to_string() }).color(colour(n.shape, pal))).truncate())
+                .on_hover_text(if n.value.len() > 80 || more { n.value.as_str() } else { "" });
+        });
+    }
+    fn node(ui: &mut egui::Ui, n: &Node, id: egui::Id, depth: usize, open: usize, pal: &style::Pal) {
+        if n.children.is_empty() {
+            row(ui, n, pal);
+            return;
+        }
+        let st = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, depth < open);
+        st.show_header(ui, |ui| row(ui, n, pal)).body(|ui| {
+            for (i, c) in n.children.iter().take(MAX_SHOWN).enumerate() {
+                node(ui, c, id.with(i), depth + 1, open, pal);
+            }
+            if n.children.len() > MAX_SHOWN {
+                ui.weak(format!("{} more not shown", n.children.len() - MAX_SHOWN));
+            }
+        });
+    }
+    egui::Frame::new().fill(pal.well).corner_radius(style::RADIUS).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
+        ui.set_min_size(size - vec2(16.0, 16.0));
+        ui.set_max_size(size - vec2(16.0, 16.0));
+        egui::ScrollArea::both().id_salt(("look-tree", path)).auto_shrink(false).show(ui, |ui| {
+            let id = egui::Id::new(("look-tree", path));
+            // A small file opens fully; a large one a level at a time.
+            let open = if tree.entries <= 300 { usize::MAX } else { 1 };
+            node(ui, &tree.root, id, 0, open, &pal);
+            if tree.dropped > 0 {
+                ui.weak(format!("{} more entries not read", tree.dropped));
+            }
+        });
+    });
+}
+
+/// A palette's swatches, one to a row with its name and value; a click copies the value.
+fn palette_view(ui: &mut egui::Ui, path: &Path, p: &crate::palette::Palette, size: Vec2) {
+    let pal = style::pal(ui);
+    egui::Frame::new().fill(pal.well).corner_radius(style::RADIUS).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
+        ui.set_min_size(size - vec2(16.0, 16.0));
+        ui.set_max_size(size - vec2(16.0, 16.0));
+        let row_h = 26.0;
+        egui::ScrollArea::vertical().id_salt(("look-palette", path)).auto_shrink(false).show_rows(ui, row_h, p.swatches.len(), |ui, rows| {
+            for i in rows {
+                let s = &p.swatches[i];
+                let new_group = s.group.is_some() && (i == 0 || p.swatches[i - 1].group != s.group);
+                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
+                let chip = Rect::from_min_size(r.min + vec2(0.0, 3.0), vec2(36.0, row_h - 6.0));
+                let [cr, cg, cb, ca] = s.rgba;
+                if ca < 255 {
+                    ui.painter().rect_filled(chip, 3.0, Color32::from_gray(170));
+                }
+                ui.painter().rect_filled(chip, 3.0, Color32::from_rgba_unmultiplied(cr, cg, cb, ca));
+                ui.painter().rect_stroke(chip, 3.0, egui::Stroke::new(1.0, pal.weak.gamma_multiply(0.4)), egui::StrokeKind::Inside);
+                let ink = ui.visuals().text_color();
+                let x = chip.max.x + 10.0;
+                let value = match &s.stored { Some(st) => format!("{}  ·  {st}", s.hex()), None => s.hex() };
+                let vg = ui.painter().layout_no_wrap(value, FontId::monospace(11.0), pal.weak);
+                let name_w = (r.max.x - x - vg.size().x - 12.0).max(40.0);
+                let name = if new_group { format!("{}  ·  {}", s.name, s.group.as_deref().unwrap_or("")) } else { s.name.clone() };
+                let mut job = egui::text::LayoutJob::simple_singleline(name, FontId::proportional(12.5), ink);
+                job.wrap = egui::text::TextWrapping::truncate_at_width(name_w);
+                let ng = ui.painter().layout_job(job);
+                ui.painter().galley(egui::pos2(x, r.center().y - ng.size().y / 2.0), ng, ink);
+                ui.painter().galley(egui::pos2(r.max.x - vg.size().x - 4.0, r.center().y - vg.size().y / 2.0), vg, pal.weak);
+                if resp.hovered() {
+                    ui.painter().rect_filled(r, 3.0, pal.weak.gamma_multiply(0.08));
+                }
+                if resp.on_hover_text("Click to copy").clicked() {
+                    ui.ctx().copy_text(s.hex());
+                }
+            }
+        });
+    });
+}
+
+fn hex_view(ui: &mut egui::Ui, path: &Path, h: &HexDump, mut size: Vec2) {
+    let pal = style::pal(ui);
+    let pick_id = egui::Id::new("preview-hex-text");
+    let mut text = ui.data_mut(|d| *d.get_persisted_mut_or_default::<bool>(pick_id));
+    let line_h = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
+    ui.horizontal(|ui| {
+        ui.selectable_value(&mut text, false, "Bytes");
+        ui.add_enabled_ui(!h.strings.is_empty(), |ui| ui.selectable_value(&mut text, true, "Text inside").on_hover_text("Runs of readable characters in the bytes shown"));
+        let shown = if h.total as usize > h.bytes.len() { format!("First {} of {}", crate::scan::human(h.bytes.len() as u64), crate::scan::human(h.total)) } else { crate::scan::human(h.total) };
+        ui.weak(shown);
+    });
+    ui.data_mut(|d| d.insert_persisted(pick_id, text));
+    size.y -= line_h;
+    if let Some(note) = &h.note {
+        let g = ui.painter().layout(note.clone(), FontId::proportional(12.0), pal.weak, size.x.max(60.0));
+        let r = ui.allocate_exact_size(vec2(size.x, g.size().y), Sense::hover()).0;
+        ui.painter().galley(r.min, g, pal.weak);
+        size.y -= r.height() + ui.spacing().item_spacing.y;
+    }
+    let text = text && !h.strings.is_empty();
+    egui::Frame::new().fill(pal.well).corner_radius(style::RADIUS).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
+        ui.set_min_size(size - vec2(16.0, 16.0));
+        ui.set_max_size(size - vec2(16.0, 16.0));
+        let font = FontId::monospace(11.0);
+        let row_h = ui.fonts_mut(|f| f.row_height(&font));
+        let ink = ui.visuals().text_color();
+        let weak = ui.visuals().weak_text_color();
+        if text {
+            egui::ScrollArea::vertical().id_salt(("look-hex-text", path)).auto_shrink(false).show_rows(ui, row_h, h.strings.len(), |ui, rows| {
+                for s in &h.strings[rows] {
+                    ui.add(egui::Label::new(egui::RichText::new(s).font(font.clone()).color(ink)).truncate());
+                }
+            });
+            return;
+        }
+        // 16 bytes a row where it fits, else 8: offset (8) + 3 a byte + gap + 1 a byte.
+        let ch = ui.fonts_mut(|f| f.glyph_width(&font, '0'));
+        let per = if (8.0 + 2.0 + 16.0 * 3.0 + 1.0 + 16.0) * ch <= ui.available_width() { 16 } else { 8 };
+        let rows = h.bytes.len().div_ceil(per);
+        egui::ScrollArea::both().id_salt(("look-hex", path)).auto_shrink(false).show_rows(ui, row_h, rows, |ui, range| {
+            for row in range {
+                let at = row * per;
+                let chunk = &h.bytes[at..(at + per).min(h.bytes.len())];
+                let mut job = egui::text::LayoutJob::default();
+                let fmt = |c: Color32| egui::TextFormat { font_id: font.clone(), color: c, ..Default::default() };
+                job.append(&format!("{at:08x}  "), 0.0, fmt(weak));
+                let mut hexs = String::with_capacity(per * 3);
+                for i in 0..per {
+                    match chunk.get(i) {
+                        Some(b) => hexs.push_str(&format!("{b:02x} ")),
+                        None => hexs.push_str("   "),
+                    }
+                }
+                job.append(&hexs, 0.0, fmt(ink));
+                let chars: String = chunk.iter().map(|&b| if (0x20..0x7f).contains(&b) { b as char } else { '·' }).collect();
+                job.append(&format!(" {chars}"), 0.0, fmt(weak));
+                ui.add(egui::Label::new(job).wrap_mode(egui::TextWrapMode::Extend));
             }
         });
     });
@@ -3321,7 +3651,31 @@ mod tests {
         // Binary is recognised.
         let b = d.join("blob.dat");
         std::fs::write(&b, [1u8, 0, 2, 3]).unwrap();
-        assert!(matches!(load(&b, Kind::Text, 4), Content::Binary));
+        match load(&b, Kind::Text, 4) {
+            Content::Hex(h) => {
+                assert_eq!(h.bytes, [1, 0, 2, 3]);
+                assert!(h.note.is_none(), "a .dat file isn't named as anything");
+            }
+            _ => panic!("binary"),
+        }
+        // A binary file named as code (a Logic sampler instrument called .exs) shows its bytes
+        // and says why; a text file named as a video (a TypeScript module called .mts) is text.
+        let exs = d.join("Flute.exs");
+        std::fs::write(&exs, b"\x01\x01\x00\x40\x50\0\0\0TBOS(null)\0ent #1831\0").unwrap();
+        match load(&exs, Kind::Text, 26) {
+            Content::Hex(h) => {
+                assert!(h.note.as_deref().unwrap().starts_with("Named like a text"));
+                assert_eq!(h.strings, ["TBOS(null)", "ent #1831"]);
+            }
+            _ => panic!("exs"),
+        }
+        let mts = d.join("index.d.mts");
+        std::fs::write(&mts, "export declare function f(): void;\n").unwrap();
+        assert!(matches!(load(&mts, kind_of("index.d.mts"), 35), Content::Text { .. }));
+        // A TIFF named .tex is a picture.
+        let tex = d.join("Mode.tex");
+        image::RgbImage::from_pixel(2, 2, image::Rgb([0, 0, 255])).save_with_format(&tex, image::ImageFormat::Tiff).unwrap();
+        assert!(matches!(load(&tex, kind_of("Mode.tex"), 100), Content::Image { .. }));
         // UTF-16 text, as PowerShell writes it, with and without a byte-order mark.
         let le: Vec<u8> = "Handle  Name\r\n".encode_utf16().flat_map(u16::to_le_bytes).collect();
         assert_eq!(decode_text(&[&[0xff, 0xfe][..], &le].concat()).as_deref(), Some("Handle  Name\r\n"));

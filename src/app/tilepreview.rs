@@ -78,7 +78,8 @@ impl Default for TilePreviews {
 
 /// Whether a tile for this file can show what's in it.
 pub(super) fn previewable(name: &str) -> bool {
-    thumbs::wants_thumb(name) || thumbs::text_kind(name).is_some()
+    // A name the registry doesn't know may still be text: the worker looks at its contents.
+    thumbs::wants_thumb(name) || thumbs::text_kind(name).is_some() || (crate::formats::by_name(name).is_none() && !crate::formats::never_text(name))
 }
 
 /// Whether reading this file is safe while zooming: its data is on this computer.
@@ -472,7 +473,7 @@ impl App {
         } else if n.is_dir {
             let (r, _) = ui.allocate_exact_size(vec2(w, 96.0), Sense::hover());
             self.icons.paint(ui, Rect::from_center_size(r.center(), vec2(64.0, 64.0)), true, "", Color32::GRAY);
-        } else if crate::fsys::remote::is_remote(&path) && !previewable(&n.name) {
+        } else if crate::fsys::remote::is_remote(&path) && !(thumbs::wants_thumb(&n.name) || thumbs::text_kind(&n.name).is_some()) {
             // Nothing worth fetching from a server.
         } else {
             // The facts' height as last drawn (they're drawn after the preview).
@@ -719,6 +720,10 @@ mod tests {
         assert!(previewable("letter.docx"));
         assert!(previewable("essay.odt"));
         assert!(!previewable("app.exe"));
+        // Names the registry doesn't know may be text inside (a property list, a .strings table).
+        assert!(previewable("Info.plist"));
+        assert!(previewable("Localizable.strings"));
+        assert!(!previewable("libfoo.dylib"));
         assert!(!previewable("icon.svg") || thumbs::wants_thumb("icon.svg"));
     }
 

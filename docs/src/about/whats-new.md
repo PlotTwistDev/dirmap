@@ -15,6 +15,48 @@ Not released yet.
 
 Released 28 November 2026.
 
+### Files known by what's inside
+
+- A file whose name says one thing and whose contents say another is now previewed as what it
+  really is. On a Mac, `.exs` files are often Logic sampler instruments rather than Elixir code,
+  `.mts` files TypeScript rather than video, `.hdr` files XML rather than HDR pictures and `.tex`
+  files RealityKit textures (TIFF pictures) rather than LaTeX.
+- Text files with names Filescape doesn't know (property lists, `.strings` tables, `.tbd` stubs,
+  `.pyi` and shader files) now show their first lines on map tiles too, not just in the preview pane.
+- Files nothing can read show their **Bytes** in the preview pane and Quick Look: the first 64 KB as
+  offsets, hexadecimal and characters, with **Text inside** listing the readable text found in them.
+  See [Quick Look and the preview pane](../views/file-manager.md#quick-look-and-the-preview-pane).
+
+### Colour LUTs
+
+- Colour look-up tables now preview like Apple's `.scube` colour cubes: a test picture before and
+  after, slices through the cube, and **Export as .cube**. Read: Adobe and DaVinci Resolve `.cube`
+  (3D and 1D), Autodesk `.3dl`, Sony Imageworks `.spi1d` and `.spi3d`, Cinespace `.csp`, the
+  16-bit `.3dlut` cubes that camera makers' log-to-video conversions ship as, and Apple's
+  compressed `.zcube` cubes. The details give the format, size, precision and input and output
+  ranges. A 1D LUT is shown as the cube it makes.
+
+### Property lists, JSON and strings tables
+
+- Property lists (XML and binary), `.stringsdict` files, JSON and XML now open as a **Tree** of keys
+  and values to fold open, with **Text** a click away. Binary property lists, which showed nothing
+  before, also show their keys and values on map tiles.
+- Apple strings tables (`.strings`) show as a table of keys and translations, and `.loctable` files,
+  which hold every language at once, as a table per language.
+
+### Colour profiles and palettes
+
+- ICC colour profiles (`.icc`, `.icm`) show their gamut: the profile's primaries drawn over the
+  colours the eye can see, beside sRGB's for comparison, with its tone curves underneath. The
+  details give the profile's name, kind, white point, how much larger or smaller than sRGB it is,
+  its curve and version. Profiles built only from lookup tables (most printer profiles) show their
+  details and curves.
+- Colour palettes show their swatches, one to a row with the colour's name and value; click a row
+  to copy its hex value. Map tiles show the swatches as a grid. Read: Mac colour lists (`.clr`),
+  Adobe Swatch Exchange (`.ase`), Photoshop swatches (`.aco`) and colour tables (`.act`), GIMP
+  palettes (`.gpl`) and Xcode colour themes (`.xccolortheme`). CMYK and Lab swatches are shown
+  converted to screen colours, without a colour profile, so they are close rather than exact.
+
 ### Shaders
 
 - Shader files have their own preview: a **Shader** tab says which language and stage a shader is

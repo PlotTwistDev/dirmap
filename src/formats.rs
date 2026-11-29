@@ -46,6 +46,8 @@ pub enum Category {
     Database,
     /// 3D models, drawn here to turn about.
     Model,
+    /// Colour profiles (ICC) and palettes: the gamut and tone curves drawn, or the swatches.
+    Colour,
     /// Gaussian splat scenes: drawn on the graphics chip to turn about, with what's in them.
     Splat,
     /// Maps (GeoJSON, GPX, KML): their shapes drawn here, with no map tiles fetched.
@@ -126,6 +128,7 @@ impl Format {
                 Category::Video => ("A frame, playback and a filmstrip", "The system (AVFoundation, Media Foundation, or ffmpeg on Linux)"),
                 Category::Audio => ("Cover, waveform, tags and playback", "The system, with lofty for tags"),
                 Category::Pdf => ("Every page, in the pane and on map tiles", "hayro (the system for protected PDFs)"),
+                Category::Colour => ("The colours drawn: a profile's gamut against sRGB and its tone curves, or a palette's swatches with names and values", "Filescape"),
                 Category::Midi => ("A piano roll, with tempo and instruments", "midly"),
                 Category::Database => ("Each table's columns, first rows, row count and size in the file, largest first; read-only", "SQLite (rusqlite)"),
                 Category::Model => ("A shaded model to turn about", "Filescape (gltf for glTF)"),
@@ -134,11 +137,77 @@ impl Format {
                 Category::Saved => ("The picture the app saved inside the file, and the version that saved it", "Filescape"),
                 Category::DiskImage => ("A disc's files and folders with sizes (ISO 9660 and UDF); a Mac disk image's files (DMG); a virtual disk's size, type and partitions; a Windows image's editions", "Filescape; DMG files through the system on a Mac, or 7-Zip"),
                 Category::Science => ("The picture, with the scan's or telescope's details", "Filescape"),
-                Category::ColourLut => ("A test picture before and after the colour change, slices through the cube, and Export as .cube", "Filescape"),
+                Category::ColourLut => ("A test picture before and after the colour change, slices through the cube, its format, size and precision, and Export as .cube", "Filescape"),
                 Category::Map => ("The shapes, tracks and places drawn (no map behind them), with distance, climb and times for tracks", "Filescape"),
                 Category::Text | Category::Spreadsheet | Category::Document => ("A preview", "Filescape"),
             },
         }
+    }
+}
+
+impl Format {
+    /// Whether a file's first bytes (512 are enough) fit this format, for a file named as
+    /// one. Names can't always be trusted: on a Mac `.exs` is often a Logic sampler instrument
+    /// rather than an Elixir script, `.mts` a TypeScript module rather than a video, `.hdr` an
+    /// XML file and `.tex` a RealityKit texture. A format says no only when the bytes clearly
+    /// belong to something else; an empty or short head is accepted.
+    pub fn accepts(&self, head: &[u8]) -> bool {
+        if head.is_empty() {
+            return true;
+        }
+        match self.id {
+            // Radiance pictures always start with their signature.
+            "hdr" => head.starts_with(b"#?"),
+            // Colour profiles carry "acsp" at byte 36.
+            "icc" => head.len() < 40 || head.get(36..40) == Some(b"acsp"),
+            // Netpbm pictures can be plain text (P1, P2, P3).
+            "pnm" => true,
+            // Text and code: not if there are NUL bytes (UTF-16 with a byte-order mark is fine).
+            "text" | "markdown" => is_text(head),
+            // Binary formats named by extension: not if the file is plain text.
+            "video" | "audio" | "midi" | "pdf" | "psd" | "font" | "raw" | "heif" | "exr" | "sqlite" | "dicom" | "diskimage" => !is_plain_text(head),
+            _ => match self.category {
+                Category::Picture => !is_plain_text(head),
+                _ => true,
+            },
+        }
+    }
+}
+
+/// No NUL bytes, or UTF-16 with a byte-order mark: may be text.
+pub fn is_text(head: &[u8]) -> bool {
+    head.starts_with(&[0xff, 0xfe]) || head.starts_with(&[0xfe, 0xff]) || !head.contains(&0)
+}
+
+/// Readable UTF-8 text through and through: no NULs or other control bytes than tabs and line
+/// ends, and it decodes (a character cut off at the end is allowed).
+pub fn is_plain_text(head: &[u8]) -> bool {
+    if head.len() < 16 || head.iter().any(|&b| b < 0x20 && !matches!(b, b'\t' | b'\n' | b'\r' | 0x0c)) || head.contains(&0x7f) {
+        return false;
+    }
+    match std::str::from_utf8(head) {
+        Ok(_) => true,
+        Err(e) => e.error_len().is_none() && e.valid_up_to() + 4 > head.len(),
+    }
+}
+
+/// Extensions of programs, libraries and compiled data that are never text, so tiles needn't
+/// look inside them for a text snippet.
+const NEVER_TEXT: &[&str] = &[
+    "exe", "dll", "sys", "dylib", "so", "o", "a", "lib", "rlib", "rmeta", "bin", "node", "wasm", "pak", "car", "nib", "metallib", "class", "dex", "pyc", "dat", "idx",
+];
+
+/// Whether a file of this name is surely not text (see `NEVER_TEXT`).
+pub fn never_text(name: &str) -> bool {
+    NEVER_TEXT.contains(&crate::scan::ext_of(name).to_ascii_lowercase().as_str())
+}
+
+/// The format of a file from its name and first bytes: the name's format when the bytes fit it,
+/// otherwise the format the bytes' signature says. None when neither knows.
+pub fn detect(name: &str, head: &[u8]) -> Option<&'static Format> {
+    match by_name(name) {
+        Some(f) if f.accepts(head) => Some(f),
+        _ => sniff(head),
     }
 }
 
@@ -253,8 +322,11 @@ pub static FORMATS: &[Format] = &[
     Format { id: "dicom", name: "DICOM medical image", category: Category::Science, exts: &["dcm", "dicom"] },
     Format { id: "diskimage", name: "Disk image", category: Category::DiskImage, exts: &["iso", "img", "dmg", "vhd", "vhdx", "avhdx", "vmdk", "qcow2", "qcow", "vdi", "wim", "esd"] },
     Format { id: "scube", name: "Apple Core Image colour cube (LUT)", category: Category::ColourLut, exts: &["scube"] },
+    Format { id: "lut", name: "Colour LUT (.cube, .3dl, .3dlut, .zcube, .spi1d, .spi3d, .csp)", category: Category::ColourLut, exts: &["cube", "3dl", "3dlut", "zcube", "spi1d", "spi3d", "csp"] },
     Format { id: "fits", name: "FITS astronomy image", category: Category::Science, exts: &["fits", "fit", "fts"] },
     Format { id: "map", name: "Map data (GeoJSON, GPX, KML)", category: Category::Map, exts: &["geojson", "gpx", "kml", "kmz"] },
+    Format { id: "icc", name: "ICC colour profile", category: Category::Colour, exts: &["icc", "icm"] },
+    Format { id: "palette", name: "Colour palette (Mac colour list, Adobe ASE, Photoshop ACO/ACT, GIMP, Xcode theme)", category: Category::Colour, exts: &["clr", "ase", "aco", "act", "gpl", "xccolortheme"] },
     Format { id: "midi", name: "MIDI music", category: Category::Midi, exts: &["mid", "midi", "kar"] },
     Format { id: "pdf", name: "PDF document", category: Category::Pdf, exts: &["pdf"] },
     Format { id: "docx", name: "Word document", category: Category::Document, exts: &["docx", "docm", "dotx"] },
@@ -313,6 +385,10 @@ pub fn sniff(head: &[u8]) -> Option<&'static Format> {
         "hdr"
     } else if at(0, b"\0\x01\0\0") || at(0, b"OTTO") || at(0, b"ttcf") || at(0, b"true") {
         "font"
+    } else if at(36, b"acsp") {
+        "icc"
+    } else if at(0, b"ASEF") {
+        "palette"
     } else if at(0, b"8BPS") {
         "psd"
     } else if at(0, crate::tables::SQLITE_MAGIC) {
@@ -404,5 +480,28 @@ mod tests {
         assert_eq!(sniff(b"MThd\0\0\0\x06").map(|f| f.id), Some("midi"));
         assert_eq!(sniff(b"BEGIN:VCALENDAR\r\n").map(|f| f.id), Some("ical"));
         assert_eq!(by_name("Inbox.mbox").map(|f| f.id), Some("mbox"));
+    }
+
+    #[test]
+    fn content_beats_a_misleading_name() {
+        // A Logic sampler instrument named .exs (Elixir by name): binary, so not text.
+        assert_eq!(detect("Flute iOS KB.exs", b"\x01\x01\x00\x40\x50\0\0\0TBOS(null)\0").map(|f| f.id), None);
+        assert_eq!(detect("mix.exs", b"defmodule Mix do\n  use Mix.Project\nend\n").map(|f| f.id), Some("text"));
+        // A TypeScript module named .mts: text, so not a video.
+        assert_eq!(detect("index.d.mts", b"export declare function f(): void;\n").map(|f| f.id), None);
+        assert_eq!(detect("clip.mts", b"\x47\x40\x00\x10\x00\x00\xb0\x0d\x00\x01\xc1\x00\x00\x00\x01\xf0\x00").map(|f| f.id), Some("video"));
+        // An XML file named .hdr isn't a Radiance picture; a real one is.
+        assert_eq!(detect("pipeline.hdr", b"<?xml version=\"1.0\"?>\n<NUANCE>").map(|f| f.id), None);
+        assert_eq!(detect("sky.hdr", b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n").map(|f| f.id), Some("hdr"));
+        // A RealityKit texture named .tex is a TIFF, not LaTeX.
+        assert_eq!(detect("RKObjectMode3.tex", b"MM\0*\0\0\0\x08\0\x10\x01\0").map(|f| f.id), Some("tiff"));
+        assert_eq!(detect("paper.tex", b"\\documentclass{article}\n").map(|f| f.id), Some("text"));
+        // An Akai MPC drum sequence (.sxq) is MIDI inside.
+        assert_eq!(detect("Kit 118.sxq", b"MThd\0\0\0\x06\0\x01").map(|f| f.id), Some("midi"));
+        // UTF-16 text with a byte-order mark stays text; short or empty heads are trusted.
+        assert!(Format::get("text").accepts(b"\xff\xfeh\0i\0"));
+        assert!(Format::get("video").accepts(b""));
+        assert!(Format::get("png").accepts(b"short"));
+        assert!(Format::get("pnm").accepts(b"P3\n2 2\n255\n255 0 0  0 255 0\n0 0 255  255 255 255\n"));
     }
 }
