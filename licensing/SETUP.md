@@ -175,17 +175,21 @@ address into **URL inspection** at the top and press **Request indexing**.
    | `Filescape-linux.tar.gz` | any Linux, unpack and run | `latest/linux` |
 
    All Linux builds need glibc 2.35 or later (Ubuntu 22.04, Debian 12, Fedora 36 and newer).
-3. Upload each one under its object name, from the folder the files are in. `--cd` gives the
-   downloaded file its proper name:
+3. Upload each one under its object name, from the folder the files are in, using wrangler
+   (not drag-and-drop in the dashboard, which stores the file under its own name, which the site
+   doesn't link to). `--cd` gives the downloaded file its proper name, and `--cache-control
+   "no-cache"` makes browsers check for a newer file instead of reusing one they downloaded
+   before a release:
    ```
-   npx wrangler@4 r2 object put filescape-downloads/latest/windows --file Filescape-windows.zip --ct application/zip --cd "attachment; filename=Filescape-windows.zip" --remote
-   npx wrangler@4 r2 object put filescape-downloads/latest/macos --file Filescape-macos.dmg --ct application/x-apple-diskimage --cd "attachment; filename=Filescape-macos.dmg" --remote
-   npx wrangler@4 r2 object put filescape-downloads/latest/linux-appimage --file Filescape-linux.AppImage --ct application/vnd.appimage --cd "attachment; filename=Filescape-linux.AppImage" --remote
-   npx wrangler@4 r2 object put filescape-downloads/latest/linux-deb --file Filescape-linux.deb --ct application/vnd.debian.binary-package --cd "attachment; filename=filescape_amd64.deb" --remote
-   npx wrangler@4 r2 object put filescape-downloads/latest/linux-rpm --file Filescape-linux.rpm --ct application/x-rpm --cd "attachment; filename=filescape.x86_64.rpm" --remote
-   npx wrangler@4 r2 object put filescape-downloads/latest/linux --file Filescape-linux.tar.gz --ct application/gzip --cd "attachment; filename=Filescape-linux.tar.gz" --remote
+   npx wrangler@4 r2 object put filescape-downloads/latest/windows --file Filescape-windows.zip --ct application/zip --cd "attachment; filename=Filescape-windows.zip" --cache-control "no-cache" --remote
+   npx wrangler@4 r2 object put filescape-downloads/latest/macos --file Filescape-macos.dmg --ct application/x-apple-diskimage --cd "attachment; filename=Filescape-macos.dmg" --cache-control "no-cache" --remote
+   npx wrangler@4 r2 object put filescape-downloads/latest/linux-appimage --file Filescape-linux.AppImage --ct application/vnd.appimage --cd "attachment; filename=Filescape-linux.AppImage" --cache-control "no-cache" --remote
+   npx wrangler@4 r2 object put filescape-downloads/latest/linux-deb --file Filescape-linux.deb --ct application/vnd.debian.binary-package --cd "attachment; filename=filescape_amd64.deb" --cache-control "no-cache" --remote
+   npx wrangler@4 r2 object put filescape-downloads/latest/linux-rpm --file Filescape-linux.rpm --ct application/x-rpm --cd "attachment; filename=filescape.x86_64.rpm" --cache-control "no-cache" --remote
+   npx wrangler@4 r2 object put filescape-downloads/latest/linux --file Filescape-linux.tar.gz --ct application/gzip --cd "attachment; filename=Filescape-linux.tar.gz" --cache-control "no-cache" --remote
    ```
-   Uploading again replaces the file. The GitHub release keeps the same files as a mirror.
+   Uploading again replaces the file. Check with `curl -sI https://downloads.filescape.app/latest/macos`:
+   the size should match the release and `cache-control: no-cache` should be there. The GitHub release keeps the same files as a mirror.
 
    Upload each release a second time under its version number as well, so customers whose
    maintenance has ended can still download the newest version their licence unlocks (the
