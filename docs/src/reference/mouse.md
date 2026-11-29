@@ -68,6 +68,7 @@ The treemap or sunburst under the list in the Files workspace. Wheel, drag and t
 | **Wheel forward / back** | Zoom in / out towards the pointer. The spot under the pointer stays put. |
 | **Ctrl+wheel (⌘+scroll on a Mac), or pinch** | Zoom too. |
 | **Drag (left or middle button)** | Pan when zoomed in. Let go while moving to coast. |
+| **Drag a selected tile** | Move or copy the selected items: drop them on a folder's tiles, on the file manager or on a sidebar place. Files dragged from the file manager can be dropped on the treemap too; the folder under the pointer (or the one holding the file under it) gets an outline. The same keys as in the file manager switch between moving and copying. |
 | **Click** | Select the file (the folder list opens to show it). |
 | **Double-click** | Open the folder that holds the file (or frame the file if it's already in the folder on screen). |
 | **Right-click** | Zoom out one level: to the folder around the view, then to the parent folder. |
@@ -87,6 +88,7 @@ The treemap or sunburst under the list in the Files workspace. Wheel, drag and t
 | **Wheel forward** | Go into the top-level folder under the pointer. |
 | **Wheel back** | Go up one level. |
 | **Click the middle, or right-click** | Go up one level. |
+| **Drag a selected segment** | Move or copy the selected items onto another folder's segment, the middle (the folder shown) or the file manager. Items dragged from the file manager can be dropped on segments too. |
 
 ### File manager
 

@@ -32,6 +32,11 @@ Not released yet.
   network location that isn't available.
 - Lists, the Icons view, columns and the sidebar scroll when you drag items near their top or
   bottom edge.
+- In Storage Analysis, drag a selected tile on the treemap, or a selected segment on the
+  sunburst, to move or copy it into another folder there, into the file manager or onto a
+  sidebar place. Items dragged from the file manager can be dropped onto the treemap and
+  sunburst too: the folder under the pointer gets the outline. Dragging anything that isn't
+  selected still pans the map.
 - **Settings > General > Appearance > Drag and drop**: Enhanced (the card), Minimal (one line) or
   System (the system's pointer shapes).
 
