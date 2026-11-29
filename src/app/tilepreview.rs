@@ -306,8 +306,8 @@ impl App {
             // A document of more than one page: its counter, and arrows while it's looked at.
             let known = doc.or_else(|| self.tile_prev.pages.count(&path).filter(|_| pageable));
             if let Some((count, unit)) = known.filter(|k| k.0 > 1 && alpha > 0.5) {
-                let show = is_hover || is_sel || self.tile_prev.pages.lingers(&path);
-                self.tile_prev.pages.draw_controls(&p, inner, strip_top, &path, count, unit, show, alpha);
+                let show = is_hover || is_sel || self.tile_prev.pages.lingers(&path) || self.tile_prev.pages.menu.as_ref().is_some_and(|m| m.0 == path);
+                self.tile_prev.pages.draw_controls(&p, inner, strip_top, &path, &abs, count, unit, show, alpha);
             }
             if alpha > 0.35 {
                 shown.insert(rel);
@@ -325,11 +325,38 @@ impl App {
             tp.pages.no_rest();
         }
         tp.pages.jump_box(&ctx, &docs_drawn);
-        tp.pages.flush();
+        let picked = tp.pages.menu_box(&ctx, &docs_drawn);
+        let selected = self.selected.as_ref().map(|abs| self.full_path(abs));
+        self.tile_prev.pages.keep_in_step(&ctx, selected.as_deref());
+        if let Some((pick, path, abs)) = picked {
+            self.tile_page_pick(&ctx, pick, &path, abs);
+        }
+        self.tile_prev.pages.flush();
         if fading {
             ctx.request_repaint();
         }
         shown
+    }
+
+    /// Do what was picked on a document tile's menu.
+    fn tile_page_pick(&mut self, ctx: &egui::Context, pick: super::tilepages::Pick, path: &Path, abs: Vec<u32>) {
+        use super::tilepages::Pick;
+        let page = self.tile_prev.pages.page(path);
+        match pick {
+            Pick::Open => self.open_default(path.to_path_buf(), false, None),
+            Pick::ShowInPane | Pick::QuickLook => {
+                // Selected, so the pane (or Quick Look) shows it, at the tile's page.
+                self.tile_prev.pages.pending_select = Some(abs);
+                if !self.map_in_dock {
+                    self.files.prefs.map_preview = true;
+                }
+                super::preview::pane_goto(ctx, path, page);
+                if pick == Pick::QuickLook {
+                    self.files.look.open = true;
+                    self.files.look.from_map = true;
+                }
+            }
+        }
     }
 
     /// The newest picture of the video playing under the pointer, starting it once the pointer

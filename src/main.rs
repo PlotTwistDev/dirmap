@@ -96,6 +96,7 @@ mod savedpic;
 mod scan;
 mod diskimage;
 mod sciimage;
+mod lutfile;
 mod sequences;
 mod snapshot;
 mod soundinfo;

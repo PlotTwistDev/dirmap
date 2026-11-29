@@ -47,6 +47,16 @@ pub(super) enum Act {
     Last,
     /// Type a page number.
     Jump,
+    /// The tile's menu: show in the preview pane, keep in step with it, open, Quick Look.
+    Menu,
+}
+
+/// What was picked on a tile's menu, for the app to do.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Pick {
+    ShowInPane,
+    QuickLook,
+    Open,
 }
 
 /// A control drawn on a tile this frame, for the map's clicks.
@@ -54,6 +64,8 @@ pub(super) enum Act {
 pub(super) struct Ctl {
     pub rect: Rect,
     pub path: PathBuf,
+    /// The tile, as a path in the tree.
+    pub abs: Vec<u32>,
     pub act: Act,
 }
 
@@ -134,6 +146,15 @@ pub(super) struct TilePages {
     wheel: (f64, Option<PathBuf>),
     /// The frame whose keys and wheel have been acted on.
     input_frame: Option<u64>,
+    /// The tile whose menu is open: its file, its place in the tree, and the menu button.
+    pub menu: Option<(PathBuf, Vec<u32>, Rect)>,
+    /// A tile the menu asked to select (taken by the map).
+    pub pending_select: Option<Vec<u32>>,
+    /// Keep the selected tile's page and the preview pane's in step (off: they're independent).
+    pub sync: bool,
+    /// The selected document's page on its tile and in the pane when last compared, and whether
+    /// the pane was just told to move (its next page is taken as it is, not copied back).
+    synced: Option<(PathBuf, usize, Option<usize>, bool)>,
 }
 
 fn bucket(px: f32) -> u32 {
@@ -248,7 +269,7 @@ impl TilePages {
             Act::Next => (p + 1).min(n.saturating_sub(1)),
             Act::First => 0,
             Act::Last => n.saturating_sub(1),
-            Act::Jump => {
+            Act::Jump | Act::Menu => {
                 return false;
             }
         };
@@ -480,7 +501,7 @@ impl TilePages {
     /// (`show`), its arrows; and note them for the map's clicks. `inner` is the tile inside its
     /// frame, `bottom` the top of the name strip (the controls stay clear of the name and size).
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn draw_controls(&mut self, painter: &egui::Painter, inner: Rect, bottom: f32, path: &Path, n: usize, unit: Unit, show: bool, alpha: f32) {
+    pub(super) fn draw_controls(&mut self, painter: &egui::Painter, inner: Rect, bottom: f32, path: &Path, abs: &[u32], n: usize, unit: Unit, show: bool, alpha: f32) {
         let ctx = painter.ctx().clone();
         let page = self.page(path);
         let room = room(inner);
@@ -531,7 +552,7 @@ impl TilePages {
             painter.galley(text_at, g, Color32::WHITE);
         }
         if t > 0.5 {
-            self.controls.push(Ctl { rect: jump_rect, path: path.to_path_buf(), act: Act::Jump });
+            self.controls.push(Ctl { rect: jump_rect, path: path.to_path_buf(), abs: abs.to_vec(), act: Act::Jump });
             if jump_hot {
                 tip = Some(format!("Go to a {}…", unit.word()));
             }
@@ -546,7 +567,7 @@ impl TilePages {
                 }
                 chevron(painter, r, dir, true, ink(t * if live { 1.0 } else { 0.3 }));
                 if t > 0.5 {
-                    self.controls.push(Ctl { rect: r, path: path.to_path_buf(), act });
+                    self.controls.push(Ctl { rect: r, path: path.to_path_buf(), abs: abs.to_vec(), act });
                 }
             }
         }
@@ -567,11 +588,26 @@ impl TilePages {
                 }
                 chevron(painter, r, dir, false, ink(t * if live { 1.0 } else { 0.3 }));
                 if t > 0.5 {
-                    self.controls.push(Ctl { rect: r, path: path.to_path_buf(), act });
+                    self.controls.push(Ctl { rect: r, path: path.to_path_buf(), abs: abs.to_vec(), act });
                 }
             }
         }
-        if let Some(text) = tip.filter(|_| self.jump.is_none()) {
+        // The menu button, in the top right corner of big tiles.
+        if full && t > 0.01 {
+            let r = Rect::from_min_size(pos2(inner.right() - 34.0, inner.top() + 6.0), vec2(28.0, 22.0));
+            let on = t > 0.5 && hot(r);
+            painter.rect_filled(r, 6.0, back(t, on));
+            for k in -1..=1 {
+                painter.circle_filled(r.center() + vec2(k as f32 * 6.0, 0.0), 1.8, ink(t));
+            }
+            if on {
+                tip = Some(format!("Show this {} in the preview pane, and more", unit.word()));
+            }
+            if t > 0.5 {
+                self.controls.push(Ctl { rect: r, path: path.to_path_buf(), abs: abs.to_vec(), act: Act::Menu });
+            }
+        }
+        if let Some(text) = tip.filter(|_| self.jump.is_none() && self.menu.is_none()) {
             let id = egui::Id::new(("tile-pages-tip", path));
             let rest = ctx.input(|i| i.pointer.time_since_last_movement());
             if rest > 0.5 {
@@ -632,10 +668,89 @@ impl TilePages {
         }
     }
 
+    /// The menu of the tile it was opened on. Returns what was picked, with the tile.
+    pub(super) fn menu_box(&mut self, ctx: &egui::Context, drawn: &HashSet<PathBuf>) -> Option<(Pick, PathBuf, Vec<u32>)> {
+        let (path, abs, at) = self.menu.clone()?;
+        if !drawn.contains(&path) {
+            self.menu = None;
+            return None;
+        }
+        let unit = self.count(&path).map(|c| c.1).unwrap_or(Unit::Page);
+        let page = self.page(&path);
+        let word = unit.word();
+        let mut pick = None;
+        let mut close = false;
+        let area = egui::Area::new(egui::Id::new("tile-page-menu")).order(egui::Order::Foreground).fixed_pos(at.left_bottom() + vec2(0.0, 4.0)).show(ctx, |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.set_min_width(240.0);
+                if ui.button(format!("Show This {} in the Preview Pane", title(word))).clicked() {
+                    pick = Some(Pick::ShowInPane);
+                }
+                let mut sync = self.sync;
+                if ui.checkbox(&mut sync, "Keep in Step with the Preview Pane").on_hover_text(format!("Turning the {word} here turns it in the preview pane, and the other way round, for the selected file")).changed() {
+                    self.sync = sync;
+                    self.synced = None;
+                    close = true;
+                }
+                ui.separator();
+                if ui.add_enabled(page > 0, egui::Button::new(format!("Back to the First {}", title(word)))).clicked() {
+                    self.touched = Some((path.clone(), Instant::now()));
+                    self.go(&path, 0);
+                    close = true;
+                }
+                if ui.button("Open").on_hover_text("Open it in its usual app").clicked() {
+                    pick = Some(Pick::Open);
+                }
+                if ui.button("Quick Look").on_hover_text(format!("A large preview, at this {word}")).clicked() {
+                    pick = Some(Pick::QuickLook);
+                }
+            });
+        });
+        let clicked_away = ctx.input(|i| i.pointer.any_pressed()) && !ctx.pointer_hover_pos().is_some_and(|p| area.response.rect.contains(p) || at.contains(p));
+        if pick.is_some() || close || clicked_away || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.menu = None;
+        }
+        pick.map(|p| (p, path, abs))
+    }
+
+    /// Keep the selected document's tile and the preview pane on the same page, when asked to:
+    /// whichever moved since last time, the other follows.
+    pub(super) fn keep_in_step(&mut self, ctx: &egui::Context, selected: Option<&Path>) {
+        let Some(path) = selected.filter(|_| self.sync).filter(|p| self.count(p).is_some()) else {
+            self.synced = None;
+            return;
+        };
+        let tile = self.page(path);
+        let pane = super::preview::pane_page(ctx, path);
+        match self.synced.take() {
+            Some((p, t, last_pane, settling)) if p == path => {
+                if t != tile {
+                    super::preview::pane_goto(ctx, path, tile);
+                    self.synced = Some((p, tile, pane, true));
+                    return;
+                }
+                if !settling && pane.is_some() && pane != last_pane {
+                    self.go(path, pane.unwrap_or(0));
+                }
+                self.synced = Some((p, self.page(path), pane, false));
+            }
+            // Newly in step: the pane goes to the tile's page.
+            _ => {
+                super::preview::pane_goto(ctx, path, tile);
+                self.synced = Some((path.to_path_buf(), tile, pane, true));
+            }
+        }
+    }
+
     /// Open the page-number box over a tile's counter.
     pub(super) fn start_jump(&mut self, path: &Path, at: Rect) {
         self.jump = Some(Jump { path: path.to_path_buf(), text: (self.page(path) + 1).to_string(), at, fresh: true });
     }
+}
+
+fn title(word: &str) -> String {
+    let mut c = word.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
 }
 
 /// How much of the page controls a tile this size gets.
@@ -766,6 +881,25 @@ mod tests {
         // Page 3 is landscape: 512 across.
         assert_eq!(size.x.max(size.y), 512.0);
         assert!(size.x > size.y);
+        // Kept in step with the preview pane: the tile's turns go to the pane, the pane's come back.
+        let goto = |ctx: &egui::Context| ctx.data_mut(|d| d.remove_temp::<usize>(egui::Id::new(("pane-goto", a.as_path()))));
+        let pane_at = |ctx: &egui::Context, p: usize| ctx.data_mut(|d| d.insert_temp(egui::Id::new(("pane-page", a.as_path())), p));
+        t.keep_in_step(&ctx, Some(&a));
+        assert_eq!(goto(&ctx), None, "off unless asked for");
+        t.sync = true;
+        t.keep_in_step(&ctx, Some(&a));
+        assert_eq!(goto(&ctx), Some(3));
+        pane_at(&ctx, 3);
+        t.keep_in_step(&ctx, Some(&a));
+        t.act(&a, Act::Next);
+        t.keep_in_step(&ctx, Some(&a));
+        assert_eq!(goto(&ctx), Some(4));
+        pane_at(&ctx, 4);
+        t.keep_in_step(&ctx, Some(&a));
+        pane_at(&ctx, 1);
+        t.keep_in_step(&ctx, Some(&a));
+        assert_eq!(t.page(&a), 1, "the pane's page comes back to the tile");
+        assert_eq!(goto(&ctx), None);
         // A changed file is opened again.
         assert_eq!(t.want_doc(&a, 2), None);
         std::fs::remove_dir_all(&dir).ok();

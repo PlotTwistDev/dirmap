@@ -56,6 +56,8 @@ no arrows.
    Shift+wheel, progressive resolution, caches. Help pages and shortcuts.
 2. More formats: multi-page TIFF (`tiff` crate, already built in), CBZ (also gets first-page
    thumbnails), spreadsheet sheets and slide text (text units, drawn once at any size).
-3. Preview pane: Show This Page in Preview Pane, optional sync (off by default), Reset to First
-   Page, Open Document, Quick Look on the tile's menu; optional thumbnail strip on very large
-   tiles.
+3. Preview pane: a ⋯ menu on big tiles with Show This Page in the Preview Pane, Keep in Step
+   with the Preview Pane (off by default; PDF pages and sheets, through `preview::pane_goto` /
+   `pane_page`), Back to the First Page, Open and Quick Look at the tile's page. Not done: the
+   optional thumbnail strip, and opening the external app at the tile's page (no reliable way
+   across apps and systems).

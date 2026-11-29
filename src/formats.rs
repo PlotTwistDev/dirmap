@@ -58,6 +58,8 @@ pub enum Category {
     Saved,
     /// DICOM and FITS: scientific pictures, decoded here.
     Science,
+    /// Colour look-up tables (Apple Core Image .scube): a test picture before and after.
+    ColourLut,
     /// Disk images: a disc's files listed, a virtual disk's size and partitions (read-only).
     DiskImage,
 }
@@ -132,6 +134,7 @@ impl Format {
                 Category::Saved => ("The picture the app saved inside the file, and the version that saved it", "Filescape"),
                 Category::DiskImage => ("A disc's files and folders with sizes (ISO 9660 and UDF); a Mac disk image's files (DMG); a virtual disk's size, type and partitions; a Windows image's editions", "Filescape; DMG files through the system on a Mac, or 7-Zip"),
                 Category::Science => ("The picture, with the scan's or telescope's details", "Filescape"),
+                Category::ColourLut => ("A test picture before and after the colour change, slices through the cube, and Export as .cube", "Filescape"),
                 Category::Map => ("The shapes, tracks and places drawn (no map behind them), with distance, climb and times for tracks", "Filescape"),
                 Category::Text | Category::Spreadsheet | Category::Document => ("A preview", "Filescape"),
             },
@@ -310,6 +313,7 @@ pub static FORMATS: &[Format] = &[
     Format { id: "daw", name: "Music project (Ableton Live, REAPER, FL Studio, Cubase, Nuendo, Logic Pro)", category: Category::Document, exts: &["als", "rpp", "flp", "cpr", "npr", "logicx"] },
     Format { id: "dicom", name: "DICOM medical image", category: Category::Science, exts: &["dcm", "dicom"] },
     Format { id: "diskimage", name: "Disk image", category: Category::DiskImage, exts: &["iso", "img", "dmg", "vhd", "vhdx", "avhdx", "vmdk", "qcow2", "qcow", "vdi", "wim", "esd"] },
+    Format { id: "scube", name: "Apple Core Image colour cube (LUT)", category: Category::ColourLut, exts: &["scube"] },
     Format { id: "fits", name: "FITS astronomy image", category: Category::Science, exts: &["fits", "fit", "fts"] },
     Format { id: "map", name: "Map data (GeoJSON, GPX, KML)", category: Category::Map, exts: &["geojson", "gpx", "kml", "kmz"] },
     Format { id: "icc", name: "ICC colour profile", category: Category::Colour, exts: &["icc", "icm"] },

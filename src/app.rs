@@ -2546,6 +2546,10 @@ impl App {
             if first_pass {
                 match c.act {
                     tilepages::Act::Jump => self.tile_prev.pages.start_jump(&c.path, c.rect),
+                    tilepages::Act::Menu => {
+                        let open = self.tile_prev.pages.menu.as_ref().is_some_and(|m| m.0 == c.path);
+                        self.tile_prev.pages.menu = if open { None } else { Some((c.path.clone(), c.abs.clone(), c.rect)) };
+                    }
                     act => {
                         self.tile_prev.pages.act(&c.path, act);
                     }
@@ -2772,6 +2776,9 @@ impl App {
                 self.map.last_build_ms
             );
             painter.text(bounds.right_bottom() - vec2(6.0, 6.0), Align2::RIGHT_BOTTOM, text, FontId::monospace(11.0), Color32::WHITE);
+        }
+        if select.is_none() {
+            select = self.tile_prev.pages.pending_select.take();
         }
         let selecting = select.is_some();
         if let Some(p) = select {

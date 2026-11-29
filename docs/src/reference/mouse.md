@@ -74,6 +74,7 @@ The treemap or sunburst under the list in the Files workspace. Wheel, drag and t
 | **Back / forward mouse buttons** | Back and Forward through places you've looked at. |
 | **Click ‹ or › on a document's tile** | Previous or next page, on that tile only. |
 | **Click a document tile's page counter** | Type a page number to go to. |
+| **Click ⋯ on a big document tile** | Show this page in the preview pane, keep the two in step, go back to the first page, open it or Quick Look it. |
 | **Shift+wheel over a document's tile** | Turn its pages. |
 
 ### Sunburst
