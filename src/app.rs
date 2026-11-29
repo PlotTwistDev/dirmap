@@ -2419,6 +2419,8 @@ impl App {
         let ctx = ui.ctx().clone();
         let feel = self.feel();
         self.update_map_paint();
+        // Kept in view first when the map changes shape.
+        self.map.set_focus_hints(None, self.selected.as_deref());
         self.map.sync(&ctx, &tree, &self.zoom, bounds, &feel);
 
         // ---- input: everything goes through the one camera ----
@@ -2465,7 +2467,7 @@ impl App {
                 amount += pinch.ln() * feel.sensitivity.sqrt();
             }
             if amount != 0.0 {
-                self.map.zoom_wheel(amount, p, bounds, &feel);
+                self.map.zoom_wheel(&tree, amount, p, bounds, &feel);
             }
             // Zooming while moving the pointer: the point under the pointer *now* stays put.
             self.map.follow_pointer(p, bounds);
@@ -2473,7 +2475,7 @@ impl App {
         if first_pass && (plus || minus) {
             let at = pointer.unwrap_or(bounds.center());
             let dir = if plus { 1.0 } else { -1.0 };
-            self.map.zoom_wheel(dir * camera::NOTCH * 2.0 * feel.sensitivity, at, bounds, &feel);
+            self.map.zoom_wheel(&tree, dir * camera::NOTCH * 2.0 * feel.sensitivity, at, bounds, &feel);
         }
         // Drag to pan (left or middle button). A drag never selects.
         if resp.dragged_by(egui::PointerButton::Primary) || resp.dragged_by(egui::PointerButton::Middle) {

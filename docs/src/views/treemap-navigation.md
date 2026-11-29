@@ -69,6 +69,24 @@ you've stopped there for a moment, up to 200 of them.
 
 Going back after zooming, panning and opening folders retraces your steps exactly.
 
+## Resizing keeps your place
+
+A treemap fills the space it has, so when the map changes shape (you resize the window, maximise
+it, open or close a panel such as the preview pane, or move between Storage Analysis and the map
+in Files) the folder is laid out again and the tiles move. Filescape keeps the file or folder you
+were looking at in view, at about the same size and in about the same place, as if you were
+looking at the same spot through a differently sized window. It picks what to keep, in order:
+
+1. the selected file or folder, while it's mostly on screen and no bigger than the map;
+2. the tile under the pointer when you last zoomed with the wheel;
+3. otherwise the tile in the middle of the map.
+
+If the map gets too small for it, Filescape zooms out just enough to keep it all on screen. While
+you're still dragging the window edge the map is scaled; once you stop it's laid out for the new
+shape and the old layout fades into the new one (at once if **Smooth zoom** is off). Making the map
+smaller and then bigger again brings back exactly what you had. Fully zoomed out, the map stays
+fully zoomed out. Nothing is read from disk again.
+
 ## Clicking during an animation
 
 Clicks are ignored while a folder is opening or closing (a fraction of a second), so a quick
