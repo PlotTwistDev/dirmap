@@ -1700,7 +1700,10 @@ impl App {
             .resizable(true)
             .frame(side)
             .show(ui, |ui| {
-                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| self.sidebar(ui));
+                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                    drag::edge_scroll(ui);
+                    self.sidebar(ui)
+                });
             });
         self.files.prefs.sidebar_width = r.response.rect.width();
         self.help_regions.push((r.response.rect, topics::FILE_MANAGER));
@@ -2416,7 +2419,7 @@ impl App {
                         hover_tab = Some(i);
                     }
                     if let Location::Dir(d) = &here
-                        && let Some(drop) = self.folder_drop(ui, &resp, d)
+                        && let Some(drop) = self.folder_drop_as(ui, &resp, d, super::drag::Target::Tab)
                     {
                         picks.drop = Some(drop);
                     }
@@ -2453,6 +2456,7 @@ impl App {
         match hover_tab {
             Some(i) => match self.files.drag_hover_tab {
                 Some((key, since)) if key == (pane, i) => {
+                    self.drag.set_ring(((now - since) / 0.6) as f32);
                     if now - since > 0.6 {
                         picks.switch_tab = Some(i);
                         self.files.drag_hover_tab = None;
@@ -2731,6 +2735,7 @@ impl App {
             let two_panes = self.files.panes.len() > 1;
             let can_paste = self.can_paste();
             let out = area.show_rows(ui2, row_h, order.len() + heads.len(), |ui, range| {
+                drag::edge_scroll(ui);
                 for line in range {
                     let r = match views::line_at(heads, line) {
                         views::Line::Item(pos) => pos,
@@ -2925,7 +2930,7 @@ impl App {
         let here = dir.to_path_buf();
         // A drop on the empty part of the list goes into this folder; a favourite opens here.
         if !self.files.drop_claimed
-            && let Some(d) = self.folder_drop_as(ui, &empty, &here, true)
+            && let Some(d) = self.folder_drop_as(ui, &empty, &here, super::drag::Target::Background)
         {
             picks.drop = Some(d);
         }
@@ -3056,6 +3061,7 @@ impl App {
         let color_for = |ext: &str| colors.get(ext).or_else(|| colors.get(&ext.to_lowercase())).copied().unwrap_or(Color32::GRAY);
         let mut drops: Vec<(egui::Response, PathBuf)> = Vec::new();
         let out = area.show_rows(ui, cell_h, rows, |ui, range| {
+            drag::edge_scroll(ui);
             for row in range {
                 let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), cell_h), Sense::hover());
                 for c in 0..cols {
@@ -3594,7 +3600,11 @@ impl App {
         t.scroll_to_cursor = true;
     }
 
-    fn files_apply(&mut self, picks: FPicks) {
+    fn files_apply(&mut self, mut picks: FPicks) {
+        // A folder held under dragged items opened by itself: go there in this pane.
+        if let Some(d) = self.drag.take_open() {
+            picks.go = Some(Location::Dir(d));
+        }
         if let Some(k) = picks.sort {
             let p = self.files.pane_mut();
             if p.sort == k {

@@ -17,6 +17,11 @@ Not released yet.
   folder into itself**, **Destination is read-only** (archives, or folders you can't change).
 - Storage Analysis' file manager uses the same card and rules as Files.
 - **Escape** cancels a drag.
+- Hold dragged items over a folder, a part of the path or a sidebar place and it opens after a
+  moment, with a ring filling on the card while you wait, so you can reach a folder deep down
+  without letting go. Tabs show the same ring before they switch.
+- Lists, the Icons view, columns and the sidebar scroll when you drag items near their top or
+  bottom edge.
 - **Settings > General > Appearance > Drag and drop**: Enhanced (the card), Minimal (one line) or
   System (the system's pointer shapes).
 
