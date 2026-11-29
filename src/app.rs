@@ -2057,9 +2057,10 @@ impl App {
     // ---------- sunburst ----------
 
     fn sunburst_panel(&mut self, ui: &mut egui::Ui) {
-        let (resp, painter) = ui.allocate_painter(ui.available_size(), Sense::click());
+        let (resp, painter) = ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
         let Some(tree) = self.shown_tree() else { return };
         let back = self.shown_back();
+        let carrying = egui::DragAndDrop::has_payload_of_type::<browser::DragItems>(ui.ctx());
         if tree.at(&self.zoom).is_none() {
             self.zoom.clear();
         }
@@ -2068,7 +2069,9 @@ impl App {
             let segs = sunburst::layout(zroot, 6, 0.003);
             self.sun = Some(SunCache { zoom: self.zoom.clone(), segs });
         }
-        let segs = &self.sun.as_ref().unwrap().segs;
+        // Taken out while drawing (a drop below needs `self`), put back at the end.
+        let sun = self.sun.take().unwrap();
+        let segs = &sun.segs;
         let rect = resp.rect;
         let center = rect.center();
         let radius = (rect.width().min(rect.height()) / 2.0 - 10.0).max(30.0);
@@ -2079,7 +2082,8 @@ impl App {
         let backdrop = if ui.visuals().dark_mode { Color32::from_gray(30) } else { Color32::from_gray(236) };
         painter.rect_filled(rect, 0.0, backdrop);
 
-        let pointer = resp.hover_pos();
+        // Files carried in from elsewhere don't make the map "hovered", so follow the pointer itself.
+        let pointer = resp.hover_pos().or_else(|| ui.ctx().pointer_latest_pos().filter(|_| carrying && resp.contains_pointer()));
         let in_hole = pointer.is_some_and(|p| (p - center).length() < hole);
         let hover = pointer.and_then(|p| {
             let d = p - center;
@@ -2196,6 +2200,72 @@ impl App {
             }
         }
 
+        // A drag that starts on a selected segment carries the selection.
+        if resp.drag_started_by(egui::PointerButton::Primary) && !self.map_in_dock {
+            let origin = ui.input(|i| i.pointer.press_origin());
+            let at = origin.and_then(|p| {
+                let d = p - center;
+                let r = d.length();
+                if r < hole || r > radius {
+                    return None;
+                }
+                let ring = ((r - hole) / ring_w) as u16 + 1;
+                let a = sunburst::angle_of(d.x, d.y);
+                segs.iter().find(|s| s.ring == ring && a >= s.a0 && a < s.a1)
+            });
+            if let Some(seg) = at {
+                let mut abs = self.zoom.clone();
+                abs.extend_from_slice(&seg.path);
+                let chosen = self.chosen();
+                if chosen.iter().any(|c| *c == abs) {
+                    let dirs = chosen.iter().map(|c| tree.at(c).is_some_and(|n| n.is_dir)).collect();
+                    let size = chosen.iter().map(|c| tree.at(c).map(|n| n.size)).sum();
+                    let items = chosen.iter().map(|c| self.full_path(c)).collect();
+                    resp.dnd_set_drag_payload(browser::DragItems(items, dirs, size));
+                }
+            }
+        }
+        // Carrying files over a segment: its folder (or the one holding the file) takes them;
+        // over the middle, the folder shown.
+        if carrying && !self.map_in_dock && (hover.is_some() || in_hole) {
+            let mut abs = self.zoom.clone();
+            let mut outline = None;
+            if let Some(i) = hover {
+                let mut seg = &segs[i];
+                if !zroot.at(&seg.path).is_some_and(|n| n.is_dir) {
+                    // The folder segment holding the file, one ring in.
+                    let parent = &seg.path[..seg.path.len() - 1];
+                    match segs.iter().find(|s| s.path == parent) {
+                        Some(p) => seg = p,
+                        None => seg = &segs[i],
+                    }
+                }
+                abs.extend_from_slice(&seg.path);
+                if tree.at(&abs).is_some_and(|n| !n.is_dir) {
+                    abs.pop();
+                } else {
+                    outline = Some(arc_outline(center, r_in(seg.ring), r_in(seg.ring) + ring_w, seg.a0, seg.a1));
+                }
+            }
+            let dest = self.full_path(&abs);
+            let drop = self.area_drop(ui, Rect::NOTHING, &dest);
+            let dark = ui.visuals().dark_mode;
+            if let Some(look) = self.offered().filter(|l| l.accepts()).filter(|_| self.view().drag_look != settings::DragLook::System) {
+                let c = look.colour(dark);
+                match outline {
+                    Some(pts) => {
+                        painter.add(egui::Shape::closed_line(pts, Stroke::new(2.5, c)));
+                    }
+                    None => {
+                        painter.circle_stroke(center, hole - 1.0, Stroke::new(2.5, c));
+                    }
+                }
+            }
+            if let Some((items, dest, op)) = drop {
+                self.transfer(items, dest, op == dnd::DropOp::Copy);
+            }
+        }
+
         let prev_status = self.hover_status.take();
         let child = hover.map(|i| segs[i].path[0]);
         let mut zoom_to = wheel_zoom(&mut self.wheel, ui, resp.hovered(), &tree, &self.zoom, child);
@@ -2225,6 +2295,7 @@ impl App {
         if zoom_to.is_some() || select.is_some() || self.hover_status != prev_status {
             ui.ctx().request_repaint();
         }
+        self.sun = Some(sun);
         if let Some(z) = zoom_to {
             self.zoom = z;
         }
@@ -2551,8 +2622,44 @@ impl App {
             let dir = if plus { 1.0 } else { -1.0 };
             self.map.zoom_wheel(&tree, dir * camera::NOTCH * 2.0 * feel.sensitivity, at, bounds, &feel);
         }
+        // A drag that starts on a selected tile carries the selection, like a drag in the file
+        // manager; anywhere else it pans.
+        if first_pass && resp.drag_started_by(egui::PointerButton::Primary) && !self.map_in_dock && !self.map.dragging {
+            let origin = ui.input(|i| i.pointer.press_origin());
+            if let Some((rel, _)) = origin.and_then(|p| self.map.hit(&tree, bounds, p)) {
+                let mut abs = self.map.root().unwrap_or(&[]).to_vec();
+                abs.extend_from_slice(&rel);
+                let chosen = self.chosen();
+                if !abs.is_empty() && chosen.iter().any(|c| *c == abs) {
+                    let dirs = chosen.iter().map(|c| tree.at(c).is_some_and(|n| n.is_dir)).collect();
+                    let size = chosen.iter().map(|c| tree.at(c).map(|n| n.size)).sum();
+                    let items = chosen.iter().map(|c| self.full_path(c)).collect();
+                    resp.dnd_set_drag_payload(browser::DragItems(items, dirs, size));
+                }
+            }
+        }
+        let carrying = egui::DragAndDrop::has_payload_of_type::<browser::DragItems>(&ctx);
+        // Carrying files over the map: the folder under the pointer (or the one holding the file
+        // under it) takes them.
+        if carrying && !self.map_in_dock && resp.contains_pointer() && !self.map.in_transition() {
+            let at = ctx.pointer_latest_pos().filter(|p| bounds.contains(*p));
+            if let Some((rel, _)) = at.and_then(|p| self.map.hit(&tree, bounds, p)) {
+                let mut abs = self.map.root().unwrap_or(&[]).to_vec();
+                abs.extend_from_slice(&rel);
+                if tree.at(&abs).is_some_and(|n| !n.is_dir) {
+                    abs.pop();
+                }
+                let rect = self.map.screen_rect_of(&tree, bounds, &abs).map(|r| r.intersect(bounds)).unwrap_or(bounds);
+                let dest = self.full_path(&abs);
+                if let Some((items, dest, op)) = self.area_drop(ui, rect, &dest) {
+                    if first_pass {
+                        self.transfer(items, dest, op == dnd::DropOp::Copy);
+                    }
+                }
+            }
+        }
         // Drag to pan (left or middle button). A drag never selects.
-        if resp.dragged_by(egui::PointerButton::Primary) || resp.dragged_by(egui::PointerButton::Middle) {
+        if (resp.dragged_by(egui::PointerButton::Primary) && !carrying) || resp.dragged_by(egui::PointerButton::Middle) {
             self.map.dragging = true;
             if first_pass {
                 self.map.pan(resp.drag_delta(), bounds);

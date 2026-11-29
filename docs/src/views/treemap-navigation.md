@@ -26,6 +26,15 @@ When you're zoomed in, **drag** with the left or middle mouse button to move the
 becomes a hand. Let go while still moving and the map coasts to a stop (when Smooth zoom is on). Dragging never selects
 anything, so you can't select by accident.
 
+## Moving files on the map
+
+A drag that starts on a **selected** tile picks up the selection instead of panning, with the
+same card by the pointer as in the file manager. Drop it on another folder's tiles to move it
+there (or copy it, holding the same keys as in the file manager), or carry it to the file manager
+or a sidebar place. Items dragged from the file manager can be dropped on the map too: the folder
+under the pointer, or the folder holding the file under it, is outlined. The sunburst works the
+same way with segments, and its middle stands for the folder shown. Escape cancels.
+
 ## Selecting
 
 **Click** a rectangle to select that file. Its path appears in the status bar and the file

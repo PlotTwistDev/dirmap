@@ -292,7 +292,8 @@ pub const MOUSE: &[Group] = &[
             b("Hover", "", "Show the file's path, size and date in the status bar; a faint outline marks its folder.", &[(APP, "self.hover_status = Some(self.hover_text(&abs));")]),
             b("Wheel forward / back", "", "Zoom in / out towards the pointer. The spot under the pointer stays put.", &[(APP, "self.map.zoom_wheel(&tree, amount, p, bounds, &feel);")]),
             b("Ctrl+wheel (⌘+scroll on a Mac), or pinch", "", "Zoom too.", &[(APP, "i.zoom_delta()")]),
-            b("Drag (left or middle button)", "", "Pan when zoomed in. Let go while moving to coast.", &[(APP, "resp.dragged_by(egui::PointerButton::Primary) || resp.dragged_by(egui::PointerButton::Middle)")]),
+            b("Drag (left or middle button)", "", "Pan when zoomed in. Let go while moving to coast.", &[(APP, "(resp.dragged_by(egui::PointerButton::Primary) && !carrying) || resp.dragged_by(egui::PointerButton::Middle)")]),
+            b("Drag a selected tile", "", "Move or copy the selected items: drop them on a folder's tiles, on the file manager or on a sidebar place. Files dragged from the file manager can be dropped on the treemap too; the folder under the pointer (or the one holding the file under it) gets an outline. The same keys as in the file manager switch between moving and copying.", &[(APP, "resp.dnd_set_drag_payload(browser::DragItems(items, dirs, size));"), (APP, "if let Some((items, dest, op)) = self.area_drop(ui, rect, &dest) {")]),
             b("Click", "", "Select the file (the folder list opens to show it).", &[(APP, "select = Some(abs);")]),
             b("Double-click", "", "Open the folder that holds the file (or frame the file if it's already in the folder on screen).", &[(APP, "if resp.double_clicked() {")]),
             b("Right-click", "", "Zoom out one level: to the folder around the view, then to the parent folder.", &[(APP, "self.map.zoom_out(&tree, &feel);")]),
@@ -313,6 +314,7 @@ pub const MOUSE: &[Group] = &[
             b("Wheel forward", "", "Go into the top-level folder under the pointer.", &[(APP, "fn wheel_zoom(")]),
             b("Wheel back", "", "Go up one level.", &[(APP, "if *wheel <= -40.0 {")]),
             b("Click the middle, or right-click", "", "Go up one level.", &[(APP, "} else if in_hole {"), (APP, "if resp.secondary_clicked() && !self.zoom.is_empty() {")]),
+            b("Drag a selected segment", "", "Move or copy the selected items onto another folder's segment, the middle (the folder shown) or the file manager. Items dragged from the file manager can be dropped on segments too.", &[(APP, "let drop = self.area_drop(ui, Rect::NOTHING, &dest);")]),
         ],
     },
     Group {

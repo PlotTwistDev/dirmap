@@ -386,6 +386,31 @@ impl App {
         }
     }
 
+    /// A drop target that isn't a widget of its own: a treemap tile or a sunburst segment. `rect`
+    /// is where to draw the highlight (`Rect::NOTHING` for none: the caller outlines it). Call
+    /// only while the pointer is over it. Folders here don't open by themselves; the map zooms.
+    pub(super) fn area_drop(&mut self, ui: &egui::Ui, rect: Rect, dest: &Path) -> Option<fileops::Drop> {
+        let items = egui::DragAndDrop::payload::<DragItems>(ui.ctx())?;
+        let op = dnd::op_for(&items.0, dest, ui.input(|i| i.modifiers), &self.drives);
+        let v = judge(&items.0, dest, op, self.drag.writable(dest, ui.ctx()));
+        let (look, title, hint) = wording(&items.0, &items.1, dest, v);
+        self.drag.offer(ui, rect, look, title, hint);
+        if !ui.input(|i| i.pointer.any_released()) {
+            return None;
+        }
+        let items = egui::DragAndDrop::take_payload::<DragItems>(ui.ctx())?;
+        match v {
+            Verdict::Go(op) => Some((items.0.clone(), dest.to_path_buf(), op)),
+            _ => None,
+        }
+    }
+
+    /// The offer this frame, if any, and whether it takes the drop (for a target that draws its
+    /// own highlight).
+    pub(super) fn offered(&self) -> Option<Look> {
+        self.drag.offer.as_ref().map(|o| o.look)
+    }
+
     /// Once a frame: keep the card's session in step with the drag, cancel it on Escape, and draw
     /// the highlight and the card (from what was offered last frame).
     pub(super) fn drag_frame(&mut self, ctx: &egui::Context) {
