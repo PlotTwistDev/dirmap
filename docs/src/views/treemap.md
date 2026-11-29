@@ -132,6 +132,33 @@ cloud drive or a server, or one inside an archive keeps its plain colour, so zoo
 downloads anything. Turn previews off with **Previews** above the map, or **Previews on
 tiles** in Settings > Treemap.
 
+### Turning pages on a tile
+
+A PDF's tile can show any of its pages, not just the first. Point at the tile (or select it)
+and, once it's big enough, arrows appear at its sides and a counter such as **3 / 16** along the
+bottom, above the name:
+
+- Click **‹** or **›** to go back or forward a page. The arrows are dimmed on the first and
+  last pages.
+- Press **←** or **→** to turn the pages of the selected tile.
+- Hold **Shift** and turn the wheel over the tile (or swipe sideways on a trackpad with Shift
+  held) to go through the pages. The wheel on its own still zooms.
+- Click the counter to type a page number and press **Enter** (**Escape** to cancel).
+- On big tiles, the buttons either side of the counter go to the first and last pages.
+
+Each tile keeps its own page, so you can show page 4 of one paper beside page 12 of another and
+compare them. The pages are remembered while Filescape is open: zooming, panning, resizing the
+window, opening and closing panels, and switching between the map in Files and Storage Analysis
+all keep them. Turning a page never moves the map; only the picture inside the tile changes. The
+counter stays on a tile once its pages are known, and small tiles show it in their corner.
+
+Pages are drawn as they're needed, at the size the tile is on screen, so zooming in on a page
+makes its text sharp enough to read, and the pages either side of the one you're on are drawn
+ahead. The page on show stays until the next one is ready. Pages are only read from files on
+this computer (the same rule as all tile previews), and only for tiles you're looking at.
+PDFs that are password-protected, damaged or larger than 256 MB show their first page without
+arrows.
+
 ## The preview pane
 
 The **Preview** pane beside the map shows the item you clicked. It has two tabs:

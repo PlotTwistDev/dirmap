@@ -78,6 +78,7 @@ mod openapps;
 mod packages;
 mod paintfile;
 mod pdfview;
+mod pages;
 mod pattern;
 mod player;
 mod projrefs;
