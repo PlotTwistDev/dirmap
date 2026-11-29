@@ -68,10 +68,12 @@ pub enum BrowseScope {
     SameExt,
     /// Only the selected files (with two or more selected).
     Selected,
+    /// The files of the numbered set on show (`kick_rr#.wav`), one by one.
+    Set,
 }
 
 impl BrowseScope {
-    pub const ALL: [BrowseScope; 5] = [BrowseScope::Files, BrowseScope::Previewable, BrowseScope::SameKind, BrowseScope::SameExt, BrowseScope::Selected];
+    pub const ALL: [BrowseScope; 6] = [BrowseScope::Files, BrowseScope::Previewable, BrowseScope::SameKind, BrowseScope::SameExt, BrowseScope::Selected, BrowseScope::Set];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -80,6 +82,32 @@ impl BrowseScope {
             BrowseScope::SameKind => "Same kind (audio, images…)",
             BrowseScope::SameExt => "Same extension",
             BrowseScope::Selected => "Selected files only",
+            BrowseScope::Set => "This numbered set",
+        }
+    }
+}
+
+/// What happens when a sound in the preview ends.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, Debug)]
+pub enum PlayAfter {
+    /// Stop (Manual).
+    #[default]
+    Stop,
+    /// Play All: go on to the next file and play it, stopping after the last.
+    Next,
+    /// Loop Folder: the same, going back to the first after the last.
+    LoopAll,
+    /// Shuffle: play the files in a random order, each once before any again.
+    Shuffle,
+}
+
+impl PlayAfter {
+    pub fn label(self) -> &'static str {
+        match self {
+            PlayAfter::Stop => "Stop at the end",
+            PlayAfter::Next => "Play All",
+            PlayAfter::LoopAll => "Loop Folder",
+            PlayAfter::Shuffle => "Shuffle",
         }
     }
 }
@@ -189,6 +217,8 @@ pub struct Settings {
     pub browse_scope: BrowseScope,
     /// After the last file, Next goes back to the first.
     pub browse_wrap: bool,
+    /// On the map, pan to the file Previous and Next (or ↑/↓) went to when it's off screen.
+    pub follow_selection: bool,
     /// Auto-Audition: a sound starts playing as soon as it's selected.
     pub audition_sound: bool,
     /// The same for videos.
@@ -200,6 +230,8 @@ pub struct Settings {
     pub preview_volume: f32,
     /// What Space does in Quick Look.
     pub space_mode: SpaceMode,
+    /// What happens when a sound ends: stop, Play All, Loop Folder or Shuffle.
+    pub play_after: PlayAfter,
     pub grid_color: Color32,
     pub selection_color: Color32,
 
@@ -288,11 +320,13 @@ impl Default for Settings {
             tile_previews: true,
             browse_scope: BrowseScope::Files,
             browse_wrap: false,
+            follow_selection: true,
             audition_sound: false,
             audition_video: false,
             audition_delay_ms: 150.0,
             preview_volume: 1.0,
             space_mode: SpaceMode::MediaAware,
+            play_after: PlayAfter::Stop,
             grid_color: Color32::BLACK,
             selection_color: Color32::WHITE,
             smooth_zoom: true,
@@ -413,8 +447,9 @@ impl Settings {
             Tab::Previews => {
                 (self.thumb_cache, self.thumb_cache_mb, self.video_strip, self.video_better_poster, self.rich_thumbs) =
                     (def.thumb_cache, def.thumb_cache_mb, def.video_strip, def.video_better_poster, def.rich_thumbs);
-                (self.browse_scope, self.browse_wrap) = (def.browse_scope, def.browse_wrap);
+                (self.browse_scope, self.browse_wrap, self.follow_selection) = (def.browse_scope, def.browse_wrap, def.follow_selection);
                 (self.audition_sound, self.audition_video, self.audition_delay_ms, self.space_mode) = (def.audition_sound, def.audition_video, def.audition_delay_ms, def.space_mode);
+                self.play_after = def.play_after;
             }
             Tab::Licensing => {}
         }

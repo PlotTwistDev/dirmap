@@ -132,6 +132,15 @@ cloud drive or a server, or one inside an archive keeps its plain colour, so zoo
 downloads anything. Turn previews off with **Previews** above the map, or **Previews on
 tiles** in Settings > Treemap.
 
+### Playing sounds and videos on a tile
+
+A sound or video tile big enough for it has a round **play** button in its bottom corner. Click
+it to play the file right there, with sound: a sound's waveform gets a playhead (click the
+waveform to jump to that point), and a video plays on its tile with a thin bar along the bottom
+that you can click to jump. Click the button again to pause. Playing a tile also selects it, and
+the tile and the preview beside the map share one player, so both show the same thing and only
+one file ever plays at a time. Moving on to another file stops it.
+
 ### Turning pages on a tile
 
 A document's tile can show any of its pages, not just the first. This works for:
@@ -213,7 +222,10 @@ manager's order (see [Previous and next file](file-manager.md#previous-and-next-
 **Full screen** (or **F**) fills the window with it, and **Space** or **Escape** closes it.
 
 With Quick Look closed, **↑** and **↓** on the map do the same for the selected tile, and the
-preview beside the map has the same **◀** and **▶** buttons and counter.
+preview beside the map has the same **◀** and **▶** buttons and counter. When the file you
+step to is off screen or cut off, the map pans to it once you stop (**Follow Selection** in
+Settings › Previews › Browsing). It only pans, never changing the folder on show or the layout,
+and it waits while you hold a key down.
 
 ## Very small files
 

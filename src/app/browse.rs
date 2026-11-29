@@ -48,8 +48,16 @@ struct Key {
 #[derive(Default)]
 pub(super) struct Browse {
     key: Key,
-    /// Positions in the list's order of the files in the walk, ascending.
-    members: Vec<usize>,
+    /// The files in the walk, ascending: (position in the list's order, file within a
+    /// numbered set's row).
+    members: Vec<At>,
+    /// Shuffle: the files played in this round.
+    played: std::collections::HashSet<At>,
+    /// Audition Set: playing the numbered set on this row through (its row's name).
+    pub audition_set: Option<Box<str>>,
+    /// The Files cursor as last seen, to notice it moving some other way (a click): the file of
+    /// a numbered set being previewed is then forgotten.
+    last_cursor: Option<Box<str>>,
     /// Set when a step moved to another file: the preview keeps its zoom, pan and 3D angle from
     /// this file rather than starting afresh (a click elsewhere starts afresh).
     pub carry_from: Option<PathBuf>,
@@ -88,8 +96,8 @@ pub(super) fn kind_noun(name: &str) -> (Category, &'static str) {
     (c, noun)
 }
 
-/// Whether a file belongs in the walk.
-fn admits(scope: Scope, name: &str, is_dir: bool, like: &str, selected: bool) -> bool {
+/// Whether a file belongs in the walk. `in_set`: it's one of the numbered set on show.
+fn admits(scope: Scope, name: &str, is_dir: bool, like: &str, selected: bool, in_set: bool) -> bool {
     if is_dir {
         return false;
     }
@@ -99,12 +107,16 @@ fn admits(scope: Scope, name: &str, is_dir: bool, like: &str, selected: bool) ->
         Scope::SameKind => kind_noun(name).0 == kind_noun(like).0,
         Scope::SameExt => crate::scan::ext_of(name).eq_ignore_ascii_case(crate::scan::ext_of(like)),
         Scope::Selected => selected,
+        Scope::Set => in_set,
     }
 }
 
-/// Where a step lands among `members` (ascending list positions), from list position `cur`.
-/// `None` when there's nowhere to go (an end, without wrapping).
-pub(super) fn land(members: &[usize], cur: Option<usize>, step: Step, wrap: bool) -> Option<usize> {
+/// A place in the walk: (position in the list's order, file within a numbered set's row).
+pub(super) type At = (usize, usize);
+
+/// Where a step lands among `members` (ascending), from `cur`. `None` when there's nowhere to
+/// go (an end, without wrapping).
+pub(super) fn land<T: Copy + Ord>(members: &[T], cur: Option<T>, step: Step, wrap: bool) -> Option<T> {
     let (first, last) = (*members.first()?, *members.last()?);
     match step {
         Step::First => Some(first),
@@ -124,6 +136,14 @@ pub(super) fn land(members: &[usize], cur: Option<usize>, step: Step, wrap: bool
             },
         },
     }
+}
+
+/// A small random number (for Shuffle): no need for a crate.
+fn random(n: usize) -> usize {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+    (h.finish() % n.max(1) as u64) as usize
 }
 
 /// Where the walk stands: (1-based place, or None when the current item isn't in the walk;
@@ -146,11 +166,17 @@ impl Place {
 }
 
 impl App {
-    /// The walk's scope in force: Selected only with two or more files selected, Files when
-    /// the chosen scope needs one.
+    /// The walk's scope in force: Selected only with two or more files selected, This
+    /// numbered set only on a set's row; otherwise All files. An Audition Set run keeps to its set.
     fn browse_scope(&self, src: Src) -> Scope {
-        let s = self.settings.browse_scope;
-        if s == Scope::Selected && self.browse_selected_count(src) < 2 { Scope::Files } else { s }
+        if src == Src::Files && self.browse_set_row().is_some() && self.browse.audition_set.is_some() {
+            return Scope::Set;
+        }
+        match self.settings.browse_scope {
+            Scope::Selected if self.browse_selected_count(src) < 2 => Scope::Files,
+            Scope::Set if src != Src::Files || self.browse_set_row().is_none() => Scope::Files,
+            s => s,
+        }
     }
 
     fn browse_selected_count(&self, src: Src) -> usize {
@@ -160,40 +186,80 @@ impl App {
         }
     }
 
+    /// The numbered set the Files cursor is on: its row's entry.
+    pub(super) fn browse_set_row(&self) -> Option<u32> {
+        let t = self.files.cur();
+        let l = t.listing.as_ref()?;
+        let c = t.cursor.as_deref()?;
+        let i = l.entries.iter().position(|e| &*e.name == c)? as u32;
+        t.seqs.contains_key(&i).then_some(i)
+    }
+
+    /// The file of a numbered set Previous and Next stand on (or the row's own file), as its
+    /// index in the set: 0 when the cursor isn't on a set.
+    fn browse_sub(&self) -> usize {
+        let t = self.files.cur();
+        let (Some(l), Some(c), Some((head, member))) = (t.listing.as_ref(), t.cursor.as_deref(), t.peek.as_ref()) else { return 0 };
+        if &**head != c {
+            return 0;
+        }
+        let Some(row) = l.entries.iter().position(|e| &*e.name == c).and_then(|i| t.seqs.get(&(i as u32))) else { return 0 };
+        row.members.iter().position(|&m| l.entries[m as usize].name == *member).unwrap_or(0)
+    }
+
     /// Work out the walk's members for the list on show (cached), and where the current item
-    /// stands in the list's order. `None` when there's no list.
-    fn browse_members(&mut self, src: Src) -> Option<(Option<usize>, Scope, &'static str)> {
+    /// stands. `None` when there's no list.
+    fn browse_members(&mut self, src: Src) -> Option<(Option<At>, Scope, &'static str)> {
         let scope = self.browse_scope(src);
         match src {
             Src::Files => {
+                let sub = self.browse_sub();
+                let set_row = self.browse_set_row();
                 let t = self.files.cur();
                 let l = t.listing.as_ref()?;
                 let cur = t.cursor.as_deref().and_then(|c| t.pos_of(c));
-                let like = cur.map(|p| l.entries[t.order[p] as usize].name.to_string()).unwrap_or_default();
+                let like_entry = cur.map(|p| {
+                    let i = t.order[p];
+                    t.seqs.get(&i).and_then(|r| r.members.get(sub)).copied().unwrap_or(i)
+                });
+                let like = like_entry.map(|i| l.entries[i as usize].name.to_string()).unwrap_or_default();
                 let key = Key {
                     src: Some((false, t.order.as_ptr() as usize, t.order.len(), Vec::new())),
                     scope: Some(scope),
                     like: match scope {
                         Scope::SameKind => format!("{:?}", kind_noun(&like).0),
                         Scope::SameExt => crate::scan::ext_of(&like).to_ascii_lowercase(),
+                        Scope::Set => format!("{set_row:?}"),
                         _ => String::new(),
                     },
                     selected: if scope == Scope::Selected { t.selected.len() } else { 0 },
                 };
                 if key != self.browse.key {
-                    self.browse.members = t
-                        .order
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, i)| {
-                            let e = &l.entries[**i as usize];
-                            admits(scope, &e.name, e.is_dir, &like, scope == Scope::Selected && t.selected.contains(&e.name))
-                        })
-                        .map(|(p, _)| p)
-                        .collect();
+                    let mut members = Vec::new();
+                    for (p, &i) in t.order.iter().enumerate() {
+                        let e = &l.entries[i as usize];
+                        let chosen = scope == Scope::Selected && t.selected.contains(&e.name);
+                        match t.seqs.get(&i) {
+                            // A numbered set: each of its files in turn.
+                            Some(row) => {
+                                for (k, &m) in row.members.iter().enumerate() {
+                                    let me = &l.entries[m as usize];
+                                    if admits(scope, &me.name, me.is_dir, &like, chosen, set_row == Some(i)) {
+                                        members.push((p, k));
+                                    }
+                                }
+                            }
+                            None => {
+                                if admits(scope, &e.name, e.is_dir, &like, chosen, false) {
+                                    members.push((p, 0));
+                                }
+                            }
+                        }
+                    }
+                    self.browse.members = members;
                     self.browse.key = key;
                 }
-                Some((cur, scope, noun_of(scope, &like)))
+                Some((cur.map(|c| (c, sub)), scope, noun_of(scope, &like)))
             }
             Src::Map => {
                 let tree = self.shown_tree()?;
@@ -221,13 +287,13 @@ impl App {
                         .filter(|(_, i)| {
                             let n = &dir.children[**i as usize];
                             let chosen = scope == Scope::Selected && picked.contains(i);
-                            admits(scope, &n.name, n.is_dir, &like, chosen)
+                            admits(scope, &n.name, n.is_dir, &like, chosen, false)
                         })
-                        .map(|(p, _)| p)
+                        .map(|(p, _)| (p, 0))
                         .collect();
                     self.browse.key = key;
                 }
-                Some((cur, scope, noun_of(scope, &like)))
+                Some((cur.map(|c| (c, 0)), scope, noun_of(scope, &like)))
             }
         }
     }
@@ -248,44 +314,93 @@ impl App {
 
     /// Move to the previous, next, first or last file in the walk. The list's selection,
     /// cursor and scroll follow, as does the map's selection; the preview's zoom and turn carry
-    /// over to the new file.
-    pub(super) fn browse_step(&mut self, src: Src, step: Step) {
-        let Some((cur, scope, _)) = self.browse_members(src) else { return };
-        let Some(to) = land(&self.browse.members, cur, step, self.settings.browse_wrap) else { return };
+    /// over to the new file. Returns the file moved to.
+    pub(super) fn browse_step(&mut self, src: Src, step: Step) -> Option<PathBuf> {
+        self.browse_step_wrap(src, step, self.settings.browse_wrap)
+    }
+
+    /// The same, wrapping at the ends or not whatever the setting (Loop Folder wraps).
+    pub(super) fn browse_step_wrap(&mut self, src: Src, step: Step, wrap: bool) -> Option<PathBuf> {
+        let (cur, scope, _) = self.browse_members(src)?;
+        let to = land(&self.browse.members, cur, step, wrap)?;
         if Some(to) == cur {
-            return;
+            return None;
         }
+        self.browse_go(src, to, scope)
+    }
+
+    /// Shuffle: a file of the walk not played yet in this round (a new round once all have
+    /// been). Returns the file moved to.
+    pub(super) fn browse_shuffle(&mut self, src: Src) -> Option<PathBuf> {
+        let (cur, scope, _) = self.browse_members(src)?;
+        if let Some(c) = cur {
+            self.browse.played.insert(c);
+        }
+        let mut left: Vec<At> = self.browse.members.iter().copied().filter(|m| !self.browse.played.contains(m)).collect();
+        if left.is_empty() {
+            self.browse.played.clear();
+            left = self.browse.members.iter().copied().filter(|m| Some(*m) != cur).collect();
+        }
+        let to = *left.get(random(left.len()))?;
+        self.browse.played.insert(to);
+        self.browse_go(src, to, scope)
+    }
+
+    /// Select a place in the walk.
+    fn browse_go(&mut self, src: Src, to: At, scope: Scope) -> Option<PathBuf> {
         let before = match src {
             Src::Files => self.look_target().map(|(p, _)| p),
             Src::Map => self.map_target().map(|(p, _)| p),
         };
         let keep_selection = scope == Scope::Selected;
-        match src {
+        let now = match src {
             Src::Files => {
+                let dir = self.files.here().dir()?.to_path_buf();
                 let t = self.files.tab();
-                let Some(l) = t.listing.as_ref() else { return };
-                let name = l.entries[t.order[to] as usize].name.clone();
+                let l = t.listing.as_ref()?;
+                let i = t.order[to.0];
+                let name = l.entries[i as usize].name.clone();
+                // A file inside a numbered set: the set's row is selected, the file previewed.
+                let file = t.seqs.get(&i).and_then(|r| r.members.get(to.1)).map(|&m| l.entries[m as usize].name.clone()).unwrap_or_else(|| name.clone());
+                t.peek = (file != name).then(|| (name.clone(), file.clone()));
                 if !keep_selection {
                     t.selected = std::iter::once(name.clone()).collect();
                     t.anchor = Some(name.clone());
                 }
                 t.cursor = Some(name);
                 t.scroll_to_cursor = true;
+                dir.join(&*file)
             }
             Src::Map => {
-                let Some(tree) = self.shown_tree() else { return };
-                let Some(sel) = self.selected.clone() else { return };
-                let Some((_, folder)) = sel.split_last() else { return };
+                let tree = self.shown_tree()?;
+                let sel = self.selected.clone()?;
+                let (_, folder) = sel.split_last()?;
                 let order = self.browser_order(&tree, folder);
                 let mut path = folder.to_vec();
-                path.push(order[to]);
+                path.push(order[to.0]);
                 if !keep_selection {
                     self.browser.picked.clear();
                 }
-                self.select(path);
+                let full = self.full_path(&path);
+                self.select(path.clone());
+                self.follow_later(path);
+                full
             }
-        }
+        };
         self.browse.carry_from = before;
+        self.browse.last_cursor = self.files.cur().cursor.clone();
+        Some(now)
+    }
+
+    /// Once a frame in Files: forget the numbered set file being previewed, and stop an
+    /// Audition Set run, when the cursor has moved some other way.
+    pub(super) fn browse_frame(&mut self) {
+        let cur = self.files.cur().cursor.clone();
+        if cur != self.browse.last_cursor {
+            self.files.tab().peek = None;
+            self.browse.audition_set = None;
+            self.browse.last_cursor = cur;
+        }
     }
 
     /// Keys for stepping, where a preview has them: ↑ ↓ ← → for previous and next, Home and
@@ -371,6 +486,7 @@ fn noun_of(scope: Scope, like: &str) -> &'static str {
         Scope::SameKind => kind_noun(like).1,
         Scope::SameExt => "files of this type",
         Scope::Selected => "selected files",
+        Scope::Set => "files in this set",
     }
 }
 
@@ -380,7 +496,7 @@ mod tests {
 
     #[test]
     fn steps_land_on_members() {
-        let m = [2, 5, 9];
+        let m = [2usize, 5, 9];
         assert_eq!(land(&m, Some(5), Step::Next, false), Some(9));
         assert_eq!(land(&m, Some(5), Step::Prev, false), Some(2));
         assert_eq!(land(&m, Some(9), Step::Next, false), None);
@@ -393,19 +509,24 @@ mod tests {
         assert_eq!(land(&m, None, Step::Next, false), Some(2));
         assert_eq!(land(&m, Some(5), Step::First, false), Some(2));
         assert_eq!(land(&m, Some(5), Step::Last, false), Some(9));
-        assert_eq!(land(&[], Some(1), Step::Next, true), None);
+        assert_eq!(land::<usize>(&[], Some(1), Step::Next, true), None);
+        // Files of a numbered set's row, one by one.
+        let s = [(1, 0), (3, 0), (3, 1), (3, 2), (4, 0)];
+        assert_eq!(land(&s, Some((3, 0)), Step::Next, false), Some((3, 1)));
+        assert_eq!(land(&s, Some((3, 2)), Step::Next, false), Some((4, 0)));
+        assert_eq!(land(&s, Some((3, 0)), Step::Prev, false), Some((1, 0)));
     }
 
     #[test]
     fn scopes_pick_files() {
-        assert!(!admits(Scope::Files, "Drums", true, "", false));
-        assert!(admits(Scope::Files, "notes.xyz", false, "", false));
-        assert!(admits(Scope::SameKind, "b.flac", false, "a.wav", false));
-        assert!(!admits(Scope::SameKind, "readme.txt", false, "a.wav", false));
-        assert!(admits(Scope::SameExt, "B.WAV", false, "a.wav", false));
-        assert!(!admits(Scope::SameExt, "b.aif", false, "a.wav", false));
-        assert!(admits(Scope::Previewable, "a.png", false, "", false));
-        assert!(!admits(Scope::Selected, "a.png", false, "", false));
-        assert!(admits(Scope::Selected, "a.png", false, "", true));
+        assert!(!admits(Scope::Files, "Drums", true, "", false, false));
+        assert!(admits(Scope::Files, "notes.xyz", false, "", false, false));
+        assert!(admits(Scope::SameKind, "b.flac", false, "a.wav", false, false));
+        assert!(!admits(Scope::SameKind, "readme.txt", false, "a.wav", false, false));
+        assert!(admits(Scope::SameExt, "B.WAV", false, "a.wav", false, false));
+        assert!(!admits(Scope::SameExt, "b.aif", false, "a.wav", false, false));
+        assert!(admits(Scope::Previewable, "a.png", false, "", false, false));
+        assert!(!admits(Scope::Selected, "a.png", false, "", false, false));
+        assert!(admits(Scope::Selected, "a.png", false, "", true, false));
     }
 }

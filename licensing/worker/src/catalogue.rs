@@ -3,12 +3,13 @@
 //! A perpetual licence unlocks every version released before its maintenance ends, for good, so a
 //! customer whose maintenance has ended needs the newest version it unlocks, not just the latest.
 //! Each version's downloads live in R2 under `<version>/<os>` (SETUP.md step 9), next to
-//! `latest/<os>`; a release can also name its own links (only on filescape.app).
+//! `latest/<os>`, and are linked through dl.filescape.app/<version>/<os>, which counts them; a
+//! release can also name its own links (only on filescape.app).
 
 use crate::db::{self, Stmt};
 use crate::{Ctx, Db, Net};
 use filescape_licence::Ts;
-use filescape_licence::release::{ReleaseManifest, is_ours};
+use filescape_licence::release::{DOWNLOAD_BASE, ReleaseManifest, is_ours, tagged};
 
 #[derive(Debug, Clone)]
 pub struct Entry {
@@ -20,11 +21,12 @@ pub struct Entry {
 pub type Link = (&'static str, String);
 
 impl Entry {
-    /// The downloads, by platform: the release's own link where it gave one, else its R2 copy.
+    /// The downloads, by platform: the release's own link where it gave one, else its R2 copy
+    /// through the downloads Worker (counted as from the customer account).
     pub fn links(&self) -> Vec<Link> {
         let v = &self.m.version;
-        let own = |u: &Option<String>| u.as_deref().filter(|u| is_ours(u)).map(String::from);
-        let r2 = |os: &str| format!("https://downloads.filescape.app/{v}/{os}");
+        let own = |u: &Option<String>| u.as_deref().filter(|u| is_ours(u)).map(|u| tagged(u, "account"));
+        let r2 = |os: &str| format!("{DOWNLOAD_BASE}/{v}/{os}?via=account");
         let mut out = vec![("macOS", own(&self.m.downloads.macos).unwrap_or_else(|| r2("macos"))), ("Windows", own(&self.m.downloads.windows).unwrap_or_else(|| r2("windows")))];
         match own(&self.m.downloads.linux) {
             Some(u) => out.push(("Linux", u)),

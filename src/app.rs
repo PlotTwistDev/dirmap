@@ -56,6 +56,7 @@ mod seqplayer;
 mod thumbs;
 mod tilepreview;
 mod tilepages;
+mod tilemedia;
 mod browse;
 mod soundview;
 mod dialogs;
@@ -340,6 +341,8 @@ pub struct App {
     files: files::Files,
     /// Previous and next file, shared by every preview.
     browse: browse::Browse,
+    /// The file stepped to on the map, to bring into view (Follow Selection).
+    follow: tilemedia::Follow,
     side_tab: SideTab,
     /// Bumped whenever something that changes tile colors (other than the cache's own keys) changes.
     paint_gen: u32,
@@ -494,6 +497,7 @@ impl App {
             browser: Default::default(),
             files: files::Files::new(files_prefs),
             browse: Default::default(),
+            follow: Default::default(),
             side_tab: SideTab::Types,
             paint_gen: 0,
             hist: None,
@@ -2437,6 +2441,7 @@ impl App {
         let pin = self.checked_focus_lock(&tree);
         self.map.set_focus_hints(pin.as_deref(), self.selected.as_deref());
         self.map.sync(&ctx, &tree, &self.zoom, bounds, &feel);
+        self.follow_tick(&ctx, &tree, bounds);
 
         // ---- input: everything goes through the one camera ----
         // egui may run a frame twice (a discarded sizing pass) with the same input; act on it once.
@@ -2559,7 +2564,9 @@ impl App {
         let mut select = None;
         // A document tile's page arrows and counter (drawn last frame) take their clicks.
         let on_page_ctl = pointer.and_then(|p| self.tile_prev.pages.control_at(p));
-        if on_page_ctl.is_some() && !self.map.dragging {
+        // A sound or video tile's play button and seek bar likewise.
+        let on_media = if on_page_ctl.is_none() { pointer.and_then(|p| self.tile_media_at(p)) } else { None };
+        if (on_page_ctl.is_some() || on_media.is_some()) && !self.map.dragging {
             ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         // Modern style: a folder's name tag opens that folder.
@@ -2575,10 +2582,15 @@ impl App {
                         let open = self.tile_prev.pages.menu.as_ref().is_some_and(|m| m.0 == c.path);
                         self.tile_prev.pages.menu = if open { None } else { Some((c.path.clone(), c.abs.clone(), c.rect)) };
                     }
+                    tilepages::Act::RenderShader => crate::shaderrun::start(&c.path, Vec::new()),
                     act => {
                         self.tile_prev.pages.act(&c.path, act);
                     }
                 }
+            }
+        } else if let Some(c) = on_media.filter(|_| resp.clicked() || resp.double_clicked()) {
+            if first_pass && let Some(at) = pointer {
+                self.tile_media_click(&ctx, &c, at);
             }
         } else if let Some(path) = on_tag.filter(|_| first_pass && resp.clicked() && !self.map.in_transition()) {
             if path.len() > self.zoom.len() && path.starts_with(&self.zoom) {

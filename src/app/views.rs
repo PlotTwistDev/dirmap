@@ -141,13 +141,26 @@ pub(super) type Seqs = HashMap<u32, SeqRow>;
 const SEQ_MIN: usize = 3;
 
 /// Fold the numbered frames in `order` into one row per sequence, where the first frame was.
-pub(super) fn fold_sequences(entries: &[Entry], order: &mut Vec<u32>) -> Seqs {
+/// Which numbered files fold into one row.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Fold {
+    Off,
+    All,
+    /// Everything but sounds: numbered sounds (round robins, velocity layers) are often separate
+    /// recordings, listed one by one.
+    NotSounds,
+}
+
+pub(super) fn fold_sequences(entries: &[Entry], order: &mut Vec<u32>, sounds: bool) -> Seqs {
     let files: Vec<u32> = order.iter().copied().filter(|&i| !entries[i as usize].is_dir).collect();
     let named: Vec<(&str, u64)> = files.iter().map(|&i| (&*entries[i as usize].name, entries[i as usize].size)).collect();
     let mut out = Seqs::new();
     let mut hide = std::collections::HashSet::new();
     let pos: HashMap<u32, usize> = order.iter().enumerate().map(|(p, &i)| (i, p)).collect();
     for (seq, members) in crate::sequences::in_names(&named, SEQ_MIN) {
+        if !sounds && crate::categories::of(&entries[files[members[0]] as usize].name) == crate::categories::Category::Audio {
+            continue;
+        }
         let members: Vec<u32> = members.into_iter().map(|k| files[k]).collect();
         let modified = members.iter().map(|&i| entries[i as usize].modified).max().unwrap_or(0);
         // The row stands where the earliest-listed frame was.
@@ -174,10 +187,10 @@ pub(super) fn arrange(
     hidden: bool,
     filter: &str,
     group: FGroup,
-    sequences: bool,
+    fold: Fold,
 ) -> (Vec<u32>, Vec<GroupHead>, Seqs) {
     let mut order = order_entries(entries, sizes, sort, reversed, hidden, filter);
-    let seqs = if sequences { fold_sequences(entries, &mut order) } else { Seqs::new() };
+    let seqs = if fold == Fold::Off { Seqs::new() } else { fold_sequences(entries, &mut order, fold == Fold::All) };
     if group == FGroup::None || order.is_empty() {
         return (order, Vec::new(), seqs);
     }
@@ -622,7 +635,7 @@ mod tests {
             entry("c.png", false, 5, 0),
             entry("empty", false, 0, 0),
         ];
-        let (order, heads, _) = arrange(&es, None, FSort::Name, false, true, "", FGroup::Type, false);
+        let (order, heads, _) = arrange(&es, None, FSort::Name, false, true, "", FGroup::Type, Fold::Off);
         let names: Vec<&str> = order.iter().map(|&i| &*es[i as usize].name).collect();
         assert_eq!(names[0], "docs");
         assert_eq!(heads[0], GroupHead { start: 0, label: "Folders".into() });
@@ -632,7 +645,7 @@ mod tests {
         let s = heads[png].start as usize;
         assert_eq!(&names[s..s + 2], &["b.png", "c.png"]);
 
-        let (order, heads, _) = arrange(&es, None, FSort::Name, false, true, "", FGroup::Size, false);
+        let (order, heads, _) = arrange(&es, None, FSort::Name, false, true, "", FGroup::Size, Fold::Off);
         let labels: Vec<&str> = heads.iter().map(|h| h.label.as_str()).collect();
         assert_eq!(labels, ["Folders", "Medium (1 to 128 MB)", "Tiny (under 16 KB)", "Empty"]);
         assert_eq!(order.len(), 5);

@@ -85,7 +85,17 @@ pub async fn route<D: Db, N: Net>(cx: &Ctx<'_, D, N>, req: &Req, path: &str) -> 
         // is sent, and the answer is the same for everyone, so caches may keep it a few minutes.
         ("GET", "/v1/release") => {
             let mut resp = match cx.latest_release().await? {
-                Some(m) => Resp::json(200, &serde_json::json!({ "release": cx.cfg.signer.sign(Purpose::Release, &m) })),
+                Some(mut m) => {
+                    // Copies of Filescape from before dl.filescape.app fall back to the R2 links
+                    // themselves; giving them the counted links means their updates are counted too.
+                    let d = &mut m.downloads;
+                    for (slot, os) in [(&mut d.windows, "windows"), (&mut d.macos, "macos")] {
+                        if slot.is_none() {
+                            *slot = Some(filescape_licence::release::tagged(&filescape_licence::release::default_download(os), "app"));
+                        }
+                    }
+                    Resp::json(200, &serde_json::json!({ "release": cx.cfg.signer.sign(Purpose::Release, &m) }))
+                }
                 None => Resp::json(404, &serde_json::json!({ "error": "no_release" })),
             };
             resp.headers.retain(|(k, _)| k != "cache-control");

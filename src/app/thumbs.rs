@@ -90,14 +90,15 @@ const SNIPPET_COLS: usize = 160;
 
 enum Slot {
     Pending(u64),
-    Ready { pic: Pic, stamp: u64, bytes: usize, used: Cell<u64>, badge: Option<Arc<str>> },
+    Ready { pic: Pic, stamp: u64, bytes: usize, used: Cell<u64>, badge: Option<Arc<str>>, renders: bool },
     /// Couldn't be read: the type icon is drawn instead, and it isn't tried again until the
     /// file changes.
     Failed(u64),
 }
 
-/// A finished job: the picture, and for splat scenes a short label (format and splat count).
-type Done = (PathBuf, u64, Option<Decoded>, Option<String>);
+/// A finished job: the picture, for splat scenes and shaders a short label (format and splat
+/// count, language and stage), and whether it's a shader that can be drawn.
+type Done = (PathBuf, u64, Option<Decoded>, Option<String>, bool);
 
 #[derive(Default)]
 pub(super) struct Thumbs {
@@ -109,6 +110,10 @@ pub(super) struct Thumbs {
     wanted: Vec<(PathBuf, u64, u64)>,
     frame: u64,
     bytes: usize,
+    /// Shader pictures drawn up to this count are in the cache (see `crate::shaderrun`).
+    shader_gen: u64,
+    /// What a redrawn shader's tile showed, kept on show until its new picture is ready.
+    stale: HashMap<PathBuf, (Pic, u64)>,
 }
 
 impl Thumbs {
@@ -142,7 +147,7 @@ impl Thumbs {
             Some(Slot::Pending(_)) => {
                 // Still wanted: keep it in the queue.
                 self.wanted.push((path.to_path_buf(), stamp, size));
-                None
+                self.stale.get(path).filter(|s| s.1 == stamp).map(|s| &s.0)
             }
             _ => None,
         }
@@ -157,6 +162,11 @@ impl Thumbs {
             }
             _ => None,
         }
+    }
+
+    /// Whether a ready thumbnail is of a shader that can be drawn when asked.
+    pub(super) fn renders(&self, path: &Path) -> bool {
+        matches!(self.cache.get(path), Some(Slot::Ready { renders: true, .. })) || self.stale.contains_key(path)
     }
 
     /// The short label of a ready thumbnail of a splat scene ("SPZ · 1.2M splats").
@@ -186,6 +196,7 @@ impl Thumbs {
         for p in dropped {
             if matches!(self.cache.get(&p), Some(Slot::Pending(_))) {
                 self.cache.remove(&p);
+                self.stale.remove(&p);
             }
         }
         // Newest last: the workers take from the end, so the first cells drawn come first.
@@ -205,10 +216,22 @@ impl Thumbs {
     /// work is still going (so the caller keeps repainting).
     pub(super) fn poll(&mut self, ctx: &egui::Context) -> bool {
         self.frame += 1;
+        // A shader drawn since: its tile shows the picture rather than its text.
+        let g = crate::shaderrun::generation();
+        if g != self.shader_gen {
+            for p in crate::shaderrun::rendered_since(self.shader_gen) {
+                if let Some(Slot::Ready { bytes, pic, stamp, .. }) = self.cache.remove(&p) {
+                    self.bytes -= bytes;
+                    self.stale.insert(p, (pic, stamp));
+                }
+            }
+            self.shader_gen = g;
+        }
         let Some(rx) = &self.rx else { return false };
         for _ in 0..UPLOADS_PER_FRAME {
-            let Ok((path, stamp, img, badge)) = rx.try_recv() else { break };
+            let Ok((path, stamp, img, badge, renders)) = rx.try_recv() else { break };
             let badge: Option<Arc<str>> = badge.map(Into::into);
+            self.stale.remove(&path);
             // Only if it's still wanted for this version of the file.
             if !matches!(self.cache.get(&path), Some(Slot::Pending(s)) if *s == stamp) {
                 continue;
@@ -218,17 +241,17 @@ impl Thumbs {
                     let bytes = img.pixels.len() * 4;
                     self.bytes += bytes;
                     let tex = ctx.load_texture(format!("thumb:{}", path.display()), img, egui::TextureOptions::LINEAR);
-                    Slot::Ready { pic: Pic::Tex(tex), stamp, bytes, used: Cell::new(self.frame), badge }
+                    Slot::Ready { pic: Pic::Tex(tex), stamp, bytes, used: Cell::new(self.frame), badge, renders }
                 }
                 Some(Decoded::Text(t)) => {
                     let bytes = t.len();
                     self.bytes += bytes;
-                    Slot::Ready { pic: Pic::Text(t.into()), stamp, bytes, used: Cell::new(self.frame), badge }
+                    Slot::Ready { pic: Pic::Text(t.into()), stamp, bytes, used: Cell::new(self.frame), badge, renders }
                 }
                 Some(Decoded::Wave(w)) => {
                     let bytes = w.len() * 4;
                     self.bytes += bytes;
-                    Slot::Ready { pic: Pic::Wave(w.into()), stamp, bytes, used: Cell::new(self.frame), badge }
+                    Slot::Ready { pic: Pic::Wave(w.into()), stamp, bytes, used: Cell::new(self.frame), badge, renders }
                 }
                 None => Slot::Failed(stamp),
             };
@@ -287,7 +310,9 @@ impl Thumbs {
                     };
                     let img = std::panic::catch_unwind(|| decode(&job, config)).ok().flatten();
                     let badge = if img.is_some() { std::panic::catch_unwind(|| splat_badge(&job.path)).ok().flatten() } else { None };
-                    if tx.send((job.path, job.stamp, img, badge)).is_err() {
+                    // A shader on the map: whether it can be drawn (checked, never run).
+                    let renders = config.text && img.is_some() && is_local(&job.path) && job.path.file_name().is_some_and(|n| crate::shader::maybe_shader(&n.to_string_lossy())) && std::panic::catch_unwind(|| crate::shaderrun::prepare(&job.path, None).is_some_and(|r| !r.views().is_empty())).unwrap_or(false);
+                    if tx.send((job.path, job.stamp, img, badge, renders)).is_err() {
                         return;
                     }
                 }
@@ -325,6 +350,10 @@ fn decode(job: &Job, config: Config) -> Option<Decoded> {
     if config.text && let Some(doc) = text_kind(&job.path.file_name()?.to_string_lossy()) {
         if config.local_only && !is_local(&job.path) {
             return None;
+        }
+        // A shader drawn when asked: the picture it drew (never drawn here).
+        if is_local(&job.path) && crate::shader::maybe_shader(&job.path.file_name()?.to_string_lossy()) && let Some(img) = crate::shaderrun::cached_thumb(&job.path) {
+            return Some(Decoded::Image(egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw())));
         }
         return snippet(&job.path, doc).map(Decoded::Text);
     }

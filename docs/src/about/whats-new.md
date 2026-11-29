@@ -69,6 +69,20 @@ Not released yet.
 - RealityKit materials (`.rematerial`) open as a tree, and the details say which definition they
   build on and how many constants, colours and textures they set.
 
+### Drawing shaders
+
+- A shader's preview has a **Rendered** tab and a **Render Shader** button: GLSL (including
+  WebGL, glslCanvas and ShaderToy-style shaders) and WGSL fragment shaders are drawn on the
+  graphics chip in a separate helper, only when you click. Procedural shaders show as a flat
+  picture, filters on a reference picture, and anything can be seen in **3D** on a shader ball
+  under studio lights. Inputs the shader's app would supply (time, resolution, audio levels,
+  textures) get reference values, and the preview says which: **Adapted preview**.
+- The **Overview** tab now has **Diagnostics**: whether the shader compiles, with problems at
+  the line of your file where they are, and whether and how it can be drawn.
+- Map tiles of shaders have their own **Render Shader** button while you point at them, and
+  keep the picture afterwards, without running the shader again, until the shader or a file it
+  includes changes. Shaders are never run while scanning or browsing.
+
 ## Version 0.3.0
 
 Released 28 November 2026.

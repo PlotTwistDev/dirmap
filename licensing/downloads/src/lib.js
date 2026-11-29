@@ -1,0 +1,300 @@
+// Filescape downloads Worker: dl.filescape.app.
+//
+// Every official download link points here. The Worker answers straight away with a redirect to
+// the file on R2 (downloads.filescape.app), and only afterwards, in the background, writes one
+// anonymous row to its own D1 database (filescape-downloads). So:
+//
+// - a download never waits for, or fails because of, the database: the redirect is decided from
+//   the address alone, with no I/O at all;
+// - it can't touch licensing: this is a separate Worker with a separate database. It only reads
+//   the public release announcement (api.filescape.app/v1/release), to know which version
+//   "latest" is, and that read happens after the redirect has been sent;
+// - only the files in FILES can be redirected to, always on downloads.filescape.app, so it can't
+//   be used as an open redirect;
+// - nothing about the person is stored: no IP address, user agent, cookie or licence. The IP and
+//   user agent are only used in memory, for a few minutes, to tell a repeated request or a bot
+//   from a new download (see `seen`).
+//
+// The admin site (licence Worker, admin.filescape.app/downloads) reads the same database.
+//
+// The Worker entry point is index.js (a Worker's main module may only export handlers); this file
+// holds the rest, so the tests can reach it.
+
+export const R2_BASE = "https://downloads.filescape.app";
+export const SITE_DOWNLOADS = "https://filescape.app/#download";
+const RELEASE_URL = "https://api.filescape.app/v1/release";
+
+// The downloads there are. The key is the R2 object name after `latest/` or `<version>/`. Add a
+// line here (and upload the file under that name) to offer a new one, such as an ARM64 build.
+export const FILES = {
+  windows: { os: "windows", arch: "x64", package: "zip" },
+  "windows-arm64": { os: "windows", arch: "arm64", package: "zip" },
+  macos: { os: "macos", arch: "universal", package: "dmg" },
+  "linux-appimage": { os: "linux", arch: "x64", package: "appimage" },
+  "linux-deb": { os: "linux", arch: "x64", package: "deb" },
+  "linux-rpm": { os: "linux", arch: "x64", package: "rpm" },
+  linux: { os: "linux", arch: "x64", package: "tar.gz" },
+  "linux-arm64-appimage": { os: "linux", arch: "arm64", package: "appimage" },
+};
+
+// `?via=` values that are kept. Anything else falls back to what the Referer says.
+const SOURCES = new Set(["website", "app", "account", "docs"]);
+const VERSION_RE = /^\d{1,4}\.\d{1,4}\.\d{1,4}(?:-[0-9A-Za-z.]{1,20})?$/;
+const CAMPAIGN_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
+
+// Known automated clients. Link previews (chat apps, social sites) are kept apart from crawlers.
+const PREVIEW_RE = /facebookexternalhit|facebot|twitterbot|slackbot|slack-imgproxy|discordbot|linkedinbot|whatsapp|telegrambot|skypeuripreview|redditbot|embedly|iframely|pinterest|vkshare|w3c_validator|mastodon|bluesky|cardyb|applebot|google-pageRenderer|snapchat|viber|line\/|kakaotalk|teams|outlook|microsoft office|zoom/i;
+const BOT_RE = /bot\b|bot\/|crawl|spider|slurp|archiver|headless|phantom|python-requests|python-urllib|aiohttp|httpx|go-http-client|okhttp|java\/|apache-httpclient|libwww|scrapy|node-fetch|undici|axios|guzzle|ruby|lighthouse|pingdom|uptime|monitor|check|scan|preview|github-camo|virustotal|wordpress/i;
+const CLI_RE = /^(curl|wget|aria2|powershell|winhttp|homebrew|chocolatey|scoop)/i;
+
+// Abuse limits, per Worker instance. Above them the download still works; it just isn't recorded.
+const PER_CLIENT_PER_10_MIN = 12;
+const PER_INSTANCE_PER_MIN = 1200;
+
+/** What a link asks for, or null when it isn't one of ours. Decided from the address only. */
+export function parseLink(url) {
+  const parts = url.pathname.split("/").filter(Boolean);
+  let version = null;
+  let file;
+  if (parts.length === 1) {
+    file = parts[0];
+  } else if (parts.length === 2 && parts[0] === "latest") {
+    file = parts[1];
+  } else if (parts.length === 2 && VERSION_RE.test(parts[0])) {
+    version = parts[0];
+    file = parts[1];
+  } else {
+    return null;
+  }
+  if (!Object.prototype.hasOwnProperty.call(FILES, file)) return null;
+  const object = `${version ?? "latest"}/${file}`;
+  return { file, version, object, target: `${R2_BASE}/${object}`, ...FILES[file] };
+}
+
+/** stable, beta or development, from a version's pre-release part. */
+export function channelOf(version) {
+  if (!version) return "stable";
+  const pre = version.split("-")[1]?.toLowerCase();
+  if (!pre) return "stable";
+  if (pre.startsWith("beta") || pre.startsWith("rc")) return "beta";
+  return "development";
+}
+
+/** Which kind of request this is. Only `download` and `update` count as estimated real ones. */
+export function kindOf(request, via) {
+  const h = request.headers;
+  const purpose = `${h.get("sec-purpose") ?? ""} ${h.get("purpose") ?? ""} ${h.get("x-moz") ?? ""}`.toLowerCase();
+  if (/prefetch|prerender|preview/.test(purpose)) return "prefetch";
+  if (/(?:^|;\s*)fs_internal=1(?:;|$)/.test(h.get("cookie") ?? "") || via === "test") return "internal";
+  const ua = h.get("user-agent") ?? "";
+  if (!ua.trim()) return "bot";
+  if (PREVIEW_RE.test(ua)) return "preview";
+  if (CLI_RE.test(ua)) return "cli";
+  if (BOT_RE.test(ua)) return "bot";
+  return via === "app" ? "update" : "download";
+}
+
+/** website, app, account, docs, referral or direct. Only the kind of site, never its address. */
+export function sourceOf(request, via) {
+  if (via && SOURCES.has(via)) return via;
+  const ref = request.headers.get("referer");
+  if (!ref) return "direct";
+  try {
+    const host = new URL(ref).hostname.toLowerCase();
+    if (host === "filescape.app" || host === "www.filescape.app") return "website";
+    if (host === "account.filescape.app") return "account";
+    if (host.endsWith(".filescape.app")) return "website";
+    return "referral";
+  } catch {
+    return "direct";
+  }
+}
+
+/** A resumed download: a range that doesn't start at the beginning. */
+export function isResume(request) {
+  const m = /bytes=(\d+)-/.exec(request.headers.get("range") ?? "");
+  return !!m && Number(m[1]) > 0;
+}
+
+export function day(ms) {
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
+// ---- In-memory state, per Worker instance (instances come and go; nothing here is stored) ----
+
+// A random value made on the instance's first request (Workers don't allow it at start-up), so
+// the short-lived keys below can't be matched to anything outside this instance.
+let SALT = null;
+const seen = new Map(); // key -> last time (ms)
+const counts = new Map(); // client key -> [window start, n]
+let minute = [0, 0];
+
+async function hash(s) {
+  SALT ??= crypto.getRandomValues(new Uint8Array(16)).join(".");
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(SALT + s));
+  return [...new Uint8Array(d).slice(0, 12)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function prune(now) {
+  if (seen.size < 5000 && counts.size < 5000) return;
+  for (const [k, t] of seen) if (now - t > 30 * 60_000) seen.delete(k);
+  for (const [k, [t]] of counts) if (now - t > 10 * 60_000) counts.delete(k);
+}
+
+/** Whether to record, and whether it's a repeat, from a client key kept only in memory. */
+export async function throttle(request, link, now) {
+  if (now - minute[0] > 60_000) minute = [now, 0];
+  if (++minute[1] > PER_INSTANCE_PER_MIN) return { record: false, repeat: false };
+  const ip = request.headers.get("cf-connecting-ip") ?? "";
+  const ua = request.headers.get("user-agent") ?? "";
+  const client = await hash(`${ip}|${ua}`);
+  prune(now);
+  const c = counts.get(client);
+  if (!c || now - c[0] > 10 * 60_000) counts.set(client, [now, 1]);
+  else if (++c[1] > PER_CLIENT_PER_10_MIN) return { record: false, repeat: false };
+  const key = `${client}|${link.object}`;
+  const last = seen.get(key);
+  seen.set(key, now);
+  return { record: true, repeat: last !== undefined && now - last < 30 * 60_000 };
+}
+
+// ---- What version "latest" is: the announced release, checked against R2 ----
+
+let release = { at: 0, version: null };
+const heads = new Map(); // object -> { at, etag }
+const CACHE_MS = 5 * 60_000;
+
+function b64urlJson(s) {
+  const b = atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4));
+  return JSON.parse(new TextDecoder().decode(Uint8Array.from(b, (c) => c.charCodeAt(0))));
+}
+
+async function announced(env, now) {
+  if (now - release.at < CACHE_MS) return release.version;
+  let version = null;
+  try {
+    const req = new Request(RELEASE_URL, { headers: { accept: "application/json" } });
+    const r = env.LICENCE ? await env.LICENCE.fetch(req) : await fetch(req, { signal: AbortSignal.timeout(3000) });
+    if (r.ok) {
+      const env_ = (await r.json()).release;
+      if (env_?.purpose === "release") {
+        const v = b64urlJson(env_.payload)?.version;
+        if (typeof v === "string" && VERSION_RE.test(v.replace(/^v/i, ""))) version = v.replace(/^v/i, "");
+      }
+    }
+  } catch {
+    // Unknown for now; asked again in 5 minutes.
+  }
+  release = { at: now, version };
+  return version;
+}
+
+async function etag(env, object, now) {
+  const c = heads.get(object);
+  if (c && now - c.at < CACHE_MS) return c.etag;
+  let e = null;
+  try {
+    const h = await env.BUCKET.head(object);
+    e = h ? `${h.etag}:${h.size}` : null;
+  } catch {
+    e = undefined; // couldn't ask
+  }
+  heads.set(object, { at: now, etag: e });
+  return e;
+}
+
+/** The version a link gives, and how sure that is. */
+export async function versionOf(env, link, now) {
+  if (link.version) return { version: link.version, from: "link" };
+  const v = await announced(env, now);
+  if (!v) return { version: null, from: "unknown" };
+  if (!env.BUCKET) return { version: v, from: "announced" };
+  const [latest, versioned] = await Promise.all([etag(env, link.object, now), etag(env, `${v}/${link.file}`, now)]);
+  if (latest && versioned) return latest === versioned ? { version: v, from: "release" } : { version: null, from: "unknown" };
+  return { version: v, from: "announced" };
+}
+
+// ---- Recognised campaigns, from the admin site ----
+
+let campaigns = { at: 0, ids: new Set() };
+
+async function campaignOf(env, c, now) {
+  if (!c || !CAMPAIGN_RE.test(c)) return null;
+  if (now - campaigns.at > 60_000) {
+    try {
+      const r = await env.DB.prepare("SELECT id FROM dl_campaigns WHERE archived_at IS NULL").all();
+      campaigns = { at: now, ids: new Set(r.results.map((x) => x.id)) };
+    } catch {
+      campaigns = { at: now, ids: campaigns.ids };
+    }
+  }
+  return campaigns.ids.has(c) ? c : null;
+}
+
+/** Works out and writes the row. Runs after the redirect has gone; never throws. */
+export async function record(env, request, link, url, now) {
+  try {
+    const t = await throttle(request, link, now);
+    if (!t.record) return null;
+    const via = (url.searchParams.get("via") ?? "").toLowerCase().slice(0, 20);
+    const [v, campaign] = await Promise.all([versionOf(env, link, now), campaignOf(env, (url.searchParams.get("c") ?? "").toLowerCase(), now)]);
+    const row = {
+      at: Math.floor(now / 1000),
+      day: day(now),
+      file: link.file,
+      os: link.os,
+      arch: link.arch,
+      package: link.package,
+      version: v.version,
+      version_from: v.from,
+      channel: channelOf(v.version),
+      source: sourceOf(request, via),
+      campaign,
+      kind: kindOf(request, via),
+      repeat: t.repeat ? 1 : 0,
+      resume: isResume(request) ? 1 : 0,
+    };
+    await env.DB.prepare(
+      "INSERT INTO dl_events (at, day, file, os, arch, package, version, version_from, channel, source, campaign, kind, repeat, resume) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+    )
+      .bind(row.at, row.day, row.file, row.os, row.arch, row.package, row.version, row.version_from, row.channel, row.source, row.campaign, row.kind, row.repeat, row.resume)
+      .run();
+    return row;
+  } catch (e) {
+    console.error("download not recorded:", String(e));
+    return null;
+  }
+}
+
+/** Forgets the in-memory caches (tests). */
+export function _reset() {
+  release = { at: 0, version: null };
+  heads.clear();
+  campaigns = { at: 0, ids: new Set() };
+  seen.clear();
+  counts.clear();
+  minute = [0, 0];
+}
+
+function plain(status, text, extra = {}) {
+  return new Response(text, { status, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", ...extra } });
+}
+
+export const handler = {
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    if (url.pathname === "/" || url.pathname === "") return plain(302, "", { location: SITE_DOWNLOADS });
+    if (url.pathname === "/health") return plain(200, "ok");
+    if (request.method !== "GET" && request.method !== "HEAD") return plain(405, "Method not allowed.", { allow: "GET, HEAD" });
+    const link = parseLink(url);
+    if (!link) return plain(404, "There's no such Filescape download. See https://filescape.app/#download");
+    // HEAD (link checkers, `curl -I`) gets the same answer but isn't counted.
+    if (request.method === "GET" && env.DB) ctx.waitUntil(record(env, request, link, url, Date.now()));
+    // 302, not 301, and never cached, so every click comes back here to be counted. The file
+    // itself (on R2) keeps its own caching, ranges and resumable downloads.
+    return new Response(null, {
+      status: 302,
+      headers: { location: link.target, "cache-control": "no-store, private", "referrer-policy": "no-referrer", "x-robots-tag": "noindex" },
+    });
+  },
+};

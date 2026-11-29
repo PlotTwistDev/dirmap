@@ -166,8 +166,8 @@ impl Licensing {
                 if let Some(s) = &m.summary {
                     ui.label(RichText::new(s).weak());
                 }
-                if ui.small_button("Download").on_hover_text(m.download_for(platform())).clicked() {
-                    ui.ctx().open_url(egui::OpenUrl::new_tab(m.download_for(platform())));
+                if ui.small_button("Download").on_hover_text(m.app_download(platform())).clicked() {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(m.app_download(platform())));
                 }
                 if let Some(n) = m.notes()
                     && ui.small_button("What's new").on_hover_text(n).clicked()
