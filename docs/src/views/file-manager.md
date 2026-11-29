@@ -194,6 +194,11 @@ To choose items:
 
 - **Ctrl+click** adds or removes one item.
 - **Shift+click** (or **Shift+↑**/**↓**) selects a range.
+- **Drag a box** from empty space to select every item it touches: beside the names (in the
+  Size, Type or Date column, or below the last row). Hold **Shift** to add to what's selected,
+  or **Ctrl** (**⌘** on a Mac) to flip items in or out of it. Holding the pointer past the top
+  or bottom edge scrolls the list, and **Escape** during the drag puts the old selection back.
+  A drag that starts on an item's icon or name still moves the items.
 - **Ctrl+A** selects everything shown, and **Escape** selects nothing.
 - **Typing** the start of a name jumps to it.
 
@@ -294,7 +299,8 @@ a render or a photo at a glance.
 - **Keys.** **←** and **→** move along a row, **↑** and **↓** to the row above or below. Everything
   else works as in Details: Shift and Ctrl to select several, **Enter** to open, **Space** for
   Quick Look, typing a name to jump to it.
-- Clicking, dragging, dropping onto folders and the right-click menu work as in Details.
+- Clicking, dragging, dropping onto folders and the right-click menu work as in Details. Drag
+  from the space between icons to select with a box.
 
 Pictures are made for the same image types as the [preview](#quick-look-and-the-preview-pane),
 including OpenEXR and HDR, and for videos and PDFs where the system can make one. This happens in the background and only for the icons on screen. Scrolling quickly
