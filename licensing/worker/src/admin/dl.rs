@@ -546,7 +546,7 @@ pub async fn history<D: Db, N: Net>(cx: &Ctx<'_, D, N>, a: &A<'_>, msg: Option<&
             "<form method=\"post\" action=\"{b}/downloads/history\" class=\"card\" style=\"display:grid;gap:10px\"><div class=\"row\"><button class=\"primary\" name=\"import\" value=\"1\"{}>Import the last 31 days from Cloudflare</button><span class=\"mute\">{}</span></div>\
              <details><summary>Or paste an answer from the GraphQL API</summary><p class=\"mute\">If you'd rather not give the Worker a token: run the command in SETUP.md step 9b and paste what it prints.</p><textarea name=\"json\" rows=\"6\" style=\"width:100%\" class=\"mono\"></textarea><div><button name=\"paste\" value=\"1\">Import pasted answer</button></div></details></form>",
             if cx.cfg.analytics.is_none() { " disabled" } else { "" },
-            if cx.cfg.analytics.is_none() { "Needs CF_ACCOUNT_ID and the CF_ANALYTICS_TOKEN secret (SETUP.md step 9b)." } else { "" },
+            if cx.cfg.analytics.is_none() { "Not set up yet: add the CF_ACCOUNT_ID and CF_ANALYTICS_TOKEN secrets to the licence Worker (SETUP.md step 9b), then reload this page." } else { "" },
         ));
     }
     if rows.is_empty() {
