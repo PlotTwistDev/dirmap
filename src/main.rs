@@ -38,6 +38,7 @@ mod epub;
 mod elevate;
 mod fontview;
 mod formats;
+mod shader;
 mod fsys;
 mod help;
 mod highlight;
