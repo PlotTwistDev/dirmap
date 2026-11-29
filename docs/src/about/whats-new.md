@@ -4,6 +4,18 @@
 
 Released 28 November 2026.
 
+### Files known by what's inside
+
+- A file whose name says one thing and whose contents say another is now previewed as what it
+  really is. On a Mac, `.exs` files are often Logic sampler instruments rather than Elixir code,
+  `.mts` files TypeScript rather than video, `.hdr` files XML rather than HDR pictures and `.tex`
+  files RealityKit textures (TIFF pictures) rather than LaTeX.
+- Text files with names Filescape doesn't know (property lists, `.strings` tables, `.tbd` stubs,
+  `.pyi` and shader files) now show their first lines on map tiles too, not just in the preview pane.
+- Files nothing can read show their **Bytes** in the preview pane and Quick Look: the first 64 KB as
+  offsets, hexadecimal and characters, with **Text inside** listing the readable text found in them.
+  See [Quick Look and the preview pane](../views/file-manager.md#quick-look-and-the-preview-pane).
+
 ### Page through documents on the map
 
 - A PDF's tile on the treemap now has its own page arrows and counter: point at it (or select it)

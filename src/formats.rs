@@ -136,6 +136,70 @@ impl Format {
     }
 }
 
+impl Format {
+    /// Whether a file's first bytes (512 are enough) fit this format, for a file named as
+    /// one. Names can't always be trusted: on a Mac `.exs` is often a Logic sampler instrument
+    /// rather than an Elixir script, `.mts` a TypeScript module rather than a video, `.hdr` an
+    /// XML file and `.tex` a RealityKit texture. A format says no only when the bytes clearly
+    /// belong to something else; an empty or short head is accepted.
+    pub fn accepts(&self, head: &[u8]) -> bool {
+        if head.is_empty() {
+            return true;
+        }
+        match self.id {
+            // Radiance pictures always start with their signature.
+            "hdr" => head.starts_with(b"#?"),
+            // Netpbm pictures can be plain text (P1, P2, P3).
+            "pnm" => true,
+            // Text and code: not if there are NUL bytes (UTF-16 with a byte-order mark is fine).
+            "text" | "markdown" => is_text(head),
+            // Binary formats named by extension: not if the file is plain text.
+            "video" | "audio" | "midi" | "pdf" | "psd" | "font" | "raw" | "heif" | "exr" | "sqlite" | "dicom" | "diskimage" => !is_plain_text(head),
+            _ => match self.category {
+                Category::Picture => !is_plain_text(head),
+                _ => true,
+            },
+        }
+    }
+}
+
+/// No NUL bytes, or UTF-16 with a byte-order mark: may be text.
+pub fn is_text(head: &[u8]) -> bool {
+    head.starts_with(&[0xff, 0xfe]) || head.starts_with(&[0xfe, 0xff]) || !head.contains(&0)
+}
+
+/// Readable UTF-8 text through and through: no NULs or other control bytes than tabs and line
+/// ends, and it decodes (a character cut off at the end is allowed).
+pub fn is_plain_text(head: &[u8]) -> bool {
+    if head.len() < 16 || head.iter().any(|&b| b < 0x20 && !matches!(b, b'\t' | b'\n' | b'\r' | 0x0c)) || head.contains(&0x7f) {
+        return false;
+    }
+    match std::str::from_utf8(head) {
+        Ok(_) => true,
+        Err(e) => e.error_len().is_none() && e.valid_up_to() + 4 > head.len(),
+    }
+}
+
+/// Extensions of programs, libraries and compiled data that are never text, so tiles needn't
+/// look inside them for a text snippet.
+const NEVER_TEXT: &[&str] = &[
+    "exe", "dll", "sys", "dylib", "so", "o", "a", "lib", "rlib", "rmeta", "bin", "node", "wasm", "pak", "car", "nib", "metallib", "class", "dex", "pyc", "dat", "idx",
+];
+
+/// Whether a file of this name is surely not text (see `NEVER_TEXT`).
+pub fn never_text(name: &str) -> bool {
+    NEVER_TEXT.contains(&crate::scan::ext_of(name).to_ascii_lowercase().as_str())
+}
+
+/// The format of a file from its name and first bytes: the name's format when the bytes fit it,
+/// otherwise the format the bytes' signature says. None when neither knows.
+pub fn detect(name: &str, head: &[u8]) -> Option<&'static Format> {
+    match by_name(name) {
+        Some(f) if f.accepts(head) => Some(f),
+        _ => sniff(head),
+    }
+}
+
 /// The Supported formats page's table (see `docs/src/reference/formats.md`).
 pub fn markdown() -> String {
     let mut out = String::from("| Format | Extensions | What the preview shows | Read by |\n|---|---|---|---|\n");
@@ -392,5 +456,28 @@ mod tests {
         assert_eq!(sniff(b"MThd\0\0\0\x06").map(|f| f.id), Some("midi"));
         assert_eq!(sniff(b"BEGIN:VCALENDAR\r\n").map(|f| f.id), Some("ical"));
         assert_eq!(by_name("Inbox.mbox").map(|f| f.id), Some("mbox"));
+    }
+
+    #[test]
+    fn content_beats_a_misleading_name() {
+        // A Logic sampler instrument named .exs (Elixir by name): binary, so not text.
+        assert_eq!(detect("Flute iOS KB.exs", b"\x01\x01\x00\x40\x50\0\0\0TBOS(null)\0").map(|f| f.id), None);
+        assert_eq!(detect("mix.exs", b"defmodule Mix do\n  use Mix.Project\nend\n").map(|f| f.id), Some("text"));
+        // A TypeScript module named .mts: text, so not a video.
+        assert_eq!(detect("index.d.mts", b"export declare function f(): void;\n").map(|f| f.id), None);
+        assert_eq!(detect("clip.mts", b"\x47\x40\x00\x10\x00\x00\xb0\x0d\x00\x01\xc1\x00\x00\x00\x01\xf0\x00").map(|f| f.id), Some("video"));
+        // An XML file named .hdr isn't a Radiance picture; a real one is.
+        assert_eq!(detect("pipeline.hdr", b"<?xml version=\"1.0\"?>\n<NUANCE>").map(|f| f.id), None);
+        assert_eq!(detect("sky.hdr", b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n").map(|f| f.id), Some("hdr"));
+        // A RealityKit texture named .tex is a TIFF, not LaTeX.
+        assert_eq!(detect("RKObjectMode3.tex", b"MM\0*\0\0\0\x08\0\x10\x01\0").map(|f| f.id), Some("tiff"));
+        assert_eq!(detect("paper.tex", b"\\documentclass{article}\n").map(|f| f.id), Some("text"));
+        // An Akai MPC drum sequence (.sxq) is MIDI inside.
+        assert_eq!(detect("Kit 118.sxq", b"MThd\0\0\0\x06\0\x01").map(|f| f.id), Some("midi"));
+        // UTF-16 text with a byte-order mark stays text; short or empty heads are trusted.
+        assert!(Format::get("text").accepts(b"\xff\xfeh\0i\0"));
+        assert!(Format::get("video").accepts(b""));
+        assert!(Format::get("png").accepts(b"short"));
+        assert!(Format::get("pnm").accepts(b"P3\n2 2\n255\n255 0 0  0 255 0\n0 0 255  255 255 255\n"));
     }
 }

@@ -310,11 +310,31 @@ fn decode(job: &Job, config: Config) -> Option<Decoded> {
         }
         return crate::wave::peaks(&job.path, WAVE_BARS).ok().map(Decoded::Wave);
     }
+    // Names that often mislead (code that's really binary, a TypeScript module called .mts, XML
+    // called .hdr): what's inside decides. Other names are trusted, so cached pictures are still
+    // made without opening the file.
+    let file_name = job.path.file_name()?.to_string_lossy().into_owned();
+    let ext = crate::scan::ext_of(&file_name).to_ascii_lowercase();
+    if (kind == Kind::Text || matches!(ext.as_str(), "mts" | "hdr")) && is_local(&job.path) {
+        match preview::checked(&job.path, kind) {
+            k if k == kind => {}
+            Kind::Other => return if config.text { unnamed_snippet(&job.path).map(Decoded::Text) } else { None },
+            k => return picture(job, config, k, &name),
+        }
+    }
     if config.text && let Some(doc) = text_kind(&job.path.file_name()?.to_string_lossy()) {
         if config.local_only && !is_local(&job.path) {
             return None;
         }
         return snippet(&job.path, doc).map(Decoded::Text);
+    }
+    // A name the registry doesn't know (a property list, a .strings table, a .tbd stub…): its
+    // first lines, if its contents are plainly text.
+    if config.text && crate::formats::by_name(&job.path.file_name()?.to_string_lossy()).is_none() {
+        if config.local_only && !is_local(&job.path) {
+            return None;
+        }
+        return unnamed_snippet(&job.path).map(Decoded::Text);
     }
     // Made before (in this run or an earlier one): from the disk cache, without reading the file.
     if let Some((w, h, rgba)) = crate::thumbcache::get(&job.path, job.stamp, config.max) {
@@ -503,6 +523,21 @@ fn snippet(path: &Path, kind: TextKind) -> Option<String> {
     }
     let out = out.trim_end().to_string();
     (!out.trim().is_empty()).then_some(out)
+}
+
+/// The first lines of a file whose name says nothing, only if its start is plainly text (strict
+/// UTF-8 or UTF-16 with a byte-order mark): compressed or binary data that happens to have no
+/// NUL bytes mustn't show as garbage.
+fn unnamed_snippet(path: &Path) -> Option<String> {
+    use std::io::Read;
+    let mut head = [0u8; 4096];
+    let n = std::fs::File::open(path).ok()?.read(&mut head).ok()?;
+    let head = &head[..n];
+    let bom = head.starts_with(&[0xff, 0xfe]) || head.starts_with(&[0xfe, 0xff]);
+    if !bom && !crate::formats::is_plain_text(head) {
+        return None;
+    }
+    snippet(path, TextKind::Plain)
 }
 
 /// The paragraphs of a Word or OpenDocument file, from the XML inside it (limited, so a huge

@@ -3,7 +3,9 @@
 Every kind of file Filescape previews itself, in the preview pane, Quick Look, Icons view and on
 map tiles. Other files still show their details, with **Open**. A file with a missing or wrong
 extension that is really a picture, video, sound, PDF, font, database, MIDI file or glTF model
-(judged by its first bytes) is previewed as one.
+(judged by its first bytes) is previewed as one. When a file's contents plainly don't match its
+name (a binary file named as code, a text file named as a video), the contents win. Files nothing
+here can read show their first bytes in hexadecimal, with the readable text found in them.
 
 Nothing in a file is ever run: no macros, scripts, formulas or links are followed, and files are
 only read, never changed. Everything is read by Filescape itself or by your system's own
