@@ -223,6 +223,8 @@ pub(super) enum Kind {
     Saved,
     /// DICOM or FITS: decoded here.
     Science,
+    /// A colour cube (.scube): a test picture before and after.
+    Lut,
     DiskImage,
     /// Video, sound or PDF: a picture or sound from the system.
     Media(crate::media::Media),
@@ -256,6 +258,7 @@ pub(super) fn kind_for(f: &crate::formats::Format) -> Kind {
         C::Cad => Kind::Cad,
         C::Saved => Kind::Saved,
         C::Science => Kind::Science,
+        C::ColourLut => Kind::Lut,
         C::DiskImage => Kind::DiskImage,
         C::Database => Kind::Database,
         C::Model => Kind::Model,
@@ -459,6 +462,23 @@ fn load(path: &Path, kind: Kind, size: u64) -> Content {
                 source: None,
                 facts: s.facts,
             },
+            Err(e) => Content::Error(e),
+        },
+        Kind::Lut => match crate::lutfile::read(path) {
+            Ok(lut) => {
+                let (w, h, px) = lut.preview();
+                let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                Content::Image {
+                    look: None,
+                    pixels: Some(egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &px)),
+                    tex: None,
+                    size: [w, h],
+                    info: "A test picture before (top) and after (middle)".into(),
+                    poster: true,
+                    source: None,
+                    facts: lut.facts(&name),
+                }
+            }
             Err(e) => Content::Error(e),
         },
         Kind::Saved => match crate::savedpic::read(path) {
@@ -1329,6 +1349,7 @@ impl App {
                 }
                 if !e.is_dir {
                     app.extract_button(ui, &path);
+                    app.export_cube_button(ui, &path);
                 }
                 if app.ask_in_files() && local && kit::button(ui, K::Secondary, Some(Icon::Ai), "Ask AI").on_hover_text("Ask a model running on this computer about it").clicked() {
                     app.open_files_ask(Some(path.clone()));

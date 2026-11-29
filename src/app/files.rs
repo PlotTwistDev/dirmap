@@ -3739,6 +3739,36 @@ impl App {
         }
     }
 
+    /// The preview's Export as .cube button for an Apple colour cube (.scube) on this computer:
+    /// saves it as a standard .cube LUT that video and photo apps load. Nothing for other files.
+    pub(super) fn export_cube_button(&mut self, ui: &mut egui::Ui, path: &Path) {
+        use crate::kit::{self, Icon};
+        let ok = super::preview::kind_of(&path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()) == super::preview::Kind::Lut && !archive::inside(path) && !remote::is_remote(path);
+        if !ok || !kit::button(ui, kit::Kind::Secondary, Some(Icon::Palette), "Export as .cube").on_hover_text("Save it as a .cube LUT, for DaVinci Resolve, Premiere, Final Cut, Photoshop and other apps").clicked() {
+            return;
+        }
+        let stem = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "Colour cube".into());
+        // Apple's own cubes sit inside apps and frameworks, which can't be written to: offer
+        // Downloads for those.
+        let inside_bundle = path.ancestors().skip(1).any(|a| a.extension().is_some_and(|x| ["app", "framework", "bundle"].iter().any(|b| x.eq_ignore_ascii_case(b))));
+        let dir = match path.parent() {
+            Some(d) if !inside_bundle => Some(d.to_path_buf()),
+            _ => places::home().map(|h| h.join("Downloads")).filter(|d| d.is_dir()),
+        };
+        let mut d = super::dialogs::Dialog::new().set_title("Export as .cube").set_file_name(format!("{stem}.cube")).add_filter("Cube LUT", &["cube"]);
+        if let Some(dir) = dir {
+            d = d.set_directory(dir);
+        }
+        let src = path.to_path_buf();
+        self.ask_path(d, super::dialogs::Pick::Save, move |app, dest| {
+            let done = crate::lutfile::read(&src).and_then(|lut| std::fs::write(&dest, lut.to_cube(&stem)).map_err(|e| format!("Couldn't save it: {e}")));
+            app.ops.notice = Some(match done {
+                Ok(()) => (format!("Exported {}", dest.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()), false),
+                Err(e) => (e, true),
+            });
+        });
+    }
+
     /// Take archives apart into new folders named after them, and unpack compressed files
     /// (`log.txt.gz` → `log.txt`): beside each one, or in `dest`.
     pub(super) fn extract_archives(&mut self, archives: Vec<PathBuf>, dest: Option<PathBuf>) {

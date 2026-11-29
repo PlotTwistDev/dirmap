@@ -1,5 +1,16 @@
 # What's new
 
+## Next version
+
+Not released yet.
+
+### Colour cubes
+
+- Apple Core Image colour cubes (`.scube`), the look-up tables behind effects such as Noir,
+  Chrome and Instant, preview as a test picture before and after, with slices through the cube,
+  and **Export as .cube** saves one as a standard LUT for video and photo apps. See
+  [Quick Look and the preview pane](../views/file-manager.md#quick-look-and-the-preview-pane).
+
 ## Version 0.3.0
 
 Released 28 November 2026.

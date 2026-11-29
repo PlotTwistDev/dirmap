@@ -287,6 +287,9 @@ pub(super) fn kind_for(name: &str, is_dir: bool) -> String {
     if crate::aepfile::is_project(name) {
         return "After Effects project".into();
     }
+    if ext.eq_ignore_ascii_case("scube") {
+        return "Colour cube (LUT)".into();
+    }
     let noun = match categories::of(name) {
         Category::Audio => "audio",
         Category::Video => "video",
