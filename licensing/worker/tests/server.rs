@@ -14,7 +14,7 @@ use std::task::{Context, Poll};
 const T0: i64 = 1_795_392_000; // 23 Nov 2026
 const SCHEMA: &[&str] = &[include_str!("../migrations/0001_init.sql"), include_str!("../migrations/0002_seats_and_account.sql"), include_str!("../migrations/0003_contact_messages.sql"), include_str!("../migrations/0004_maintenance.sql"), include_str!("../migrations/0005_renewals.sql"), include_str!("../migrations/0006_account_dashboard.sql"), include_str!("../migrations/0007_release_catalogue.sql"), include_str!("../migrations/0008_reminders.sql")];
 
-const DL_SCHEMA: &str = include_str!("../../downloads/migrations/0001_downloads.sql");
+const DL_SCHEMA: &str = concat!(include_str!("../../downloads/migrations/0001_downloads.sql"), include_str!("../../downloads/migrations/0002_where_from.sql"));
 
 /// Gives way once, so two requests run with `join` interleave like concurrent Workers.
 struct YieldOnce(bool);
@@ -1548,6 +1548,48 @@ fn dl_event(w: &World, at: i64, os: &str, version: Option<&str>, kind: &str, rep
 }
 
 #[test]
+fn downloads_show_countries_referring_sites_and_pages() {
+    let w = world();
+    let now = T0 + 6 * DAY + 3600;
+    w.now.set(now);
+    let db = &w.dl.as_ref().unwrap().0;
+    let add = |source: &str, country: Option<&str>, host: Option<&str>, path: Option<&str>| {
+        db.execute(
+            "INSERT INTO dl_events (at, day, file, os, arch, package, version, version_from, channel, source, kind, country, ref_host, ref_path) VALUES (?1, ?2, 'macos', 'macos', 'universal', 'dmg', '0.3.0', 'release', 'stable', ?3, 'download', ?4, ?5, ?6)",
+            rusqlite::params![now - 600, filescape_licence_server::web::iso_day(now), source, country, host, path],
+        )
+        .unwrap();
+    };
+    for _ in 0..3 {
+        add("referral", Some("DE"), Some("reddit.com"), Some("/r/macapps/comments/1abc/filescape"));
+    }
+    add("referral", Some("US"), Some("producthunt.com"), None);
+    add("website", Some("GB"), Some("filescape.app"), None);
+    add("direct", None, None, None);
+
+    let page = w.call("GET", "localhost", "/admin/downloads", &[], "").body;
+    assert!(page.contains("<h2>Where downloads come from</h2>"), "{page}");
+    assert!(page.contains(">Germany (DE)</a>"), "{page}");
+    assert!(page.contains(">reddit.com</a>"), "{page}");
+    assert!(page.contains("href=\"https://reddit.com/r/macapps/comments/1abc/filescape\" rel=\"noreferrer noopener\""), "{page}");
+    assert!(page.contains("<tr><td>reddit.com</td><td>3</td><td>Germany (DE) 3</td></tr>"), "{page}");
+    assert!(page.contains("<tr><td>filescape.app</td><td>1</td><td>United Kingdom (GB) 1</td></tr>"), "{page}");
+
+    // Filtered to one referring site, then one country.
+    let reddit = w.call("GET", "localhost", "/admin/downloads?site=reddit.com", &[], "").body;
+    assert!(reddit.contains("Referring site: <b>reddit.com</b>"), "{reddit}");
+    assert!(reddit.contains("</span><b>3</b>"), "{reddit}");
+    assert!(reddit.contains("<input type=\"hidden\" name=\"site\" value=\"reddit.com\">"), "{reddit}");
+    let us = w.call("GET", "localhost", "/admin/downloads?country=US", &[], "").body;
+    assert!(us.contains("Country: <b>United States (US)</b>"), "{us}");
+    assert!(us.contains("</span><b>1</b>"), "{us}");
+
+    let csv = w.call("GET", "localhost", "/admin/downloads/export?group=month&format=csv&site=reddit.com", &[], "").body;
+    assert!(csv.contains(",DE,reddit.com,/r/macapps/comments/1abc/filescape,3,3"), "{csv}");
+    assert!(!csv.contains("producthunt"), "{csv}");
+}
+
+#[test]
 fn downloads_pages_count_estimates_apart_from_requests() {
     let w = world();
     let now = T0 + 6 * DAY + 3600; // 29 Nov 2026
@@ -1587,8 +1629,8 @@ fn downloads_pages_count_estimates_apart_from_requests() {
     // Export.
     let csv = w.call("GET", "localhost", "/admin/downloads/export?from=2026-11-01&to=2026-11-29&group=month&format=csv", &[], "");
     assert!(csv.header("content-type").unwrap().starts_with("text/csv"));
-    assert!(csv.body.starts_with("period,os,arch,package,version,channel,source,campaign,kind,requests,estimated_downloads\r\n"), "{}", csv.body);
-    assert!(csv.body.contains("2026-11,windows,x64,zip,0.3.0,stable,website,,download,4,3"), "{}", csv.body);
+    assert!(csv.body.starts_with("period,os,arch,package,version,channel,source,campaign,kind,country,ref_host,ref_path,requests,estimated_downloads\r\n"), "{}", csv.body);
+    assert!(csv.body.contains("2026-11,windows,x64,zip,0.3.0,stable,website,,download,,,,4,3"), "{}", csv.body);
     let json = w.call("GET", "localhost", "/admin/downloads/export?from=2026-11-01&to=2026-11-29&group=week&format=json", &[], "");
     let v: serde_json::Value = serde_json::from_str(&json.body).unwrap();
     assert_eq!(v["group"], "week");
