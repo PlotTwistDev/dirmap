@@ -156,6 +156,14 @@ counter such as **3 / 16** along the bottom, above the name:
   held) to go through the pages. The wheel on its own still zooms.
 - Click the counter to type a page number and press **Enter** (**Escape** to cancel).
 - On big tiles, the buttons either side of the counter go to the first and last pages.
+- On big tiles, **⋯** in the top corner opens a menu:
+  - **Show This Page in the Preview Pane** selects the file and scrolls the preview pane to
+    the page on the tile (or switches it to that sheet).
+  - **Keep in Step with the Preview Pane** links the selected file's tile and the preview pane:
+    turning the page in one turns it in the other. It's off to begin with, so the tile and the
+    pane can show different parts of the same document. It works for PDF pages and sheets.
+  - **Back to the First Page**, **Open** (in its usual app) and **Quick Look** (a large preview
+    at the tile's page).
 
 Each tile keeps its own page, so you can show page 4 of one paper beside page 12 of another and
 compare them. The pages are remembered while Filescape is open: zooming, panning, resizing the
