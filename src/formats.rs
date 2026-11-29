@@ -91,14 +91,15 @@ impl Format {
             "layered" => ("The picture, drawn from its layers, with its size, colours and layers", "craft-xcf, craft-pdn"),
             "craft" => ("The picture the app saved inside the file, with its pages, layers, size, length and the version that saved it", "Filescape (craft-doc)"),
             "csv" => ("A table, with column names from the first row", "Filescape (csv)"),
-            "sheet" => ("Each sheet's cells, as last saved", "calamine"),
+            "sheet" => ("Each sheet's cells, as last saved; on map tiles, a sheet at a time", "calamine"),
             "docx" | "odt" => ("Formatted text: headings, lists, tables", "Filescape"),
-            "pptx" | "odp" => ("Each slide's title and points", "Filescape"),
+            "pptx" | "odp" => ("Each slide's title and points; on map tiles, a slide at a time", "Filescape"),
             "epub" => ("Chapters, formatted; the cover in Icons view", "Filescape"),
             "mail" => ("Sender, recipients, date, the text (HTML as plain text, nothing loaded) and a list of attachments", "Filescape"),
             "mbox" => ("A list of the messages: date, sender and subject", "Filescape"),
             "vcard" => ("A contact card, or a list of contacts", "Filescape"),
             "ical" => ("An event's time, place and details, or a list of events and to-dos", "Filescape"),
+            "tiff" => ("The picture; channels one by one; on map tiles, each page of a multi-page TIFF", "image, tiff"),
             "jxl" => ("The picture; channels one by one", "jxl-oxide"),
             "jp2" => ("The picture; channels one by one", "hayro-jpeg2000"),
             "dxf" => ("The drawing (lines, curves and blocks; text isn't drawn), with its units, layers and size", "Filescape"),
@@ -119,7 +120,7 @@ impl Format {
                 Category::SystemPicture => ("The picture", "The system"),
                 Category::Video => ("A frame, playback and a filmstrip", "The system (AVFoundation, Media Foundation, or ffmpeg on Linux)"),
                 Category::Audio => ("Cover, waveform, tags and playback", "The system, with lofty for tags"),
-                Category::Pdf => ("Every page", "hayro (the system for protected PDFs)"),
+                Category::Pdf => ("Every page, in the pane and on map tiles", "hayro (the system for protected PDFs)"),
                 Category::Midi => ("A piano roll, with tempo and instruments", "midly"),
                 Category::Database => ("Each table's columns, first rows, row count and size in the file, largest first; read-only", "SQLite (rusqlite)"),
                 Category::Model => ("A shaded model to turn about", "Filescape (gltf for glTF)"),
@@ -146,6 +147,10 @@ pub fn markdown() -> String {
     out.push_str(&format!(
         "| Archives | {} | A tree of what's inside, with sizes and how much was saved | Filescape (zip, sevenz-rust2, tar); RAR through 7-Zip, bsdtar or unar on the computer |\n",
         exts(&["zip", "7z", "rar", "tar", "tar.gz", "tgz", "tar.xz", "txz", "tar.bz2", "tbz2", "tar.zst", "tzst"])
+    ));
+    out.push_str(&format!(
+        "| Comic book (zip) | {} | Its pages, on map tiles: the first page, and arrows to turn the rest | Filescape (zip, image) |\n",
+        exts(&["cbz"])
     ));
     out.push_str(&format!(
         "| Compressed files | {} | Not shown inside; **Extract** unpacks the file beside the original | Filescape (flate2, lzma-rust2, bzip2, ruzstd) |\n",

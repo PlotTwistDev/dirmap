@@ -12,6 +12,9 @@ Released 28 November 2026.
   and the pages stay put while you zoom, pan, resize or switch between Files and Storage
   Analysis. Pages are drawn at the size the tile is shown, sharp enough to read when you zoom in.
   See [Turning pages on a tile](../views/treemap.md#turning-pages-on-a-tile).
+- Pages turn on the tiles of multi-page TIFFs and comic books (`.cbz`, which now show their
+  first page on tiles and in Icons view too), and sheets and slides turn on spreadsheet and
+  presentation tiles, shown as text.
 
 ### Ask AI in Files
 

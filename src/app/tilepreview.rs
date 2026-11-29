@@ -156,20 +156,25 @@ impl App {
             let is_sel = self.selected.as_deref() == Some(&abs[..]);
             let mut doc = None;
             let mut page_pic = None;
-            let mut looked = false;
             if pageable {
                 let tp = &mut self.tile_prev.pages;
                 let page = tp.page(&path);
                 let long = r.width().max(r.height()) * ppp;
                 let rested = is_hover && tp.rested(&path, now);
                 rested_seen |= is_hover;
-                looked = is_sel || page > 0 || tp.lingers(&path) || rested;
-                let needs_sharp = long > SHARP as f32 * 1.15;
+                // A sheet's or slide's text is cheap: once a document is known to have several,
+                // its tile shows just the one on show, never the text of them all run together.
+                let several_text = tp.count(&path).is_some_and(|(c, u)| c > 1 && u.is_text());
+                let looked = is_sel || page > 0 || tp.lingers(&path) || rested || several_text;
+                let needs_sharp = long > SHARP as f32 * 1.15 && !crate::pages::unit_of(&n.name).is_some_and(|u| u.is_text());
                 if looked || needs_sharp {
                     doc = tp.want_doc(&path, stamp);
                 }
                 if looked || page > 0 || needs_sharp {
-                    page_pic = tp.picture(&path, stamp, page, long, looked).map(|(id, size)| Got::Tex(id, size));
+                    page_pic = tp.picture(&path, stamp, page, long, looked).map(|v| match v {
+                        super::tilepages::View::Tex(t) => Got::Tex(t.id(), t.size_vec2()),
+                        super::tilepages::View::Text(t) => Got::Text(t),
+                    });
                 }
                 docs_drawn.insert(path.clone());
             }
@@ -211,7 +216,9 @@ impl App {
                 continue;
             }
             let p = painter.with_clip_rect(clip);
-            let pdf = pageable || crate::media::media_of(&n.name) == Some(crate::media::Media::Pdf);
+            // Pages are shown whole on a dark backdrop: PDFs, and other documents of several pages
+            // (a single-page TIFF stays a picture filling its tile).
+            let pdf = crate::media::media_of(&n.name) == Some(crate::media::Media::Pdf) || (pageable && self.tile_prev.pages.count(&path).is_some_and(|c| c.0 > 1));
             // The video under the pointer plays on its tile, silently, round and round.
             let mut got = got;
             if hover == Some(&rel[..]) && alpha > 0.9 && crate::media::media_of(&n.name) == Some(crate::media::Media::Video) && crate::video::supported() {

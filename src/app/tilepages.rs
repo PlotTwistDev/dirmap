@@ -13,7 +13,7 @@
 //! the screen is dropped. The page on show stays until the next one is ready, so a tile never
 //! goes blank. Only files on this computer are read: see `tilepreview::readable_here`.
 
-use crate::pages::{self, Source, Unit};
+use crate::pages::{self, Shown, Source, Unit};
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, TextureHandle, Vec2, pos2, vec2};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -63,9 +63,16 @@ enum DocSlot {
     Failed(u64),
 }
 
+/// A page ready to show: drawn, or a sheet's or slide's text.
+#[derive(Clone)]
+pub(super) enum View {
+    Tex(TextureHandle),
+    Text(Arc<str>),
+}
+
 struct PicSlot {
     stamp: u64,
-    tex: Option<TextureHandle>,
+    tex: Option<View>,
     /// The size `tex` was drawn at, and the size being drawn now.
     px: u32,
     want: Option<u32>,
@@ -89,7 +96,7 @@ impl Job {
 
 enum Done {
     Opened(PathBuf, u64, Result<Arc<dyn Source>, String>),
-    Drawn(PathBuf, u64, usize, u32, Result<pages::Picture, String>),
+    Drawn(PathBuf, u64, usize, u32, Result<Shown, String>),
 }
 
 /// A page number being typed over a tile's counter.
@@ -109,7 +116,7 @@ pub(super) struct TilePages {
     docs: HashMap<PathBuf, DocSlot>,
     pics: HashMap<(PathBuf, usize), PicSlot>,
     /// The page last drawn on each tile, kept on show until the next one is ready.
-    shown: HashMap<PathBuf, (usize, TextureHandle, Instant)>,
+    shown: HashMap<PathBuf, (usize, View, Instant)>,
     /// Work asked for this frame, and whether it's new (not already queued or under way).
     wanted: Vec<(Job, bool)>,
     queue: Option<Arc<(Mutex<Vec<Job>>, Condvar)>>,
@@ -183,12 +190,13 @@ impl TilePages {
     /// that page at the size it needs if it's ready, at another size if not, or else the page
     /// last shown on the tile. Asks for the page at the size it needs, and (`near`) the pages
     /// either side of it.
-    pub(super) fn picture(&mut self, path: &Path, stamp: u64, page: usize, px: f32, near: bool) -> Option<(egui::TextureId, Vec2)> {
+    pub(super) fn picture(&mut self, path: &Path, stamp: u64, page: usize, px: f32, near: bool) -> Option<View> {
         let src = match self.docs.get(path) {
             Some(DocSlot::Open { stamp: s, src, .. }) if *s == stamp => Some(src.clone()),
             _ => None,
         };
-        let want = bucket(px);
+        // Text is made once, whatever the tile's size.
+        let want = if src.as_ref().is_some_and(|s| s.unit().is_text()) { 1 } else { bucket(px) };
         let mut got = None;
         if let Some(src) = &src {
             got = self.ask(path, stamp, page, want, src);
@@ -207,15 +215,15 @@ impl TilePages {
         let now = Instant::now();
         if let Some(t) = &got {
             self.shown.insert(path.to_path_buf(), (page, t.clone(), now));
-            return Some((t.id(), t.size_vec2()));
+            return got;
         }
         // Not ready yet: the page that was on the tile stays until it is.
         let (_, t, seen) = self.shown.get_mut(path)?;
         *seen = now;
-        Some((t.id(), t.size_vec2()))
+        Some(t.clone())
     }
 
-    fn ask(&mut self, path: &Path, stamp: u64, page: usize, want: u32, src: &Arc<dyn Source>) -> Option<TextureHandle> {
+    fn ask(&mut self, path: &Path, stamp: u64, page: usize, want: u32, src: &Arc<dyn Source>) -> Option<View> {
         let frame = self.frame;
         let slot = self.pics.entry((path.to_path_buf(), page)).or_insert(PicSlot { stamp, tex: None, px: 0, want: None, bytes: 0, used: frame });
         if slot.stamp != stamp {
@@ -320,15 +328,22 @@ impl TilePages {
                     }
                     slot.want = None;
                     match r {
-                        Ok(pic) => {
+                        Ok(Shown::Picture(pic)) => {
                             uploads += 1;
                             let bytes = pic.size[0] * pic.size[1] * 4;
                             let img = egui::ColorImage::from_rgba_premultiplied(pic.size, &pic.rgba);
                             let name = format!("tile-page:{}:{page}", path.display());
                             match &mut slot.tex {
-                                Some(t) => t.set(img, egui::TextureOptions::LINEAR),
-                                None => slot.tex = Some(ctx.load_texture(name, img, egui::TextureOptions::LINEAR)),
+                                Some(View::Tex(t)) => t.set(img, egui::TextureOptions::LINEAR),
+                                _ => slot.tex = Some(View::Tex(ctx.load_texture(name, img, egui::TextureOptions::LINEAR))),
                             }
+                            self.bytes = self.bytes - slot.bytes + bytes;
+                            slot.bytes = bytes;
+                            slot.px = px;
+                        }
+                        Ok(Shown::Text(t)) => {
+                            let bytes = t.len();
+                            slot.tex = Some(View::Text(t.into()));
                             self.bytes = self.bytes - slot.bytes + bytes;
                             slot.bytes = bytes;
                             slot.px = px;
@@ -454,6 +469,8 @@ impl Unit {
     fn word(self) -> &'static str {
         match self {
             Unit::Page => "page",
+            Unit::Slide => "slide",
+            Unit::Sheet => "sheet",
         }
     }
 }
@@ -469,6 +486,13 @@ impl TilePages {
         let room = room(inner);
         let pointer = ctx.pointer_hover_pos();
         let t = ctx.animate_bool_with_time(egui::Id::new(("tile-pages", path)), show && room != Room::Mark, 0.15) * alpha;
+        // Lingering controls go once their time is up, even if nothing else moves.
+        if let Some((p, at)) = &self.touched
+            && p == path
+            && let Some(left) = LINGER.checked_sub(at.elapsed())
+        {
+            ctx.request_repaint_after(left + Duration::from_millis(30));
+        }
         let ink = |a: f32| Color32::from_white_alpha((240.0 * a) as u8);
         let back = |a: f32, hot: bool| Color32::from_black_alpha(((if hot { 225.0 } else { 195.0 }) * a) as u8);
         if room == Room::Mark {
@@ -737,7 +761,8 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        let (_, size) = got.expect("page drawn");
+        let Some(View::Tex(tex)) = got else { panic!("page drawn") };
+        let size = tex.size_vec2();
         // Page 3 is landscape: 512 across.
         assert_eq!(size.x.max(size.y), 512.0);
         assert!(size.x > size.y);

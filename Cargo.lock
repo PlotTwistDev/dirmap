@@ -2369,6 +2369,7 @@ dependencies = [
  "suppaftp",
  "syntect",
  "tar",
+ "tiff",
  "tokio",
  "ttf-parser",
  "two-face",
