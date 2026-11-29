@@ -103,6 +103,7 @@ mod snapshot;
 mod soundinfo;
 mod sunburst;
 mod svg;
+mod swiftmod;
 mod templates;
 mod thumbcache;
 mod tilegpu;

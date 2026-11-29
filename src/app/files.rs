@@ -4077,7 +4077,9 @@ impl App {
                 }
             }
             FAction::QuickLook => {
-                if self.files.cursor_entry().is_some_and(|e| !e.is_dir) {
+                // Files, and packages (a Swift module, a Logic project…), which preview like files.
+                let package = |e: &Entry| paths.first().is_some_and(|p| crate::packages::is_package(p.as_ref(), &e.name));
+                if self.files.cursor_entry().is_some_and(|e| !e.is_dir || package(&e)) {
                     self.files.look.open = true;
                     self.files.look.from_map = false;
                 } else if let Some(p) = paths.into_iter().next().filter(|p| self.listed_dir(p)) {

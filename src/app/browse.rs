@@ -53,6 +53,9 @@ pub(super) struct Browse {
     /// Set when a step moved to another file: the preview keeps its zoom, pan and 3D angle from
     /// this file rather than starting afresh (a click elsewhere starts afresh).
     pub carry_from: Option<PathBuf>,
+    /// Which list the preview being drawn belongs to, for its own previous/next buttons (the
+    /// sound preview's transport). Set before each preview is drawn.
+    pub src: Option<Src>,
     /// The frame the map's step keys were last read in (the map can be laid out twice a frame).
     map_keys_frame: Option<u64>,
 }

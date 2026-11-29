@@ -480,6 +480,7 @@ impl App {
             let facts = ui.data(|d| d.get_temp::<f32>(egui::Id::new("map-preview-facts"))).unwrap_or(220.0);
             let above = ui.cursor().top() - ui.max_rect().top();
             let h = (tall - above - facts - 10.0).max(tall * 0.45).max(120.0);
+            self.browse.src = Some(super::browse::Src::Map);
             self.preview_body(ui, &path, &e, vec2(w, h));
         }
         let facts_top = ui.cursor().top();
