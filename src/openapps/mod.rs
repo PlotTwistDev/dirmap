@@ -111,7 +111,8 @@ fn identify_head(head: &[u8]) -> Type {
     if head.is_empty() {
         return Type::Unknown;
     }
-    if let Some(f) = crate::formats::sniff(head)
+    // A program with no extension is run, not opened in an app for its kind.
+    if let Some(f) = crate::formats::sniff(head).filter(|f| f.id != "program")
         && let Some(e) = f.exts.first()
     {
         return Type::Ext(e.to_string());

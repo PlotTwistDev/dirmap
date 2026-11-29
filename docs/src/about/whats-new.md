@@ -40,6 +40,21 @@ Not released yet.
 - Core Audio (`.caf`), ringtone (`.m4r`), AIFF-C (`.aifc`) and Sun/NeXT (`.au`, `.snd`) sound files
   join the sound preview.
 
+### Programs and AI models
+
+- Programs and libraries show what they're built for and what they use, read from the file
+  without running it: Mac programs and libraries (including universal ones, with each
+  architecture), Linux programs, libraries and kernel modules, and Windows DLLs and drivers. The
+  details give the processor, the oldest system it runs on, the libraries it needs and whether
+  it's signed; the preview lists the libraries, sections and, for a DLL, what it exports. Files
+  with no extension are recognised by their first bytes.
+- WebAssembly modules (`.wasm`) list their imports and exports, with the language they were
+  written in where the module says. Electron app archives (`.asar`) show their files as a tree.
+- AI model files open in the preview pane as well as AI Models: GGUF and safetensors show their
+  details and metadata, what their weights are stored as, and every tensor in a tree by name.
+  ONNX and Core ML models (`.onnx`, `.mlmodel`, `.mlpackage`) show their inputs and outputs and
+  count the operations they use. The weights are never loaded.
+
 ## Version 0.3.0
 
 Released 28 November 2026.

@@ -99,6 +99,8 @@ mod diskimage;
 mod sciimage;
 mod lutfile;
 mod music;
+mod modelfile;
+mod program;
 mod numbers;
 mod texture;
 mod sequences;

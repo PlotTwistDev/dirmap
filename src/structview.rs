@@ -47,6 +47,9 @@ pub struct Tree {
     pub entries: usize,
     pub dropped: usize,
     pub facts: Vec<(&'static str, String)>,
+    /// Made by another reader (a program or model): its groups start folded, except short
+    /// lists, rather than opening everything in a small file.
+    pub compact: bool,
 }
 
 struct Budget {
@@ -146,10 +149,35 @@ pub fn parse(name: &str, b: &[u8]) -> Result<Tree, String> {
     let depth = depth_of(&root);
     facts.push(("Deepest nesting", depth.to_string()));
     preset_facts(&root, &mut facts);
-    Ok(Tree { root, entries: budget.used, dropped: budget.dropped, facts })
+    Ok(Tree { root, entries: budget.used, dropped: budget.dropped, facts, compact: false })
+}
+
+impl Node {
+    /// A leaf: a key and its value.
+    pub fn leaf(key: impl Into<String>, value: impl Into<String>, shape: Shape) -> Node {
+        Node { key: key.into(), value: value.into(), shape, children: Vec::new() }
+    }
+
+    /// A group of nodes, its value saying how many there are ("12 items"), or `value` when given.
+    pub fn group(key: impl Into<String>, value: Option<String>, children: Vec<Node>) -> Node {
+        let value = value.unwrap_or_else(|| count(children.len(), "item", "items"));
+        Node { key: key.into(), value, shape: Shape::Dict, children }
+    }
+
+    /// How many nodes it holds, itself included.
+    pub fn size(&self) -> usize {
+        1 + self.children.iter().map(Node::size).sum::<usize>()
+    }
 }
 
 impl Tree {
+    /// A tree made by another reader (a program's or model's parts), with its facts.
+    pub fn made(name: &str, children: Vec<Node>, facts: Vec<(&'static str, String)>) -> Tree {
+        let root = Node::group(name, None, children);
+        let entries = root.size() - 1;
+        Tree { root, entries, dropped: 0, facts, compact: true }
+    }
+
     /// The tree as indented "key: value" lines, for map tiles.
     pub fn outline(&self, max_lines: usize) -> String {
         fn walk(n: &Node, depth: usize, out: &mut Vec<String>, max: usize) {

@@ -339,6 +339,8 @@ pub(super) enum Kind {
     Texture,
     /// Instruments, tunings and haptics: a key map or chart.
     Music,
+    /// Programs, libraries and AI model files: their parts as a tree.
+    Program,
     DiskImage,
     /// Video, sound or PDF: a picture or sound from the system.
     Media(crate::media::Media),
@@ -377,6 +379,7 @@ pub(super) fn kind_for(f: &crate::formats::Format) -> Kind {
         C::Numbers => Kind::Numbers,
         C::Texture => Kind::Texture,
         C::Music => Kind::Music,
+        C::Program | C::AiModel => Kind::Program,
         C::DiskImage => Kind::DiskImage,
         C::Database => Kind::Database,
         C::Model => Kind::Model,
@@ -419,6 +422,13 @@ fn load(path: &Path, kind: Kind, size: u64) -> Content {
     if !crate::fsys::remote::is_remote(path) && path.is_dir() && path.file_name().is_some_and(|n| crate::texture::is_catalog(&n.to_string_lossy())) {
         return match crate::texture::catalog(path) {
             Ok(c) => Content::Gallery(Arc::new(c)),
+            Err(e) => Content::Error(e),
+        };
+    }
+    // A Core ML package: a folder, shown as the model in it.
+    if !crate::fsys::remote::is_remote(path) && path.is_dir() && path.extension().is_some_and(|x| x.eq_ignore_ascii_case("mlpackage")) {
+        return match crate::modelfile::read(path) {
+            Ok(t) => Content::Tree { tree: Arc::new(t), text: None },
             Err(e) => Content::Error(e),
         };
     }
@@ -491,6 +501,7 @@ fn load(path: &Path, kind: Kind, size: u64) -> Content {
             }
             Err(e) => Content::Error(e),
         },
+        Kind::Program => program_tree(path, size),
         Kind::Music => match crate::music::read(path) {
             Ok(d) => Content::Data(Arc::new(d)),
             Err(e) => Content::Error(e),
@@ -822,6 +833,30 @@ fn load(path: &Path, kind: Kind, size: u64) -> Content {
                 _ => hex(path, size),
             }
         }
+    }
+}
+
+/// A program's, library's or model file's parts as a tree; an .asar archive's files as a listing.
+fn program_tree(path: &Path, size: u64) -> Content {
+    let name = path.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    let model = [".gguf", ".safetensors", ".onnx", ".mlmodel"].iter().any(|x| name.ends_with(x));
+    if model {
+        return match crate::modelfile::read(path) {
+            Ok(t) => Content::Tree { tree: Arc::new(t), text: None },
+            Err(e) => Content::Error(e),
+        };
+    }
+    match crate::program::read(path) {
+        Ok(crate::program::Shown::Tree(t)) => Content::Tree { tree: Arc::new(t), text: None },
+        Ok(crate::program::Shown::Listing(ix, facts)) => {
+            let mut tree = crate::archtree::Tree::build(&ix, path, size);
+            // Not compressed: keep the count and the largest file, after what it is.
+            let kept: Vec<_> = tree.facts.drain(..).filter(|f| matches!(f.0, "Contents" | "Unpacked" | "Largest" | "Warning")).collect();
+            tree.facts = facts;
+            tree.facts.extend(kept);
+            Content::Archive(Arc::new(tree))
+        }
+        Err(e) => Content::Error(e),
     }
 }
 
@@ -2347,15 +2382,17 @@ fn tree_view(ui: &mut egui::Ui, path: &Path, tree: &crate::structview::Tree, siz
                 .on_hover_text(if n.value.len() > 80 || more { n.value.as_str() } else { "" });
         });
     }
-    fn node(ui: &mut egui::Ui, n: &Node, id: egui::Id, depth: usize, open: usize, pal: &style::Pal) {
+    fn node(ui: &mut egui::Ui, n: &Node, id: egui::Id, depth: usize, open: usize, compact: bool, pal: &style::Pal) {
         if n.children.is_empty() {
             row(ui, n, pal);
             return;
         }
-        let st = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, depth < open);
+        // A program's or model's short lists (its libraries, inputs) open; long ones stay folded.
+        let short = compact && depth == 1 && n.children.len() <= 12 && n.children.iter().all(|c| c.children.is_empty());
+        let st = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, depth < open || short);
         st.show_header(ui, |ui| row(ui, n, pal)).body(|ui| {
             for (i, c) in n.children.iter().take(MAX_SHOWN).enumerate() {
-                node(ui, c, id.with(i), depth + 1, open, pal);
+                node(ui, c, id.with(i), depth + 1, open, compact, pal);
             }
             if n.children.len() > MAX_SHOWN {
                 ui.weak(format!("{} more not shown", n.children.len() - MAX_SHOWN));
@@ -2368,8 +2405,8 @@ fn tree_view(ui: &mut egui::Ui, path: &Path, tree: &crate::structview::Tree, siz
         egui::ScrollArea::both().id_salt(("look-tree", path)).auto_shrink(false).show(ui, |ui| {
             let id = egui::Id::new(("look-tree", path));
             // A small file opens fully; a large one a level at a time.
-            let open = if tree.entries <= 300 { usize::MAX } else { 1 };
-            node(ui, &tree.root, id, 0, open, &pal);
+            let open = if tree.entries <= 300 && !tree.compact { usize::MAX } else { 1 };
+            node(ui, &tree.root, id, 0, open, tree.compact, &pal);
             if tree.dropped > 0 {
                 ui.weak(format!("{} more entries not read", tree.dropped));
             }

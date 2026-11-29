@@ -68,6 +68,12 @@ pub enum Category {
     Texture,
     /// Arrays and tables of numbers (NumPy, MATLAB, netCDF, ARFF): drawn as a line or heat map.
     Numbers,
+    /// Programs and libraries (Mach-O, ELF, Windows DLLs, WebAssembly, .asar): what they're built
+    /// for and use, read from their headers without running anything.
+    Program,
+    /// AI model files (GGUF, safetensors, ONNX, Core ML): details, metadata and tensors, without
+    /// loading the weights.
+    AiModel,
 }
 
 /// One format.
@@ -146,6 +152,8 @@ impl Format {
                 Category::Science => ("The picture, with the scan's or telescope's details", "Filescape"),
                 Category::ColourLut => ("A test picture before and after the colour change, slices through the cube, its format, size and precision, and Export as .cube", "Filescape"),
                 Category::Music => ("SFZ: a key map of which samples play on which keys and velocities, marking missing samples. Scala: each degree against equal steps. AHAP: intensity and sharpness over time. Each with a table and its text", "Filescape"),
+                Category::Program => ("What it's built for (processor, system and minimum version), the libraries it uses, its sections and signature; for WebAssembly, its imports and exports; for an .asar archive, its files. Nothing in it is run", "Filescape"),
+                Category::AiModel => ("The model's details and metadata, the types its weights are stored as, and every tensor in a tree by name; for ONNX and Core ML, the inputs, outputs and operations used. The weights aren't loaded", "Filescape"),
                 Category::Texture => ("The largest picture (first mipmap level, face and layer), with its compression, size, mipmaps and faces", "Filescape (texture2ddecoder for compressed textures)"),
                 Category::Numbers => ("A chart of the numbers (a line for a series, a heat map for a grid) with their range and mean, and a list of the file's arrays or variables. Python objects are never unpickled", "Filescape"),
                 Category::Map => ("The shapes, tracks and places drawn (no map behind them), with distance, climb and times for tracks", "Filescape"),
@@ -173,6 +181,11 @@ impl Format {
             // .mat is also a 3D material or an Access shortcut, .nc also CNC G-code.
             "numbers" => crate::numbers::signed(head),
             "texture" | "icns" => crate::texture::signed(head),
+            // .o, .so and .sys files are sometimes something else; programs have a signature.
+            "program" => crate::program::signed(head),
+            "wasm" => head.starts_with(b"\0asm"),
+            "asar" => head.starts_with(&[4, 0, 0, 0]),
+            "gguf" | "safetensors" | "onnx" | "coreml" => crate::modelfile::signed(self.exts[0], head),
             // Netpbm pictures can be plain text (P1, P2, P3).
             "pnm" => true,
             // Text and code: not if there are NUL bytes (UTF-16 with a byte-order mark is fine).
@@ -344,6 +357,13 @@ pub static FORMATS: &[Format] = &[
     Format { id: "texture", name: "GPU texture (DDS, KTX, KTX2, ASTC, PVR)", category: Category::Texture, exts: &["dds", "ktx", "ktx2", "astc", "pvr"] },
     Format { id: "icns", name: "Apple icon", category: Category::Texture, exts: &["icns"] },
     Format { id: "numbers", name: "Arrays of numbers (NumPy .npy/.npz, MATLAB .mat, netCDF .nc, Weka .arff)", category: Category::Numbers, exts: &["npy", "npz", "mat", "nc", "cdf", "nc3", "nc4", "netcdf", "arff"] },
+    Format { id: "program", name: "Program or library (Mac, Linux, Windows DLL)", category: Category::Program, exts: &["dylib", "so", "dll", "sys", "ocx", "cpl", "drv", "efi", "ko", "node", "elf", "axf", "o"] },
+    Format { id: "wasm", name: "WebAssembly module", category: Category::Program, exts: &["wasm"] },
+    Format { id: "asar", name: "Electron app archive", category: Category::Program, exts: &["asar"] },
+    Format { id: "gguf", name: "GGUF model", category: Category::AiModel, exts: &["gguf"] },
+    Format { id: "safetensors", name: "safetensors weights", category: Category::AiModel, exts: &["safetensors"] },
+    Format { id: "onnx", name: "ONNX model", category: Category::AiModel, exts: &["onnx"] },
+    Format { id: "coreml", name: "Core ML model", category: Category::AiModel, exts: &["mlmodel"] },
     Format { id: "icc", name: "ICC colour profile", category: Category::Colour, exts: &["icc", "icm"] },
     Format { id: "palette", name: "Colour palette (Mac colour list, Adobe ASE, Photoshop ACO/ACT, GIMP, Xcode theme)", category: Category::Colour, exts: &["clr", "ase", "aco", "act", "gpl", "xccolortheme"] },
     Format { id: "midi", name: "MIDI music", category: Category::Midi, exts: &["mid", "midi", "kar"] },
@@ -408,6 +428,12 @@ pub fn sniff(head: &[u8]) -> Option<&'static Format> {
         "audio"
     } else if at(0, b"DDS ") || at(0, b"\xabKTX 11\xbb\r\n\x1a\n") || at(0, b"\xabKTX 20\xbb\r\n\x1a\n") || at(0, &[0x13, 0xab, 0xa1, 0x5c]) || at(0, b"PVR\x03") {
         "texture"
+    } else if at(0, b"\x7fELF") || (at(0, b"MZ") && !is_plain_text(head)) || crate::program::mac(head) {
+        "program"
+    } else if at(0, b"\0asm") {
+        "wasm"
+    } else if at(0, b"GGUF") {
+        "gguf"
     } else if at(0, b"icns") {
         "icns"
     } else if at(0, b"\x93NUMPY") || at(0, b"MATLAB 5.0 MAT-file") || at(0, b"CDF\x01") || at(0, b"CDF\x02") {
