@@ -220,4 +220,4 @@ GPX, KML outlines); DICOM and FITS; disk images read-only; email (eml, mbox, vcf
 | UDF disc listing (DVD, Blu-ray, Windows install) | #83 | Merged |
 | JPEG 2000, JPEG-LS and lossless JPEG (DICOM and .jp2) | #85 | Merged |
 | Logic Pro projects (.logicx packages) | #87 | In review |
-| Apple Core Image colour cubes (.scube): before/after, cube slices, Export as .cube | — | In review |
+| Apple Core Image colour cubes (.scube): before/after, cube slices, Export as .cube | #181 | In review |
