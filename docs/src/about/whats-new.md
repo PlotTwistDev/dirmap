@@ -16,6 +16,19 @@ Released 28 November 2026.
   offsets, hexadecimal and characters, with **Text inside** listing the readable text found in them.
   See [Quick Look and the preview pane](../views/file-manager.md#quick-look-and-the-preview-pane).
 
+### Colour profiles and palettes
+
+- ICC colour profiles (`.icc`, `.icm`) show their gamut: the profile's primaries drawn over the
+  colours the eye can see, beside sRGB's for comparison, with its tone curves underneath. The
+  details give the profile's name, kind, white point, how much larger or smaller than sRGB it is,
+  its curve and version. Profiles built only from lookup tables (most printer profiles) show their
+  details and curves.
+- Colour palettes show their swatches, one to a row with the colour's name and value; click a row
+  to copy its hex value. Map tiles show the swatches as a grid. Read: Mac colour lists (`.clr`),
+  Adobe Swatch Exchange (`.ase`), Photoshop swatches (`.aco`) and colour tables (`.act`), GIMP
+  palettes (`.gpl`) and Xcode colour themes (`.xccolortheme`). CMYK and Lab swatches are shown
+  converted to screen colours, without a colour profile, so they are close rather than exact.
+
 ### Page through documents on the map
 
 - A PDF's tile on the treemap now has its own page arrows and counter: point at it (or select it)

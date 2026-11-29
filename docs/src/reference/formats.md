@@ -61,6 +61,8 @@ for the settings.
 | Disk image | `.iso` `.img` `.dmg` `.vhd` `.vhdx` `.avhdx` `.vmdk` `.qcow2` `.qcow` `.vdi` `.wim` `.esd` | A disc's files and folders with sizes (ISO 9660 and UDF); a Mac disk image's files (DMG); a virtual disk's size, type and partitions; a Windows image's editions | Filescape; DMG files through the system on a Mac, or 7-Zip |
 | FITS astronomy image | `.fits` `.fit` `.fts` | The first picture, stretched so faint detail shows, with the object, telescope and exposure | Filescape |
 | Map data (GeoJSON, GPX, KML) | `.geojson` `.gpx` `.kml` `.kmz` | The shapes, tracks and places drawn (no map behind them), with distance, climb and times for tracks | Filescape |
+| ICC colour profile | `.icc` `.icm` | The colours drawn: a profile's gamut against sRGB and its tone curves, or a palette's swatches with names and values | Filescape |
+| Colour palette (Mac colour list, Adobe ASE, Photoshop ACO/ACT, GIMP, Xcode theme) | `.clr` `.ase` `.aco` `.act` `.gpl` `.xccolortheme` | The colours drawn: a profile's gamut against sRGB and its tone curves, or a palette's swatches with names and values | Filescape |
 | MIDI music | `.mid` `.midi` `.kar` | A piano roll, with tempo and instruments | midly |
 | PDF document | `.pdf` | Every page, in the pane and on map tiles | hayro (the system for protected PDFs) |
 | Word document | `.docx` `.docm` `.dotx` | Formatted text: headings, lists, tables | Filescape |

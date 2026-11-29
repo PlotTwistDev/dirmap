@@ -35,7 +35,7 @@ pub(super) fn wants_thumb(name: &str) -> bool {
         return true;
     }
     match preview::kind_of(name) {
-        Kind::Image | Kind::LinearImage | Kind::Drawing | Kind::Font | Kind::Raw | Kind::Psd | Kind::Doc | Kind::Saved | Kind::Science | Kind::Media(_) => true,
+        Kind::Image | Kind::LinearImage | Kind::Drawing | Kind::Font | Kind::Raw | Kind::Psd | Kind::Doc | Kind::Saved | Kind::Science | Kind::Colour | Kind::Media(_) => true,
         Kind::Midi | Kind::Model | Kind::Map | Kind::Splat => crate::thumbcache::rich(),
         Kind::Cad => crate::thumbcache::rich() && name.to_ascii_lowercase().ends_with(".dxf"),
         _ => false,
@@ -436,6 +436,14 @@ fn picture(job: &Job, config: Config, kind: Kind, name: &str) -> Option<Decoded>
         Kind::Map => crate::geoview::read(&local).ok().map(|g| {
             let (w, h) = g.fit(max.min(512));
             Decoded::Image(egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &g.draw(w, h)))
+        }),
+        Kind::Colour if crate::palette::is_palette(&name) || !crate::iccview::looks_like(&local) => crate::palette::read(&local).ok().map(|p| {
+            let side = max.min(256);
+            Decoded::Image(egui::ColorImage::from_rgba_unmultiplied([side as usize, side as usize], &p.picture(side, side)))
+        }),
+        Kind::Colour => crate::iccview::read(&local).ok().map(|p| {
+            let (w, h, rgba) = p.thumbnail(max.min(256));
+            Decoded::Image(egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba))
         }),
         Kind::Midi => crate::midiview::read(&local).ok().map(|song| {
             let (w, h) = (max, (max * 2 / 3).max(1));

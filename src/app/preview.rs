@@ -65,6 +65,8 @@ pub(super) enum Content {
     Model { mesh: Arc<crate::model3d::Mesh>, tex: Option<egui::TextureHandle>, drawn: Option<(crate::model3d::Angle, [usize; 2], usize)> },
     /// A Gaussian splat scene or point cloud, drawn as points from the angle it's turned to.
     Splat { scene: Arc<crate::splat::Scene>, tex: Option<egui::TextureHandle>, drawn: SplatDrawn },
+    /// A colour palette: its swatches with names and values.
+    Palette(Arc<crate::palette::Palette>),
     Binary,
     /// A file no reader claims: its first bytes, and the readable text found in them.
     Hex(Arc<HexDump>),
@@ -82,6 +84,7 @@ impl Content {
             Content::Archive(t) => &t.facts,
             Content::Model { mesh, .. } => &mesh.facts,
             Content::Splat { scene, .. } => &scene.facts,
+            Content::Palette(p) => &p.facts,
             _ => &[],
         }
     }
@@ -286,6 +289,8 @@ pub(super) enum Kind {
     Doc,
     /// MIDI: a piano roll.
     Midi,
+    /// A colour profile (gamut and curves drawn) or palette (swatches).
+    Colour,
     /// GeoJSON, GPX or KML: the shapes drawn.
     Map,
     /// DXF drawn; DWG, STEP and IGES described.
@@ -323,6 +328,7 @@ pub(super) fn kind_for(f: &crate::formats::Format) -> Kind {
         C::SystemPicture => Kind::Media(Media::Picture),
         C::Document => Kind::Doc,
         C::Midi => Kind::Midi,
+        C::Colour => Kind::Colour,
         C::Map => Kind::Map,
         C::Cad => Kind::Cad,
         C::Saved => Kind::Saved,
@@ -466,6 +472,26 @@ fn load(path: &Path, kind: Kind, size: u64) -> Content {
                     poster: true,
                     source: None,
                     facts: r.facts,
+                }
+            }
+            Err(e) => Content::Error(e),
+        },
+        Kind::Colour if crate::palette::is_palette(&path.to_string_lossy()) || !crate::iccview::looks_like(path) => match crate::palette::read(path) {
+            Ok(p) => Content::Palette(Arc::new(p)),
+            Err(e) => Content::Error(e),
+        },
+        Kind::Colour => match crate::iccview::read(path) {
+            Ok(p) => {
+                let (w, h, rgba) = p.draw(720);
+                Content::Image {
+                    look: None,
+                    pixels: Some(egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba)),
+                    tex: None,
+                    size: [w, h],
+                    info: if p.primaries.is_some() { "The profile's primaries (solid) against sRGB's (dashed) over the colours the eye sees, and its tone curves".into() } else { "The profile's tone curves".into() },
+                    poster: true,
+                    source: None,
+                    facts: p.facts(),
                 }
             }
             Err(e) => Content::Error(e),
@@ -1961,6 +1987,10 @@ impl App {
                 let h = h.clone();
                 hex_view(ui, path, &h, size);
             }
+            Content::Palette(p) => {
+                let p = p.clone();
+                palette_view(ui, path, &p, size);
+            }
             Content::Binary | Content::Error(_) => {
                 let note = match c {
                     Content::Error(e) => e.clone(),
@@ -2114,6 +2144,47 @@ fn text_view(ui: &mut egui::Ui, path: &Path, text: &str, truncated: bool, size: 
 
 /// The bytes view: offsets, bytes in hex and as characters, with a switch to the readable text
 /// found in them. Only the rows on screen are laid out.
+/// A palette's swatches, one to a row with its name and value; a click copies the value.
+fn palette_view(ui: &mut egui::Ui, path: &Path, p: &crate::palette::Palette, size: Vec2) {
+    let pal = style::pal(ui);
+    egui::Frame::new().fill(pal.well).corner_radius(style::RADIUS).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
+        ui.set_min_size(size - vec2(16.0, 16.0));
+        ui.set_max_size(size - vec2(16.0, 16.0));
+        let row_h = 26.0;
+        egui::ScrollArea::vertical().id_salt(("look-palette", path)).auto_shrink(false).show_rows(ui, row_h, p.swatches.len(), |ui, rows| {
+            for i in rows {
+                let s = &p.swatches[i];
+                let new_group = s.group.is_some() && (i == 0 || p.swatches[i - 1].group != s.group);
+                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
+                let chip = Rect::from_min_size(r.min + vec2(0.0, 3.0), vec2(36.0, row_h - 6.0));
+                let [cr, cg, cb, ca] = s.rgba;
+                if ca < 255 {
+                    ui.painter().rect_filled(chip, 3.0, Color32::from_gray(170));
+                }
+                ui.painter().rect_filled(chip, 3.0, Color32::from_rgba_unmultiplied(cr, cg, cb, ca));
+                ui.painter().rect_stroke(chip, 3.0, egui::Stroke::new(1.0, pal.weak.gamma_multiply(0.4)), egui::StrokeKind::Inside);
+                let ink = ui.visuals().text_color();
+                let x = chip.max.x + 10.0;
+                let value = match &s.stored { Some(st) => format!("{}  ·  {st}", s.hex()), None => s.hex() };
+                let vg = ui.painter().layout_no_wrap(value, FontId::monospace(11.0), pal.weak);
+                let name_w = (r.max.x - x - vg.size().x - 12.0).max(40.0);
+                let name = if new_group { format!("{}  ·  {}", s.name, s.group.as_deref().unwrap_or("")) } else { s.name.clone() };
+                let mut job = egui::text::LayoutJob::simple_singleline(name, FontId::proportional(12.5), ink);
+                job.wrap = egui::text::TextWrapping::truncate_at_width(name_w);
+                let ng = ui.painter().layout_job(job);
+                ui.painter().galley(egui::pos2(x, r.center().y - ng.size().y / 2.0), ng, ink);
+                ui.painter().galley(egui::pos2(r.max.x - vg.size().x - 4.0, r.center().y - vg.size().y / 2.0), vg, pal.weak);
+                if resp.hovered() {
+                    ui.painter().rect_filled(r, 3.0, pal.weak.gamma_multiply(0.08));
+                }
+                if resp.on_hover_text("Click to copy").clicked() {
+                    ui.ctx().copy_text(s.hex());
+                }
+            }
+        });
+    });
+}
+
 fn hex_view(ui: &mut egui::Ui, path: &Path, h: &HexDump, mut size: Vec2) {
     let pal = style::pal(ui);
     let pick_id = egui::Id::new("preview-hex-text");

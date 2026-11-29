@@ -46,6 +46,8 @@ pub enum Category {
     Database,
     /// 3D models, drawn here to turn about.
     Model,
+    /// Colour profiles (ICC) and palettes: the gamut and tone curves drawn, or the swatches.
+    Colour,
     /// Gaussian splat scenes: drawn on the graphics chip to turn about, with what's in them.
     Splat,
     /// Maps (GeoJSON, GPX, KML): their shapes drawn here, with no map tiles fetched.
@@ -121,6 +123,7 @@ impl Format {
                 Category::Video => ("A frame, playback and a filmstrip", "The system (AVFoundation, Media Foundation, or ffmpeg on Linux)"),
                 Category::Audio => ("Cover, waveform, tags and playback", "The system, with lofty for tags"),
                 Category::Pdf => ("Every page, in the pane and on map tiles", "hayro (the system for protected PDFs)"),
+                Category::Colour => ("The colours drawn: a profile's gamut against sRGB and its tone curves, or a palette's swatches with names and values", "Filescape"),
                 Category::Midi => ("A piano roll, with tempo and instruments", "midly"),
                 Category::Database => ("Each table's columns, first rows, row count and size in the file, largest first; read-only", "SQLite (rusqlite)"),
                 Category::Model => ("A shaded model to turn about", "Filescape (gltf for glTF)"),
@@ -149,6 +152,8 @@ impl Format {
         match self.id {
             // Radiance pictures always start with their signature.
             "hdr" => head.starts_with(b"#?"),
+            // Colour profiles carry "acsp" at byte 36.
+            "icc" => head.len() < 40 || head.get(36..40) == Some(b"acsp"),
             // Netpbm pictures can be plain text (P1, P2, P3).
             "pnm" => true,
             // Text and code: not if there are NUL bytes (UTF-16 with a byte-order mark is fine).
@@ -307,6 +312,8 @@ pub static FORMATS: &[Format] = &[
     Format { id: "diskimage", name: "Disk image", category: Category::DiskImage, exts: &["iso", "img", "dmg", "vhd", "vhdx", "avhdx", "vmdk", "qcow2", "qcow", "vdi", "wim", "esd"] },
     Format { id: "fits", name: "FITS astronomy image", category: Category::Science, exts: &["fits", "fit", "fts"] },
     Format { id: "map", name: "Map data (GeoJSON, GPX, KML)", category: Category::Map, exts: &["geojson", "gpx", "kml", "kmz"] },
+    Format { id: "icc", name: "ICC colour profile", category: Category::Colour, exts: &["icc", "icm"] },
+    Format { id: "palette", name: "Colour palette (Mac colour list, Adobe ASE, Photoshop ACO/ACT, GIMP, Xcode theme)", category: Category::Colour, exts: &["clr", "ase", "aco", "act", "gpl", "xccolortheme"] },
     Format { id: "midi", name: "MIDI music", category: Category::Midi, exts: &["mid", "midi", "kar"] },
     Format { id: "pdf", name: "PDF document", category: Category::Pdf, exts: &["pdf"] },
     Format { id: "docx", name: "Word document", category: Category::Document, exts: &["docx", "docm", "dotx"] },
@@ -365,6 +372,10 @@ pub fn sniff(head: &[u8]) -> Option<&'static Format> {
         "hdr"
     } else if at(0, b"\0\x01\0\0") || at(0, b"OTTO") || at(0, b"ttcf") || at(0, b"true") {
         "font"
+    } else if at(36, b"acsp") {
+        "icc"
+    } else if at(0, b"ASEF") {
+        "palette"
     } else if at(0, b"8BPS") {
         "psd"
     } else if at(0, crate::tables::SQLITE_MAGIC) {
