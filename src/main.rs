@@ -15,6 +15,7 @@
 
 mod aepfile;
 mod asking;
+mod motion;
 mod actions;
 mod app;
 mod apps;
@@ -38,9 +39,15 @@ mod epub;
 mod elevate;
 mod fontview;
 mod formats;
+mod shader;
+mod shaderrun;
+mod shaderlive;
+mod shaderhelper;
+mod shadergeom;
 mod fsys;
 mod help;
 mod highlight;
+mod iccview;
 mod icons;
 mod imagelook;
 mod known;
@@ -68,17 +75,20 @@ mod getmodel;
 mod inspect;
 mod mailview;
 mod midiview;
+mod palette;
 mod models;
 mod modelkind;
 mod mapview;
 mod model3d;
 mod splat;
+mod structview;
 mod netdrives;
 mod officedoc;
 mod openapps;
 mod packages;
 mod paintfile;
 mod pdfview;
+mod pages;
 mod pattern;
 mod player;
 mod projrefs;
@@ -92,11 +102,19 @@ mod savedpic;
 mod scan;
 mod diskimage;
 mod sciimage;
+mod lutfile;
+mod music;
+mod modelfile;
+mod program;
+mod scene;
+mod numbers;
+mod texture;
 mod sequences;
 mod snapshot;
 mod soundinfo;
 mod sunburst;
 mod svg;
+mod swiftmod;
 mod templates;
 mod thumbcache;
 mod tilegpu;
@@ -119,6 +137,8 @@ fn main() -> eframe::Result {
     // A copy started only to convert one DWG drawing (see cadview): does that and nothing else.
     // A copy started only to shrink a model (see quantize): the same.
     quantize::serve_if_asked();
+    // A copy started only to draw shaders (see shaderhelper): the same.
+    shaderhelper::serve_if_asked();
     if let Some(code) = craft_dwg::serve_if_asked() {
         std::process::exit(code);
     }

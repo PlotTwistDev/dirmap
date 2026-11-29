@@ -16,6 +16,8 @@ use filescape_licence::release::{self, Downloads, ReleaseManifest};
 use filescape_licence::rules::{IssueError, TemporaryOptions};
 use filescape_licence::{DEFAULT_MAX_ACTIVATIONS, DEFAULT_TEMPORARY_DAYS, SHARING_FLAG_MACHINES, SHARING_WINDOW_DAYS};
 
+mod dl;
+
 struct A<'a> {
     base: &'a str,
     actor: &'a str,
@@ -34,6 +36,7 @@ fn owner_only(method: &str, segs: &[&str]) -> bool {
         ("POST", ["renewals" | "maintenance" | "releases" | "settings"]) => true,
         ("POST", ["licence", _, action]) => OWNER_ACTIONS.contains(action),
         ("GET", ["reports", "customers.csv"]) => true,
+        ("POST", ["downloads", "campaigns" | "history"]) => true,
         _ => false,
     }
 }
@@ -42,7 +45,7 @@ impl A<'_> {
     fn nav(&self) -> String {
         let b = self.base;
         format!(
-            "<b>Filescape admin</b><a href=\"{b}/\">Licences</a><a href=\"{b}/issue\">Create temporary licence</a><a href=\"{b}/activations\">Activations</a><a href=\"{b}/maintenance\">Maintenance</a><a href=\"{b}/renewals\">Renewals</a><a href=\"{b}/messages\">Messages</a><a href=\"{b}/releases\">Releases</a><a href=\"{b}/reports\">Reports</a><a href=\"{b}/settings\">Settings</a><span class=\"mute\" style=\"margin-left:auto\">{} · {}</span>",
+            "<b>Filescape admin</b><a href=\"{b}/\">Licences</a><a href=\"{b}/issue\">Create temporary licence</a><a href=\"{b}/activations\">Activations</a><a href=\"{b}/maintenance\">Maintenance</a><a href=\"{b}/renewals\">Renewals</a><a href=\"{b}/messages\">Messages</a><a href=\"{b}/releases\">Releases</a><a href=\"{b}/reports\">Reports</a><a href=\"{b}/downloads\">Downloads</a><a href=\"{b}/settings\">Settings</a><span class=\"mute\" style=\"margin-left:auto\">{} · {}</span>",
             esc(self.actor),
             if self.owner { "owner" } else { "support" }
         )
@@ -70,6 +73,14 @@ pub async fn route<D: Db, N: Net>(cx: &Ctx<'_, D, N>, req: &Req, path: &str, bas
     match (req.method.as_str(), segs.as_slice()) {
         ("GET", ["reports"]) => reports(cx, &a).await,
         ("GET", ["reports", "customers.csv"]) => customers_csv(cx).await,
+        ("GET", ["downloads"]) => dl::overview(cx, &a, req).await,
+        ("GET", ["downloads", "export"]) => dl::export(cx, &a, req).await,
+        ("GET", ["downloads", "releases"]) => dl::releases(cx, &a, req).await,
+        ("GET", ["downloads", "campaigns"]) => dl::campaigns(cx, &a, req.query_param("msg").as_deref(), None).await,
+        ("POST", ["downloads", "campaigns"]) => dl::campaigns_post(cx, &a, &form).await,
+        ("GET", ["downloads", "history"]) => dl::history(cx, &a, req.query_param("msg").as_deref()).await,
+        ("POST", ["downloads", "history"]) => dl::history_post(cx, &a, &form).await,
+        ("POST", ["downloads", "internal"]) => Ok(dl::internal(cx, &a, &form)),
         ("GET", []) => home(cx, &a, req).await,
         ("GET", ["licence", id]) => licence(cx, &a, id, req.query_param("msg").as_deref()).await,
         ("POST", ["licence", id, action]) => licence_action(cx, &a, id, action, &form).await,
@@ -525,7 +536,7 @@ async fn activations<D: Db, N: Net>(cx: &Ctx<'_, D, N>, a: &A<'_>) -> Result<Res
 }
 
 /// The release from the Releases form, checked.
-fn release_from_form(form: &Form, now: i64) -> Result<ReleaseManifest, String> {
+pub(crate) fn release_from_form(form: &Form, now: i64) -> Result<ReleaseManifest, String> {
     let version = form.get("version").trim_start_matches(['v', 'V']).to_string();
     if release::version_key(&version).is_none() {
         return Err("The version must look like 0.3.0.".into());
@@ -611,7 +622,7 @@ async fn releases<D: Db, N: Net>(cx: &Ctx<'_, D, N>, a: &A<'_>, msg: Option<&str
          <label>Release date <span class=\"mute\">(date of the commit it was built from, YYYY-MM-DD; or exact Unix seconds from <span class=\"mono\">git log -1 --format=%ct v0.3.0</span>). Licences with updates until at least this date are told they're covered.</span><input name=\"released_at\" required value=\"{today}\" size=\"16\"></label>\
          <label>Summary <span class=\"mute\">(optional, one or two lines)</span><input name=\"summary\" maxlength=\"300\" value=\"{}\" style=\"width:100%\"></label>\
          <label>Release notes link <span class=\"mute\">(optional, https on filescape.app)</span><input name=\"notes_url\" value=\"{}\" style=\"width:100%\"></label>\
-         <details><summary>Download links <span class=\"mute\">(leave empty for downloads.filescape.app/latest/&lt;os&gt;, or the website's download section on Linux)</span></summary>\
+         <details><summary>Download links <span class=\"mute\">(leave empty for dl.filescape.app/&lt;os&gt;, which counts the download and sends it to the latest file in R2; on Linux, the website's download section)</span></summary>\
          <label>Windows<input name=\"windows\" value=\"{}\" style=\"width:100%\"></label><label>macOS<input name=\"macos\" value=\"{}\" style=\"width:100%\"></label><label>Linux<input name=\"linux\" value=\"{}\" style=\"width:100%\"></label></details>\
          <div class=\"row\"><button class=\"primary\">Announce</button><button name=\"list_only\" value=\"1\">Add to the download lists only</button></div>\
          <p class=\"mute\" style=\"margin:0\">Use <b>Add to the download lists only</b> for an older version, so customers whose maintenance ended can still download the newest version their licence unlocks. Each version's files go in R2 under <span class=\"mono\">&lt;version&gt;/&lt;os&gt;</span> as well as <span class=\"mono\">latest/&lt;os&gt;</span> (SETUP.md step 9).</p></form>\
@@ -1026,6 +1037,20 @@ async fn reports<D: Db, N: Net>(cx: &Ctx<'_, D, N>, a: &A<'_>) -> Result<Resp, S
         "<h1>Reports</h1><div class=\"stats\"><div><b>{}</b>customers</div><div><b>{}</b>perpetual licences</div><div><b>{}</b>maintenance running</div><div><b>{}</b>maintenance ended</div><div><b>{}</b>paid renewals</div><div>{rate}</div></div>",
         s.customers, s.licences, s.maintained, s.lapsed, s.renewals
     );
+    // Downloads, from their own database; a problem there only shows here as a note.
+    let f = crate::downloads::Filter::from_query(&[], cx.now);
+    body.push_str(&match cx.dl_overview(&f).await {
+        Ok(o) => format!(
+            "<h2>Downloads <a style=\"font-size:13px;font-weight:400\" href=\"{b}/downloads\">Details, releases, campaigns and export</a></h2><div class=\"stats\"><div><b>{}</b>estimated downloads, last 30 days <span class=\"mute\">({} requests)</span></div><div><b>{}</b>last 7 days</div><div><b>{}</b>today</div><div><b>{}</b>all recorded <span class=\"mute\">{}</span></div></div>",
+            o.last30.genuine,
+            o.last30.requests,
+            o.last7.genuine,
+            o.today.genuine,
+            o.all_time.genuine,
+            o.started.map(|d| format!("since {}", esc(&d))).unwrap_or_default(),
+        ),
+        Err(e) => format!("<h2>Downloads</h2><p class=\"mute\">Not available: {}</p>", esc(&e)),
+    });
     body.push_str(&format!(
         "<h2>Maintenance ending</h2><div class=\"stats\"><div><b>{}</b>in 30 days</div><div><b>{}</b>in 60 days</div><div><b>{}</b>in 90 days</div></div>",
         s.ending[0], s.ending[1], s.ending[2]

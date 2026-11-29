@@ -1,5 +1,5 @@
 //! Folders that are one document to their app (packages): a Logic Pro project, a PhotoCraft
-//! document saved as a bundle, a LightCraft library. They preview like a file, and the Kind
+//! document saved as a bundle, a LightCraft library, a Swift module. They preview like a file, and the Kind
 //! column names them, though they still open like any folder.
 
 use std::path::Path;
@@ -12,6 +12,12 @@ pub fn kind(name: &str) -> Option<&'static str> {
         Some("PhotoCraft picture")
     } else if crate::lightcraft::is_library_name(name) {
         Some("LightCraft library")
+    } else if name.to_ascii_lowercase().ends_with(".swiftmodule") {
+        Some("Swift module")
+    } else if crate::texture::is_catalog(name) {
+        Some("Asset catalog")
+    } else if name.to_ascii_lowercase().ends_with(".mlpackage") {
+        Some("Core ML model")
     } else {
         None
     }

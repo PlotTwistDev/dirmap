@@ -85,6 +85,8 @@ pub(super) struct FilesPrefs {
     pub sites: Vec<netui::SavedSite>,
     /// Show numbered frames (`shot.1001.exr`…) as one row per sequence.
     pub sequences: bool,
+    /// …numbered sounds too (`kick_rr1.wav`…); off lists them one by one.
+    pub group_sounds: bool,
     /// Searches saved in the sidebar.
     pub searches: Vec<SavedSearch>,
     /// Extra folders the AI Models workspace looks in (besides Ollama, LM Studio, Hugging Face
@@ -191,6 +193,7 @@ impl Default for FilesPrefs {
             servers: Vec::new(),
             sites: Vec::new(),
             sequences: true,
+            group_sounds: true,
             searches: Vec::new(),
             model_folders: Vec::new(),
             apps: Vec::new(),
@@ -242,7 +245,7 @@ pub(super) const DOCK_MIN_LIST: f32 = 110.0;
 pub(super) type FolderSizes = HashMap<Box<str>, (u64, u64)>;
 
 /// What an order was worked out for: (listing generation, sort, reversed, hidden, filter, sizes).
-type OrderKey = (u64, FSort, bool, bool, String, usize, (views::FGroup, bool));
+type OrderKey = (u64, FSort, bool, bool, String, usize, (views::FGroup, views::Fold));
 /// A display order, its group headings and its sequence rows.
 type Arranged = (Vec<u32>, Vec<views::GroupHead>, views::Seqs);
 /// A folder read again, arranged, with what for.
@@ -276,6 +279,9 @@ pub(super) struct FTab {
     pub(super) view: (f32, f32),
     /// Numbered frames shown as one row each, by the row's entry.
     pub(super) seqs: views::Seqs,
+    /// One file of a numbered set being previewed through Previous and Next while the
+    /// set's row stays the cursor: (the row's name, the file's name).
+    pub(super) peek: Option<(Box<str>, Box<str>)>,
     /// Group headings, when the pane groups items.
     pub(super) groups: Vec<views::GroupHead>,
     /// Another program changed the folder (at this time): read it again shortly.
@@ -311,6 +317,7 @@ impl FTab {
             view: (0.0, 0.0),
             groups: Vec::new(),
             seqs: Default::default(),
+            peek: None,
             dirty_at: None,
             fresh: None,
             sizes: None,
@@ -1617,6 +1624,13 @@ impl App {
             {
                 p.sequences = !p.sequences;
             }
+            if ui
+                .add_enabled(p.sequences, egui::Button::selectable(p.sequences && p.group_sounds, style::mi("Group Numbered Sounds")))
+                .on_hover_text("Show numbered sounds (kick_rr1.wav, kick_rr2.wav…) as one row too. Off lists each recording on its own row, for auditioning round robins and velocity layers one by one. Previous and Next go through a set's files either way.")
+                .clicked()
+            {
+                p.group_sounds = !p.group_sounds;
+            }
             ui.separator();
             ui.weak("Rows");
             if ui.add(egui::Button::selectable(p.density == Density::Comfortable, style::mi("Comfortable"))).clicked() {
@@ -1663,6 +1677,7 @@ impl App {
         self.dock_poll(&ctx);
         self.remote_frame(&ctx);
         self.connect_window(&ctx);
+        self.browse_frame();
         if !self.files.look.from_map {
             self.quick_look(&ctx);
         }
@@ -1685,7 +1700,10 @@ impl App {
             .resizable(true)
             .frame(side)
             .show(ui, |ui| {
-                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| self.sidebar(ui));
+                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                    drag::edge_scroll(ui);
+                    self.sidebar(ui)
+                });
             });
         self.files.prefs.sidebar_width = r.response.rect.width();
         self.help_regions.push((r.response.rect, topics::FILE_MANAGER));
@@ -1795,7 +1813,11 @@ impl App {
             self.files.panes[pane].tab_mut().sizes = Some((tree_id, sizes));
         }
         let hidden = self.files.prefs.show_hidden;
-        let seqs_on = self.files.prefs.sequences;
+        let seqs_on = match (self.files.prefs.sequences, self.files.prefs.group_sounds) {
+            (false, _) => views::Fold::Off,
+            (true, true) => views::Fold::All,
+            (true, false) => views::Fold::NotSounds,
+        };
         let p = &mut self.files.panes[pane];
         let (sort, reversed, group) = (p.sort, p.reversed, if p.view == FView::Details { p.group } else { views::FGroup::None });
         let group = (group, seqs_on);
@@ -2397,7 +2419,7 @@ impl App {
                         hover_tab = Some(i);
                     }
                     if let Location::Dir(d) = &here
-                        && let Some(drop) = self.folder_drop(ui, &resp, d)
+                        && let Some(drop) = self.folder_drop_as(ui, &resp, d, super::drag::Target::Tab)
                     {
                         picks.drop = Some(drop);
                     }
@@ -2434,6 +2456,7 @@ impl App {
         match hover_tab {
             Some(i) => match self.files.drag_hover_tab {
                 Some((key, since)) if key == (pane, i) => {
+                    self.drag.set_ring(((now - since) / 0.6) as f32);
                     if now - since > 0.6 {
                         picks.switch_tab = Some(i);
                         self.files.drag_hover_tab = None;
@@ -2712,6 +2735,7 @@ impl App {
             let two_panes = self.files.panes.len() > 1;
             let can_paste = self.can_paste();
             let out = area.show_rows(ui2, row_h, order.len() + heads.len(), |ui, range| {
+                drag::edge_scroll(ui);
                 for line in range {
                     let r = match views::line_at(heads, line) {
                         views::Line::Item(pos) => pos,
@@ -2906,7 +2930,7 @@ impl App {
         let here = dir.to_path_buf();
         // A drop on the empty part of the list goes into this folder; a favourite opens here.
         if !self.files.drop_claimed
-            && let Some(d) = self.folder_drop(ui, &empty, &here)
+            && let Some(d) = self.folder_drop_as(ui, &empty, &here, super::drag::Target::Background)
         {
             picks.drop = Some(d);
         }
@@ -3037,6 +3061,7 @@ impl App {
         let color_for = |ext: &str| colors.get(ext).or_else(|| colors.get(&ext.to_lowercase())).copied().unwrap_or(Color32::GRAY);
         let mut drops: Vec<(egui::Response, PathBuf)> = Vec::new();
         let out = area.show_rows(ui, cell_h, rows, |ui, range| {
+            drag::edge_scroll(ui);
             for row in range {
                 let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), cell_h), Sense::hover());
                 for c in 0..cols {
@@ -3575,7 +3600,11 @@ impl App {
         t.scroll_to_cursor = true;
     }
 
-    fn files_apply(&mut self, picks: FPicks) {
+    fn files_apply(&mut self, mut picks: FPicks) {
+        // A folder held under dragged items opened by itself: go there in this pane.
+        if let Some(d) = self.drag.take_open() {
+            picks.go = Some(Location::Dir(d));
+        }
         if let Some(k) = picks.sort {
             let p = self.files.pane_mut();
             if p.sort == k {
@@ -3773,6 +3802,36 @@ impl App {
         if to {
             self.files_action(FAction::ExtractTo, vec![path.to_path_buf()]);
         }
+    }
+
+    /// The preview's Export as .cube button for a colour LUT that isn't a .cube already, on this computer:
+    /// saves it as a standard .cube LUT that video and photo apps load. Nothing for other files.
+    pub(super) fn export_cube_button(&mut self, ui: &mut egui::Ui, path: &Path) {
+        use crate::kit::{self, Icon};
+        let ok = super::preview::kind_of(&path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()) == super::preview::Kind::Lut && !path.extension().is_some_and(|x| x.eq_ignore_ascii_case("cube")) && !archive::inside(path) && !remote::is_remote(path);
+        if !ok || !kit::button(ui, kit::Kind::Secondary, Some(Icon::Palette), "Export as .cube").on_hover_text("Save it as a .cube LUT, for DaVinci Resolve, Premiere, Final Cut, Photoshop and other apps").clicked() {
+            return;
+        }
+        let stem = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "Colour cube".into());
+        // Apple's own cubes sit inside apps and frameworks, which can't be written to: offer
+        // Downloads for those.
+        let inside_bundle = path.ancestors().skip(1).any(|a| a.extension().is_some_and(|x| ["app", "framework", "bundle"].iter().any(|b| x.eq_ignore_ascii_case(b))));
+        let dir = match path.parent() {
+            Some(d) if !inside_bundle => Some(d.to_path_buf()),
+            _ => places::home().map(|h| h.join("Downloads")).filter(|d| d.is_dir()),
+        };
+        let mut d = super::dialogs::Dialog::new().set_title("Export as .cube").set_file_name(format!("{stem}.cube")).add_filter("Cube LUT", &["cube"]);
+        if let Some(dir) = dir {
+            d = d.set_directory(dir);
+        }
+        let src = path.to_path_buf();
+        self.ask_path(d, super::dialogs::Pick::Save, move |app, dest| {
+            let done = crate::lutfile::read(&src).and_then(|lut| std::fs::write(&dest, lut.to_cube(&stem)).map_err(|e| format!("Couldn't save it: {e}")));
+            app.ops.notice = Some(match done {
+                Ok(()) => (format!("Exported {}", dest.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()), false),
+                Err(e) => (e, true),
+            });
+        });
     }
 
     /// Take archives apart into new folders named after them, and unpack compressed files
@@ -4047,7 +4106,9 @@ impl App {
                 }
             }
             FAction::QuickLook => {
-                if self.files.cursor_entry().is_some_and(|e| !e.is_dir) {
+                // Files, and packages (a Swift module, a Logic project…), which preview like files.
+                let package = |e: &Entry| paths.first().is_some_and(|p| crate::packages::is_package(p.as_ref(), &e.name));
+                if self.files.cursor_entry().is_some_and(|e| !e.is_dir || package(&e)) {
                     self.files.look.open = true;
                     self.files.look.from_map = false;
                 } else if let Some(p) = paths.into_iter().next().filter(|p| self.listed_dir(p)) {
@@ -4161,7 +4222,17 @@ pub(super) fn item_actions(ui: &egui::Ui, resp: egui::Response, i: u32, c: &Item
     } else if resp.drag_started() {
         let rows: Vec<u32> = if selected { order.iter().copied().filter(|&k| t.selected.contains(&l.entries[k as usize].name)).collect() } else { vec![i] };
         let (items, dirs): (Vec<PathBuf>, Vec<bool>) = rows.iter().flat_map(|&k| t.row_paths(dir, l, k).into_iter().map(move |p| (p, l.entries[k as usize].is_dir))).unzip();
-        egui::DragAndDrop::set_payload(ui.ctx(), dnd::DragItems(items, dirs));
+        // The total, when every part of it is known (folders only after a scan).
+        let size = rows.iter().try_fold(0u64, |sum, &k| {
+            let e = &l.entries[k as usize];
+            let b = match t.seqs.get(&k) {
+                Some(s) => Some(s.members.iter().map(|&m| l.entries[m as usize].size).sum()),
+                None if e.is_dir => sizes.and_then(|s| s.get(&e.name)).map(|s| s.0),
+                None => Some(e.size),
+            };
+            b.map(|b| sum + b)
+        });
+        egui::DragAndDrop::set_payload(ui.ctx(), dnd::DragItems(items, dirs, size));
     }
     if is_dir {
         drops.push((resp.clone(), path.clone()));

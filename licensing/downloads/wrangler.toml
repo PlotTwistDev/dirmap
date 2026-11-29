@@ -1,0 +1,36 @@
+# Filescape downloads Worker: dl.filescape.app. Counts downloads anonymously and redirects to the
+# file on R2 (downloads.filescape.app). Separate from the licence Worker on purpose: its own
+# database, nothing shared that licensing depends on. See SETUP.md step 9b.
+name = "filescape-downloads"
+main = "src/index.js"
+compatibility_date = "2025-09-01"
+# No build step: plain JavaScript.
+
+routes = [
+  { pattern = "dl.filescape.app", custom_domain = true },
+]
+
+# Download statistics. Created with `wrangler d1 create filescape-downloads` (SETUP.md step 9b).
+# The ID isn't a secret (only the Cloudflare account can use it); it's here so the release
+# workflow can deploy this Worker.
+[[d1_databases]]
+binding = "DB"
+database_name = "filescape-downloads"
+database_id = "412dc5e2-b8b7-4ddd-bed5-8a8168cca50e"
+migrations_dir = "migrations"
+
+# Read only: to check that latest/<file> is the same file as <version>/<file>, so the version
+# recorded for a "latest" link is the one actually downloaded.
+[[r2_buckets]]
+binding = "BUCKET"
+bucket_name = "filescape-downloads"
+
+# Which version is announced: GET /v1/release on the licence Worker, at most every 5 minutes per
+# instance, after the redirect has gone. If the licence Worker is down, downloads still work and
+# the version is recorded as unknown.
+[[services]]
+binding = "LICENCE"
+service = "filescape-licence"
+
+[observability]
+enabled = true

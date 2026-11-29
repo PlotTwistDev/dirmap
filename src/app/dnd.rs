@@ -106,15 +106,6 @@ pub(super) fn pointer_label(ctx: &egui::Context, text: &str, warn: bool) {
     ctx.request_repaint();
 }
 
-/// The label for dropping items into a folder.
-pub(super) fn drop_text(items: &[PathBuf], dest: &Path, op: DropOp) -> (String, bool) {
-    if pointless(items, dest, op) {
-        return (format!("Can't {} {} here", if op == DropOp::Copy { "copy" } else { "move" }, what(items)), true);
-    }
-    let verb = if op == DropOp::Copy { "Copy" } else { "Move" };
-    (format!("{verb} {} to {}  ({})", what(items), folder_name(dest), keys_hint(op)), false)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

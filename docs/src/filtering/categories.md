@@ -11,7 +11,7 @@ application, which are all **Applications**. The complete lists are:
 
 | Category | Extensions |
 |---|---|
-| 🎵 **Audio** | `mp3` `wav` `flac` `aac` `ogg` `oga` `m4a` `wma` `opus` `aif` `aiff` `alac` `ape` `mid` `midi` `amr` `dsf` |
+| 🎵 **Audio** | `mp3` `wav` `flac` `aac` `ogg` `oga` `m4a` `wma` `opus` `aif` `aiff` `alac` `ape` `caf` `m4r` `aifc` `au` `snd` `mid` `midi` `amr` `dsf` |
 | 🎬 **Video** | `mp4` `mkv` `mov` `avi` `wmv` `webm` `m4v` `mpg` `mpeg` `flv` `ts` `m2ts` `mts` `3gp` `vob` `ogv` `rmvb` `braw` `r3d` |
 | 🖼 **Images** | `jpg` `jpeg` `png` `gif` `bmp` `tif` `tiff` `webp` `heic` `heif` `avif` `svg` `ico` `psd` `raw` `cr2` `cr3` `nef` `arw` `dng` `orf` `rw2` `raf` `exr` `hdr` `jxl` |
 | 🔮 **AI models** | `gguf` `ggml` `safetensors` `pt` `pth` `ckpt` `onnx` `h5` `keras` `tflite` `mlmodel` `npz` `npy` `pb` `engine` `mar` `pkl` `joblib` `lora` `nemo` `llamafile`, and `.bin` files whose names start with `pytorch_model` or `model`, or contain `weights` |

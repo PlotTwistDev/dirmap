@@ -58,7 +58,7 @@ After you've clicked in the list or the sidebar, unless the cursor is in a text 
 | **F6** | **F6** | Move the keyboard to the sidebar, and back to the list. In the sidebar ↑ and ↓ move, Enter opens and Escape goes back. |
 | **Alt+Enter** | **⌥Enter** | Properties: size, contents and dates. |
 | **Shift+F10** | **Shift+F10** | Windows: Windows' own menu for the selected items, with what other apps add to it. |
-| **Space** | **Space** | Quick Look: a large preview of the selected file. ↑ / ↓ move to the next file while it's open; Space or Escape closes it. |
+| **Space** | **Space** | Quick Look: a large preview of the selected file. See Quick Look below for the keys that work while it's open. |
 | **Alt+P** | **⌥P** | Show or hide the preview pane (works while typing elsewhere too). In Storage Analysis, the preview pane beside the map. |
 | **Alt+I** | **⌥I** | In Storage Analysis, fold the Insights panel (File types, Sizes, Changes…) away to the rail at the window's edge, or bring it back. |
 | **Ctrl+\** | **⌘\** | One pane or two side by side (works while typing elsewhere too). |
@@ -66,6 +66,20 @@ After you've clicked in the list or the sidebar, unless the cursor is in a text 
 | **Shift+F5 / Shift+F6** | **⇧F5 / ⇧F6** | Two panes: copy or move the selected items to the other pane's folder. |
 | **Ctrl+U** | **⌘U** | Two panes: swap them. |
 | **Ctrl+J** | **⌘J** | Show or hide the analysis dock (works while typing elsewhere too). |
+
+### Quick Look
+
+While Quick Look is open, from Files or from the map. The hints along its bottom show the keys for the file on show.
+
+| Windows and Linux | macOS | Action |
+|---|---|---|
+| **← / → or ↑ / ↓** | **← / → or ↑ / ↓** | Previous or next file, in the file list's order, without closing Quick Look. Which files they go through is chosen from the counter at the top (all files, files of the same kind, the same extension, or the selected files). |
+| **Home / End** | **Home / End** | The first or last of those files. |
+| **F** | **F** | Fill the window (or the screen) with it, and back. |
+| **Space** | **Space** | A sound or video: play or pause it. Any other file: close Quick Look. With Quick Look Spacebar Behaviour set to Classic (Settings › Previews › Playback), Space always closes it. |
+| **K** | **K** | Play or pause a sound or video (whatever Space is set to do). |
+| **Shift+← / Shift+→** | **⇧← / ⇧→** | Jump five seconds back or on in a sound or video. |
+| **Escape** | **Escape** | Close Quick Look. |
 
 ### Remote workspace
 
@@ -101,6 +115,8 @@ In Storage Analysis, when the treemap is showing (not the sunburst), the cursor 
 | **Backspace** | **Backspace** | Up one level: to the folder around the view, then to the parent folder (as a right-click does). |
 | **Alt+←** | **⌥←** | Back to the previous place. |
 | **Alt+→** | **⌥→** | Forward again. |
+| **↑ / ↓** | **↑ / ↓** | Select the previous or next file in the selected tile's folder, in the file manager's order (the preview beside the map follows). |
+| **← / →** | **← / →** | Previous / next page (or sheet, or slide) of the selected document tile. |
 
 ### File manager
 

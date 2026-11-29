@@ -288,7 +288,7 @@ fn downloads(v: &View, updates_until: Option<filescape_licence::Ts>) -> String {
     let Some(m) = v.latest else {
         return format!("<p class=\"mute\">Download Filescape from <a href=\"https://filescape.app/#download\">filescape.app</a>, or see <a href=\"{}/versions\">every version</a>.</p>", v.base);
     };
-    let links = [("macOS", "macos"), ("Windows", "windows"), ("Linux", "linux")].iter().map(|(name, os)| format!("<a href=\"{}\">{name}</a>", esc(&m.download_for(os)))).collect::<Vec<_>>().join(" · ");
+    let links = [("macOS", "macos"), ("Windows", "windows"), ("Linux", "linux")].iter().map(|(name, os)| format!("<a href=\"{}\">{name}</a>", esc(&filescape_licence::release::tagged(&m.download_for(os), "account")))).collect::<Vec<_>>().join(" · ");
     let notes = m.notes().map(|u| format!(" · <a href=\"{}\">What's new</a>", esc(u))).unwrap_or_default();
     let head = format!("<b>Filescape {}</b> <span class=\"mute\">released {}</span>", esc(&m.version), day(m.released_at));
     let latest = match updates_until {

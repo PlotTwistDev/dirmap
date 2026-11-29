@@ -20,7 +20,7 @@ A trackpad works too: two-finger scrolling acts as the wheel, and pinching zooms
 | **Middle-click a folder, place or tab** | Open the folder or place in a new tab; close the tab. |
 | **Right-click** | The item's menu: Open, Open With, Copy, Cut, Paste, Rename (several items: Batch Rename), Move to Trash, Colour, Tags and Note, Copy Path, Add to Favourites, Show in Explorer or Finder, Properties, Analyse This Folder and, with two panes, Copy or Move to the other pane. On Windows, Show More Options opens Windows' own menu. On empty space: New, Paste, Undo, Redo, Refresh and more. |
 | **Shift+right-click** | Windows: straight to Windows' own menu for the item, with the extra commands Explorer shows with Shift. |
-| **Drag onto a folder, a tab, a folder in the path, the other pane or a sidebar place** | Move the items there when it's on the same drive, copy them when it's another drive. Hold Ctrl or Alt to copy (⌥ on a Mac), Shift to move (⌘ on a Mac). The label by the pointer says which. Hold over a tab to switch to it. |
+| **Drag onto a folder, a tab, a folder in the path, the other pane or a sidebar place** | Move the items there when it's on the same drive, copy them when it's another drive. Hold Ctrl or Alt to copy (⌥ on a Mac), Shift to move (⌘ on a Mac). A card by the pointer shows what you're dragging and what a drop will do, and Escape cancels the drag. Hold over a folder, a part of the path or a tab to open it; drag near the top or bottom of a list to scroll it. |
 | **Ctrl+wheel over the icons (⌘+scroll on a Mac), or pinch** | Icons view: make the icons bigger or smaller. |
 | **Click the view buttons at the bottom right of the list** | Show the folder as Details (rows), Icons, Columns or Gallery. Each folder remembers its own view, sort and grouping (View > Remember Each Folder's View). |
 | **Click an item in a column at the left (Columns view)** | Go back to that folder with the item selected; double-click to open it. |
@@ -70,10 +70,15 @@ The treemap or sunburst under the list in the Files workspace. Wheel, drag and t
 | **Wheel forward / back** | Zoom in / out towards the pointer. The spot under the pointer stays put. |
 | **Ctrl+wheel (⌘+scroll on a Mac), or pinch** | Zoom too. |
 | **Drag (left or middle button)** | Pan when zoomed in. Let go while moving to coast. |
+| **Drag a selected tile** | Move or copy the selected items: drop them on a folder's tiles, on the file manager or on a sidebar place. Files dragged from the file manager can be dropped on the treemap too; the folder under the pointer (or the one holding the file under it) gets an outline. The same keys as in the file manager switch between moving and copying. |
 | **Click** | Select the file (the folder list opens to show it). |
 | **Double-click** | Open the folder that holds the file (or frame the file if it's already in the folder on screen). |
 | **Right-click** | Zoom out one level: to the folder around the view, then to the parent folder. |
 | **Back / forward mouse buttons** | Back and Forward through places you've looked at. |
+| **Click ‹ or › on a document's tile** | Previous or next page, on that tile only. |
+| **Click a document tile's page counter** | Type a page number to go to. |
+| **Click ⋯ on a big document tile** | Show this page in the preview pane, keep the two in step, go back to the first page, open it or Quick Look it. |
+| **Shift+wheel over a document's tile** | Turn its pages. |
 
 ### Sunburst
 
@@ -85,6 +90,7 @@ The treemap or sunburst under the list in the Files workspace. Wheel, drag and t
 | **Wheel forward** | Go into the top-level folder under the pointer. |
 | **Wheel back** | Go up one level. |
 | **Click the middle, or right-click** | Go up one level. |
+| **Drag a selected segment** | Move or copy the selected items onto another folder's segment, the middle (the folder shown) or the file manager. Items dragged from the file manager can be dropped on segments too. |
 
 ### File manager
 

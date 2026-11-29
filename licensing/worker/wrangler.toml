@@ -23,6 +23,14 @@ database_name = "filescape-licences"
 database_id = "b01b063e-a888-42f5-b762-0a9641673844"
 migrations_dir = "migrations"
 
+# Download statistics (SETUP.md step 9b): the database the downloads Worker (dl.filescape.app)
+# writes. Only the admin site's Downloads pages read it; licensing never does. Without this
+# binding the Downloads pages say statistics aren't connected and everything else works as before.
+[[d1_databases]]
+binding = "DL"
+database_name = "filescape-downloads"
+database_id = "412dc5e2-b8b7-4ddd-bed5-8a8168cca50e"
+
 [vars]
 # "live" (the Filescape product is on the live account); "sandbox" for a Paddle sandbox account.
 PADDLE_ENV = "live"
@@ -50,11 +58,15 @@ ACCESS_TEAM_DOMAIN = "late-river-d752.cloudflareaccess.com"
 #   TURNSTILE_SECRET                   (optional) Cloudflare Turnstile secret for the contact form
 #   ADMIN_OWNERS                       (optional) comma-separated admin emails allowed to change money,
 #                                      limits and licences; other admins are support. Unset: all are owners
+#   CF_ACCOUNT_ID, CF_ANALYTICS_TOKEN  (optional) Cloudflare account ID and an API token with
+#                                      Account > Account Analytics > Read, to import estimated
+#                                      download history from R2's analytics (SETUP.md step 9b)
 
 [observability]
 enabled = true
 
 # Daily at 09:00 UTC: maintenance reminder emails (30 and 7 days before maintenance ends, and on
-# the day). See src/reminders.rs.
+# the day), see src/reminders.rs; and, when CF_ANALYTICS_TOKEN is set, the last 31 days of R2's
+# own download counts into the download history (src/downloads.rs).
 [triggers]
 crons = ["0 9 * * *"]

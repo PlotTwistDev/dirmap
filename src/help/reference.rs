@@ -37,7 +37,9 @@ const DOCK: &str = "src/app/dock.rs";
 const ADDR: &str = "src/app/addr.rs";
 const FAVS: &str = "src/app/favs.rs";
 const FILEOPS: &str = "src/app/fileops.rs";
+const DRAG: &str = "src/app/drag.rs";
 const PREVIEW: &str = "src/app/preview.rs";
+const BROWSE: &str = "src/app/browse.rs";
 const VIEWS: &str = "src/app/views.rs";
 const PLAYER: &str = "src/app/seqplayer.rs";
 const MARQUEE: &str = "src/app/marquee.rs";
@@ -93,7 +95,7 @@ pub const KEYBOARD: &[Group] = &[
             b("F6", "", "Move the keyboard to the sidebar, and back to the list. In the sidebar ↑ and ↓ move, Enter opens and Escape goes back.", &[(FILES, "if ctx.input_mut(|i| i.consume_key(M::NONE, Key::F6)) {")]),
             b("Alt+Enter", "⌥Enter", "Properties: size, contents and dates.", &[(FILES, "if i.consume_key(M::ALT, Key::Enter) {")]),
             b("Shift+F10", "", "Windows: Windows' own menu for the selected items, with what other apps add to it.", &[(FILES, "if cfg!(windows) && i.consume_key(M::SHIFT, Key::F10) {")]),
-            b("Space", "", "Quick Look: a large preview of the selected file. ↑ / ↓ move to the next file while it's open; Space or Escape closes it.", &[(FILES, "if !look && i.consume_key(M::NONE, Key::Space) {"), (PREVIEW, "i.consume_key(egui::Modifiers::NONE, egui::Key::Escape) || i.consume_key(egui::Modifiers::NONE, egui::Key::Space)")]),
+            b("Space", "", "Quick Look: a large preview of the selected file. See Quick Look below for the keys that work while it's open.", &[(FILES, "if !look && i.consume_key(M::NONE, Key::Space) {")]),
             b("Alt+P", "⌥P", "Show or hide the preview pane (works while typing elsewhere too). In Storage Analysis, the preview pane beside the map.", &[(FILES, "i.consume_key(M::ALT, Key::P)"), (RAILS, "i.consume_key(egui::Modifiers::ALT, egui::Key::P)")]),
             b("Alt+I", "⌥I", "In Storage Analysis, fold the Insights panel (File types, Sizes, Changes…) away to the rail at the window's edge, or bring it back.", &[(RAILS, "i.consume_key(egui::Modifiers::ALT, egui::Key::I)")]),
             b("Ctrl+\\", "⌘\\", "One pane or two side by side (works while typing elsewhere too).", &[(FILES, "i.consume_key(M::COMMAND, Key::Backslash)")]),
@@ -101,6 +103,19 @@ pub const KEYBOARD: &[Group] = &[
             b("Shift+F5 / Shift+F6", "⇧F5 / ⇧F6", "Two panes: copy or move the selected items to the other pane's folder.", &[(FILES, "if i.consume_key(M::SHIFT, Key::F5) {"), (FILES, "if i.consume_key(M::SHIFT, Key::F6) {")]),
             b("Ctrl+U", "⌘U", "Two panes: swap them.", &[(FILES, "if i.consume_key(M::COMMAND, Key::U) {")]),
             b("Ctrl+J", "⌘J", "Show or hide the analysis dock (works while typing elsewhere too).", &[(FILES, "i.consume_key(M::COMMAND, Key::J)")]),
+        ],
+    },
+    Group {
+        title: "Quick Look",
+        note: "While Quick Look is open, from Files or from the map. The hints along its bottom show the keys for the file on show.",
+        bindings: &[
+            b("← / → or ↑ / ↓", "", "Previous or next file, in the file list's order, without closing Quick Look. Which files they go through is chosen from the counter at the top (all files, files of the same kind, the same extension, or the selected files).", &[(BROWSE, "if i.consume_key(M::NONE, Key::ArrowDown) || i.consume_key(M::NONE, Key::ArrowRight) {"), (BROWSE, "} else if i.consume_key(M::NONE, Key::ArrowUp) || i.consume_key(M::NONE, Key::ArrowLeft) {")]),
+            b("Home / End", "", "The first or last of those files.", &[(BROWSE, "} else if i.consume_key(M::NONE, Key::Home) {"), (BROWSE, "} else if i.consume_key(M::NONE, Key::End) {")]),
+            b("F", "", "Fill the window (or the screen) with it, and back.", &[(PREVIEW, "toggle |= i.consume_key(M::NONE, Key::F);")]),
+            b("Space", "", "A sound or video: play or pause it. Any other file: close Quick Look. With Quick Look Spacebar Behaviour set to Classic (Settings › Previews › Playback), Space always closes it.", &[(PREVIEW, "i.consume_key(M::NONE, Key::Space),"), (PREVIEW, "if k || (space && media && aware) {")]),
+            b("K", "", "Play or pause a sound or video (whatever Space is set to do).", &[(PREVIEW, "media && i.consume_key(M::NONE, Key::K),")]),
+            b("Shift+← / Shift+→", "⇧← / ⇧→", "Jump five seconds back or on in a sound or video.", &[(PREVIEW, "media && i.consume_key(M::SHIFT, Key::ArrowLeft),"), (PREVIEW, "media && i.consume_key(M::SHIFT, Key::ArrowRight),")]),
+            b("Escape", "", "Close Quick Look.", &[(PREVIEW, "i.consume_key(M::NONE, Key::Escape),")]),
         ],
     },
     Group {
@@ -133,6 +148,8 @@ pub const KEYBOARD: &[Group] = &[
             b("Backspace", "", "Up one level: to the folder around the view, then to the parent folder (as a right-click does).", &[(APP, "i.modifiers.is_none() && i.key_pressed(egui::Key::Backspace)")]),
             b("Alt+←", "⌥←", "Back to the previous place.", &[(APP, "alt && i.key_pressed(egui::Key::ArrowLeft)")]),
             b("Alt+→", "⌥→", "Forward again.", &[(APP, "alt && i.key_pressed(egui::Key::ArrowRight)")]),
+            b("↑ / ↓", "", "Select the previous or next file in the selected tile's folder, in the file manager's order (the preview beside the map follows).", &[(APP, "} else if i.key_pressed(egui::Key::ArrowDown) {"), (APP, "} else if i.key_pressed(egui::Key::ArrowUp) {")]),
+            b("← / →", "", "Previous / next page (or sheet, or slide) of the selected document tile.", &[(APP, "(i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight))")]),
         ],
     },
     Group {
@@ -228,7 +245,7 @@ pub const MOUSE: &[Group] = &[
             b("Middle-click a folder, place or tab", "", "Open the folder or place in a new tab; close the tab.", &[(FILES, "if resp.middle_clicked() && e.is_dir {"), (FILES, "picks.close_tab = Some(i);")]),
             b("Right-click", "", "The item's menu: Open, Open With, Copy, Cut, Paste, Rename (several items: Batch Rename), Move to Trash, Colour, Tags and Note, Copy Path, Add to Favourites, Show in Explorer or Finder, Properties, Analyse This Folder and, with two panes, Copy or Move to the other pane. On Windows, Show More Options opens Windows' own menu. On empty space: New, Paste, Undo, Redo, Refresh and more.", &[(FILES, "if let Some(a) = item_menu(ui, &ctx_menu, c.apps, c.open, &paths, e.ext()) {"), (FILES, "empty.context_menu(|ui| {")]),
             b("Shift+right-click", "", "Windows: straight to Windows' own menu for the item, with the extra commands Explorer shows with Shift.", &[(FILES, "if cfg!(windows) && !read_only && !server && resp.secondary_clicked() && ui.input(|i| i.modifiers.shift) {")]),
-            b("Drag onto a folder, a tab, a folder in the path, the other pane or a sidebar place", "", "Move the items there when it's on the same drive, copy them when it's another drive. Hold Ctrl or Alt to copy (⌥ on a Mac), Shift to move (⌘ on a Mac). The label by the pointer says which. Hold over a tab to switch to it.", &[(FILES, "egui::DragAndDrop::set_payload(ui.ctx(), dnd::DragItems(items, dirs));"), (FILEOPS, "let op = dnd::op_for(&items.0, dest, ui.input(|i| i.modifiers), &self.drives);"), (FILES, "if now - since > 0.6 {")]),
+            b("Drag onto a folder, a tab, a folder in the path, the other pane or a sidebar place", "", "Move the items there when it's on the same drive, copy them when it's another drive. Hold Ctrl or Alt to copy (⌥ on a Mac), Shift to move (⌘ on a Mac). A card by the pointer shows what you're dragging and what a drop will do, and Escape cancels the drag. Hold over a folder, a part of the path or a tab to open it; drag near the top or bottom of a list to scroll it.", &[(FILES, "egui::DragAndDrop::set_payload(ui.ctx(), dnd::DragItems(items, dirs, size));"), (DRAG, "let op = dnd::op_for(&items.0, dest, ui.input(|i| i.modifiers), &self.drives);"), (DRAG, "i.key_pressed(egui::Key::Escape)"), (DRAG, "pub(super) const SPRING: f64 = 0.8;"), (DRAG, "ui.scroll_with_delta(delta);"), (FILES, "if now - since > 0.6 {")]),
             b("Ctrl+wheel over the icons (⌘+scroll on a Mac), or pinch", "", "Icons view: make the icons bigger or smaller.", &[(FILES, "let z = ui.input(|i| i.zoom_delta());")]),
             b("Click the view buttons at the bottom right of the list", "", "Show the folder as Details (rows), Icons, Columns or Gallery. Each folder remembers its own view, sort and grouping (View > Remember Each Folder's View).", &[(FILES, "self.files.panes[pane].view = v;"), (FILES, "pub(super) fn keep_looks(&mut self) {")]),
             b("Click an item in a column at the left (Columns view)", "", "Go back to that folder with the item selected; double-click to open it.", &[(VIEWS, "picks.reveal = Some((dir.to_path_buf(), e.name.clone()));")]),
@@ -278,11 +295,16 @@ pub const MOUSE: &[Group] = &[
             b("Hover", "", "Show the file's path, size and date in the status bar; a faint outline marks its folder.", &[(APP, "self.hover_status = Some(self.hover_text(&abs));")]),
             b("Wheel forward / back", "", "Zoom in / out towards the pointer. The spot under the pointer stays put.", &[(APP, "self.map.zoom_wheel(&tree, amount, p, bounds, &feel);")]),
             b("Ctrl+wheel (⌘+scroll on a Mac), or pinch", "", "Zoom too.", &[(APP, "i.zoom_delta()")]),
-            b("Drag (left or middle button)", "", "Pan when zoomed in. Let go while moving to coast.", &[(APP, "resp.dragged_by(egui::PointerButton::Primary) || resp.dragged_by(egui::PointerButton::Middle)")]),
+            b("Drag (left or middle button)", "", "Pan when zoomed in. Let go while moving to coast.", &[(APP, "(resp.dragged_by(egui::PointerButton::Primary) && !carrying) || resp.dragged_by(egui::PointerButton::Middle)")]),
+            b("Drag a selected tile", "", "Move or copy the selected items: drop them on a folder's tiles, on the file manager or on a sidebar place. Files dragged from the file manager can be dropped on the treemap too; the folder under the pointer (or the one holding the file under it) gets an outline. The same keys as in the file manager switch between moving and copying.", &[(APP, "resp.dnd_set_drag_payload(browser::DragItems(items, dirs, size));"), (APP, "if let Some((items, dest, op)) = self.area_drop(ui, rect, &dest) {")]),
             b("Click", "", "Select the file (the folder list opens to show it).", &[(APP, "select = Some(abs);")]),
             b("Double-click", "", "Open the folder that holds the file (or frame the file if it's already in the folder on screen).", &[(APP, "if resp.double_clicked() {")]),
             b("Right-click", "", "Zoom out one level: to the folder around the view, then to the parent folder.", &[(APP, "self.map.zoom_out(&tree, &feel);")]),
             b("Back / forward mouse buttons", "", "Back and Forward through places you've looked at.", &[(APP, "egui::PointerButton::Extra1"), (APP, "egui::PointerButton::Extra2")]),
+            b("Click ‹ or › on a document's tile", "", "Previous or next page, on that tile only.", &[(APP, "self.tile_prev.pages.act(&c.path, act);")]),
+            b("Click a document tile's page counter", "", "Type a page number to go to.", &[(APP, "tilepages::Act::Jump => self.tile_prev.pages.start_jump(&c.path, c.rect),")]),
+            b("Click ⋯ on a big document tile", "", "Show this page in the preview pane, keep the two in step, go back to the first page, open it or Quick Look it.", &[(APP, "tilepages::Act::Menu => {")]),
+            b("Shift+wheel over a document's tile", "", "Turn its pages.", &[(APP, "&& page_hover.is_some() {")]),
         ],
     },
     Group {
@@ -295,6 +317,7 @@ pub const MOUSE: &[Group] = &[
             b("Wheel forward", "", "Go into the top-level folder under the pointer.", &[(APP, "fn wheel_zoom(")]),
             b("Wheel back", "", "Go up one level.", &[(APP, "if *wheel <= -40.0 {")]),
             b("Click the middle, or right-click", "", "Go up one level.", &[(APP, "} else if in_hole {"), (APP, "if (resp.secondary_clicked() || up_key) && !self.zoom.is_empty() {")]),
+            b("Drag a selected segment", "", "Move or copy the selected items onto another folder's segment, the middle (the folder shown) or the file manager. Items dragged from the file manager can be dropped on segments too.", &[(APP, "let drop = self.area_drop(ui, Rect::NOTHING, &dest);")]),
         ],
     },
     Group {
@@ -308,7 +331,7 @@ pub const MOUSE: &[Group] = &[
             b("Double-click", "", "Open a folder (the map follows), or a file with its usual app.", &[(BROWSER, "picks.open = Some(path.to_vec());")]),
             b("Middle-click a folder", "", "Open it in a new tab.", &[(BROWSER, "if resp.middle_clicked() && n.is_dir {")]),
             b("Right-click", "", "Select the item and open the right-click menu. On empty space: New Folder, Paste, Open in New Tab.", &[(BROWSER, "resp.context_menu(|ui| {"), (BROWSER, "empty.context_menu(|ui| {")]),
-            b("Drag onto a folder, a folder in the path, a tab or empty space", "", "Move the selected items there when it's on the same drive, copy them when it's another drive. Hold Ctrl or Alt to copy (⌥ on a Mac), Shift to move (⌘ on a Mac).", &[(BROWSER, "resp.dnd_set_drag_payload(DragItems(items, dirs));"), (BROWSER, "let copy = dnd::op_for(&p.0, &dest, ui.input(|i| i.modifiers), &self.drives) == dnd::DropOp::Copy;")]),
+            b("Drag onto a folder, a folder in the path, a tab or empty space", "", "Move the selected items there when it's on the same drive, copy them when it's another drive. Hold Ctrl or Alt to copy (⌥ on a Mac), Shift to move (⌘ on a Mac).", &[(BROWSER, "resp.dnd_set_drag_payload(DragItems(items, dirs, size));"), (BROWSER, "if let Some((items, dest, op)) = self.folder_drop(ui, &resp, &dest) {")]),
             b("Click a column heading (List)", "", "Sort by that column; click again to reverse.", &[(BROWSER, "picks.sort = col.sort();")]),
             b("Click a folder in the path", "", "Go to that folder.", &[(BROWSER, "picks.go = Some(self.browser.folder[..depth].to_vec());")]),
             b("Click a tab, or middle-click it", "", "Switch to that tab, or close it.", &[(BROWSER, "picks.close_tab = Some(i);")]),

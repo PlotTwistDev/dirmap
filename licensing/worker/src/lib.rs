@@ -21,6 +21,7 @@ pub mod api;
 pub mod catalogue;
 pub mod contact;
 pub mod db;
+pub mod downloads;
 pub mod mail;
 pub mod maintenance;
 pub mod paddle;
@@ -67,6 +68,20 @@ pub struct Config {
     /// temporary licences, reset or void computers, resend emails and answer messages. Empty: every
     /// admin is an owner.
     pub admin_owners: Vec<String>,
+    /// Cloudflare account ID and an API token with Account Analytics: Read, to import estimated
+    /// downloads from R2's own analytics (`CF_ACCOUNT_ID`, `CF_ANALYTICS_TOKEN`). Optional.
+    pub analytics: Option<AnalyticsConfig>,
+    /// Lets the release workflow announce a release (`RELEASE_TOKEN`, a secret of at least 32
+    /// characters, also kept as a GitHub Actions secret). `None`: only the admin site can, and
+    /// `POST /v1/admin/release` answers 404.
+    pub release_token: Option<String>,
+}
+
+pub struct AnalyticsConfig {
+    pub account_id: String,
+    pub token: String,
+    /// The R2 bucket the downloads are in.
+    pub bucket: String,
 }
 
 impl Config {
@@ -177,7 +192,7 @@ impl Resp {
 
     pub fn html(status: u16, body: String) -> Resp {
         let mut r = Resp::new(status, "text/html; charset=utf-8", body);
-        r.headers.push(("content-security-policy".into(), "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'".into()));
+        r.headers.push(("content-security-policy".into(), "default-src 'self'; img-src 'self' data: https://filescape.app; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'".into()));
         r.headers.push(("x-content-type-options".into(), "nosniff".into()));
         // same-origin, not no-referrer: with no-referrer browsers post forms with `Origin: null`.
         r.headers.push(("referrer-policy".into(), "same-origin".into()));
@@ -202,6 +217,10 @@ impl Resp {
 /// What a request needs: the database, the network, the settings and the time.
 pub struct Ctx<'a, D: Db, N: Net> {
     pub db: &'a D,
+    /// The download statistics database (`DL`, D1 `filescape-downloads`), written by the separate
+    /// downloads Worker. Only the admin site's Downloads pages and the daily history import use
+    /// it; licensing never does, so it being missing or down can't affect licences.
+    pub dl: Option<&'a D>,
     pub net: &'a N,
     pub cfg: &'a Config,
     pub now: Ts,
@@ -210,7 +229,13 @@ pub struct Ctx<'a, D: Db, N: Net> {
 
 impl<'a, D: Db, N: Net> Ctx<'a, D, N> {
     pub fn new(db: &'a D, net: &'a N, cfg: &'a Config, now: Ts) -> Self {
-        Ctx { db, net, cfg, now, rng: ring::rand::SystemRandom::new() }
+        Ctx { db, dl: None, net, cfg, now, rng: ring::rand::SystemRandom::new() }
+    }
+
+    /// With the download statistics database.
+    pub fn with_downloads(mut self, dl: Option<&'a D>) -> Self {
+        self.dl = dl;
+        self
     }
 }
 

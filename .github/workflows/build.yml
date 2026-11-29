@@ -1,7 +1,9 @@
 name: build
 
 # Builds Filescape for Windows, Linux and macOS on every push. Pushing a tag like v0.2.0, or running
-# the workflow by hand with a version filled in, also publishes the three downloads as a release.
+# the workflow by hand with a version filled in, also publishes the downloads as a release and then
+# (job "publish", once Cloudflare is set up: licensing/SETUP.md step 10c) puts them on R2, deploys
+# the Workers and the website, and announces the release in the app.
 on:
   push:
     branches: [main]
@@ -13,6 +15,14 @@ on:
         description: "Version to publish as a release, e.g. v0.2.0 (leave empty to just build)"
         required: false
         default: ""
+      summary:
+        description: "One-line summary for the in-app update notice (optional)"
+        required: false
+        default: ""
+      announce:
+        description: "Announce it in the app once it's live"
+        type: boolean
+        default: true
 
 permissions:
   contents: write
@@ -89,19 +99,23 @@ jobs:
       - name: Build (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          # Code signing, once there's a certificate (see licensing/SETUP.md, "Code signing"):
+          # set these as repository secrets/variables. Unset, the downloads are built unsigned.
+          FILESCAPE_SIGN_COMMAND: ${{ secrets.FILESCAPE_SIGN_COMMAND }}
+          FILESCAPE_SIGN_REQUIRED: ${{ vars.FILESCAPE_SIGN_REQUIRED }}
+          # For Azure Artifact Signing; harmless when unset.
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
         run: |
           cargo build --release
-          New-Item -ItemType Directory dist, dist/Filescape | Out-Null
-          Copy-Item target/release/filescape.exe dist/Filescape/Filescape.exe
-          Copy-Item README.md dist/Filescape/
-          # The AI engine, beside the program: llama.cpp, and a processor build for each kind of
-          # processor plus Vulkan, which Filescape loads when it starts.
-          Copy-Item target/release/*.dll dist/Filescape/
-          if (-not (Test-Path dist/Filescape/ggml-vulkan.dll)) { throw "no Vulkan engine" }
-          if (-not (Test-Path dist/Filescape/mtmd.dll)) { throw "no picture engine (mtmd)" }
-          Get-ChildItem dist/Filescape | Format-Table Name, Length
-          Compress-Archive -Path dist/Filescape -DestinationPath dist/Filescape-${{ matrix.name }}.zip
-          Remove-Item -Recurse dist/Filescape
+          # Inno Setup builds the installer; GitHub's Windows image normally has it already.
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup --no-progress -y }
+          # The installer (Filescape-windows-setup.exe) and the portable zip (Filescape-windows.zip).
+          packaging/windows/package.ps1 -Exe target/release/filescape.exe -OutDir dist
+          # The installer must install, add its shortcut and uninstall entry, and uninstall again.
+          packaging/windows/test-install.ps1 -Setup dist/Filescape-windows-setup.exe
 
       - name: Build (Linux)
         if: runner.os == 'Linux'
@@ -154,7 +168,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: Filescape-${{ matrix.name }}
-          path: dist/Filescape-${{ matrix.name }}.*
+          path: dist/Filescape-${{ matrix.name }}*
 
       - name: Attach to release
         if: startsWith(github.ref, 'refs/tags/v') || inputs.release != ''
@@ -163,7 +177,7 @@ jobs:
           tag_name: ${{ inputs.release || github.ref_name }}
           name: Filescape ${{ inputs.release || github.ref_name }}
           target_commitish: ${{ github.sha }}
-          files: dist/Filescape-${{ matrix.name }}.*
+          files: dist/Filescape-${{ matrix.name }}*
 
   # The manual as a website. The checks that keep it accurate (links, images, settings,
   # shortcuts, filter examples) run as part of `cargo test` above; this makes sure mdBook can
@@ -189,3 +203,71 @@ jobs:
         with:
           name: filescape-manual
           path: docs/book
+
+  # After a release build: R2 downloads, Workers, website, then the in-app update notice, each
+  # only after the one before it worked (packaging/publish.sh). Needs the secrets in SETUP.md step
+  # 10c; until they're set it does nothing and says so.
+  publish:
+    needs: [build, docs]
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.release != ''
+    runs-on: ubuntu-22.04
+    environment: release
+    concurrency: publish
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+      RELEASE_SUMMARY: ${{ inputs.summary }}
+      SKIP_ANNOUNCE: ${{ github.event_name == 'workflow_dispatch' && !inputs.announce && '1' || '' }}
+      VERSION: ${{ inputs.release || github.ref_name }}
+    steps:
+      - name: Cloudflare set up?
+        id: ready
+        run: |
+          if [ -n "$CLOUDFLARE_API_TOKEN" ] && [ -n "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "ok=1" >> "$GITHUB_OUTPUT"
+          else
+            echo "Not published: add the CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID secrets (licensing/SETUP.md step 10c), or follow step 9 by hand." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.ready.outputs.ok
+
+      - uses: actions/download-artifact@v4
+        if: steps.ready.outputs.ok
+        with:
+          pattern: Filescape-*
+          merge-multiple: true
+          path: dist
+
+      - uses: actions/setup-node@v4
+        if: steps.ready.outputs.ok
+        with:
+          node-version: 22
+
+      # The licence Worker is Rust compiled to WebAssembly (licensing/worker/build.sh).
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.ready.outputs.ok
+        with:
+          targets: wasm32-unknown-unknown
+          components: llvm-tools
+
+      - uses: Swatinem/rust-cache@v2
+        if: steps.ready.outputs.ok
+        with:
+          workspaces: licensing/worker
+
+      - uses: taiki-e/install-action@v2
+        if: steps.ready.outputs.ok
+        with:
+          tool: worker-build
+
+      - name: Publish
+        if: steps.ready.outputs.ok
+        shell: bash
+        run: packaging/publish.sh dist "$VERSION" 2>&1 | tee publish.log
+
+      - name: Summary
+        if: always() && steps.ready.outputs.ok
+        run: |
+          { echo '```'; grep -E '^(==>|  )' publish.log || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

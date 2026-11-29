@@ -47,11 +47,10 @@ done
 install -d "$root/usr/share/metainfo"
 sed -e "s/@VERSION@/$version/" -e "s/@DATE@/$date/" "$here/app.filescape.Filescape.metainfo.xml" \
   > "$root/usr/share/metainfo/app.filescape.Filescape.metainfo.xml"
-install -Dm644 "$repo/README.md" "$root/usr/share/doc/filescape/README.md"
 
 # ---------- tar.gz (unchanged from before: a folder with the program in it) ----------
 mkdir "$work/filescape"
-cp "$bin" "$repo/README.md" "$repo/packaging/filescape.desktop" "$repo/packaging/filescape.png" "$work/filescape/"
+cp "$bin" "$repo/packaging/filescape.desktop" "$repo/packaging/filescape.png" "$work/filescape/"
 cp -a "$engine"/. "$work/filescape/"
 tar -C "$work" --owner=0 --group=0 -czf "$out/Filescape-linux.tar.gz" filescape
 
@@ -127,7 +126,6 @@ cp -a $root/. %{buildroot}/
 /usr/share/applications/filescape.desktop
 /usr/share/icons/hicolor/*/apps/filescape.*
 /usr/share/metainfo/app.filescape.Filescape.metainfo.xml
-%doc /usr/share/doc/filescape/README.md
 SPEC
 rpmbuild -bb --quiet --target x86_64 \
   --define "_topdir $work/rpm" \

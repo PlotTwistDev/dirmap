@@ -229,6 +229,11 @@ pub fn transfer_with(sources: &[PathBuf], dest_dir: &Path, copy: bool, ask: &mut
         let total = sources.iter().map(|s| bytes_in(s, ctl)).sum();
         ctl.bytes_total.store(total, Ordering::Relaxed);
         ctl.counting.store(false, Ordering::Relaxed);
+        // Say so before starting rather than stopping half way with a full drive.
+        if let Some(short) = short_of_space(dest_dir, total) {
+            out.errors.push(short);
+            return out;
+        }
     }
     for s in sources {
         if out.stopped || !ctl.go_on() {
@@ -241,6 +246,36 @@ pub fn transfer_with(sources: &[PathBuf], dest_dir: &Path, copy: bool, ask: &mut
         ctl.items_done.fetch_add(1, Ordering::Relaxed);
     }
     out
+}
+
+/// "Not enough space…" when copying `bytes` into `dest_dir` won't fit on its drive (this
+/// computer's drives only; a server says so itself).
+fn short_of_space(dest_dir: &Path, bytes: u64) -> Option<String> {
+    if remote::is_remote(dest_dir) || archive::inside(dest_dir) {
+        return None;
+    }
+    let free = crate::drives::free_at(dest_dir)?;
+    (bytes > free).then(|| {
+        let name = dest_dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| crate::fsys::PathShow::shown(dest_dir));
+        format!("Not enough space for this in {name}: it needs {}, and the drive has {} free. Nothing was copied.", crate::scan::human(bytes), crate::scan::human(free))
+    })
+}
+
+/// Why a file operation failed, in words: the specific reason where there is one.
+pub fn why(e: &io::Error) -> String {
+    use io::ErrorKind::*;
+    match e.kind() {
+        PermissionDenied => "you don't have permission".into(),
+        StorageFull | QuotaExceeded => "the drive is full".into(),
+        ReadOnlyFilesystem => "the drive is read-only".into(),
+        NotFound => "it isn't there any more".into(),
+        FileTooLarge => "it's too big for the drive's format (FAT32 drives hold files up to 4 GB)".into(),
+        InvalidFilename => "its name isn't allowed on that drive".into(),
+        NetworkUnreachable | HostUnreachable | NetworkDown | NotConnected | ConnectionReset | ConnectionAborted | TimedOut | StaleNetworkFileHandle => {
+            "the network location isn't available".into()
+        }
+        _ => e.to_string(),
+    }
 }
 
 /// Put one item into `dest_dir`. Returns where it ended up.
@@ -325,7 +360,7 @@ fn place(src: &Path, dest_dir: &Path, copy: bool, ask: &mut dyn FnMut(&Clash) ->
             let entries = match listed {
                 Ok(v) => v,
                 Err(e) => {
-                    out.errors.push(format!("Couldn't read {name}: {e}"));
+                    out.errors.push(format!("Couldn't read {name}: {}", why(&e)));
                     return None;
                 }
             };
@@ -365,7 +400,7 @@ fn put(src: &Path, to: &Path, copy: bool, out: &mut Outcome, ctl: &Ctl) -> Optio
         copy_tree(src, to, ctl).map_err(|e| {
             // A stopped copy leaves nothing half-made behind.
             let _ = actions::delete(to);
-            if e.kind() == io::ErrorKind::Interrupted { String::new() } else { format!("Couldn't copy {name}: {e}") }
+            if e.kind() == io::ErrorKind::Interrupted { String::new() } else { format!("Couldn't copy {name}: {}", why(&e)) }
         })
     } else {
         move_with(src, to, ctl)
@@ -415,11 +450,11 @@ fn move_with(from: &Path, to: &Path, ctl: &Ctl) -> Result<(), String> {
             ctl.bytes_total.fetch_add(bytes_in(from, ctl), Ordering::Relaxed);
             if let Err(e) = copy_tree(from, to, ctl) {
                 let _ = actions::delete(to);
-                return Err(if e.kind() == io::ErrorKind::Interrupted { String::new() } else { format!("Couldn't move {name}: {e}") });
+                return Err(if e.kind() == io::ErrorKind::Interrupted { String::new() } else { format!("Couldn't move {name}: {}", why(&e)) });
             }
-            actions::delete(from).map_err(|e| format!("Moved {name}, but couldn't remove the original: {e}"))
+            actions::delete(from).map_err(|e| format!("Moved {name}, but couldn't remove the original: {}", why(&e)))
         }
-        Err(e) => Err(format!("Couldn't move {name}: {e}")),
+        Err(e) => Err(format!("Couldn't move {name}: {}", why(&e))),
     }
 }
 
@@ -538,6 +573,14 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn reasons_are_plain() {
+        assert_eq!(why(&io::Error::from(io::ErrorKind::PermissionDenied)), "you don't have permission");
+        assert_eq!(why(&io::Error::from(io::ErrorKind::StorageFull)), "the drive is full");
+        assert!(short_of_space(Path::new("/"), u64::MAX).is_some_and(|s| s.starts_with("Not enough space")));
+        assert!(short_of_space(Path::new("/"), 1).is_none());
     }
 
     #[test]

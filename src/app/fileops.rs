@@ -4,7 +4,7 @@
 
 use crate::fsys::PathShow;
 use super::browser::Clip;
-use super::dnd::{self, DragItems, DropOp};
+use super::dnd::{self, DropOp};
 use super::*;
 use crate::fsys::history::Location;
 use crate::actions;
@@ -239,20 +239,6 @@ impl App {
             NewPick::User(t) => self.files_new_from(dir, t),
             NewPick::OpenFolder => self.open_templates_folder(),
         }
-    }
-
-    /// A folder (row, tab, crumb, sidebar entry) that takes dropped items: an outline and the
-    /// label by the pointer while something hovers it, and the drop when it's let go.
-    pub(super) fn folder_drop(&mut self, ui: &egui::Ui, resp: &egui::Response, dest: &Path) -> Option<Drop> {
-        let items = resp.dnd_hover_payload::<DragItems>()?;
-        let op = dnd::op_for(&items.0, dest, ui.input(|i| i.modifiers), &self.drives);
-        let (text, bad) = dnd::drop_text(&items.0, dest, op);
-        let pal = style::pal(ui);
-        ui.painter().rect_stroke(resp.rect.shrink(1.0), style::RADIUS as f32, Stroke::new(1.5, if bad { pal.weak } else { pal.accent }), egui::StrokeKind::Inside);
-        dnd::pointer_label(ui.ctx(), &text, bad);
-        self.files.drop_claimed = true;
-        let dropped = resp.dnd_release_payload::<DragItems>()?;
-        (!bad).then(|| (dropped.0.clone(), dest.to_path_buf(), op))
     }
 }
 

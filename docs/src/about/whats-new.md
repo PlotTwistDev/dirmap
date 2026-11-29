@@ -1,5 +1,270 @@
 # What's new
 
+## Next version
+
+Not released yet.
+
+### Drag and drop
+
+- Dragging files shows a card by the pointer: thumbnails or icons of up to three of the items in
+  a stack, how many there are, their total size when it's known, and what a drop will do, such as
+  **Move 5 items to Documents** or **Upload 8 files to nas**. Move is blue, Copy green, server
+  transfers violet. The card changes as soon as you press or let go of the keys that switch
+  between moving and copying.
+- The folder, tab or path part under the pointer gets an outline and tint in the same colour,
+  gliding from one to the next, without moving anything in the list.
+- When a drop can't go somewhere, the card says why: **Already in this folder**, **Cannot move a
+  folder into itself**, **Destination is read-only** (archives, or folders you can't change).
+- Storage Analysis' file manager uses the same card and rules as Files.
+- **Escape** cancels a drag.
+- Hold dragged items over a folder, a part of the path or a sidebar place and it opens after a
+  moment, with a ring filling on the card while you wait, so you can reach a folder deep down
+  without letting go. Tabs show the same ring before they switch.
+- The card lifts into place as you pick items up, its stack fans out, it glides into the folder
+  you drop on and fades away if you cancel. The highlight slides from one folder to the next.
+  None of this happens when your system is set to reduce motion (Reduce motion on macOS, Show
+  animations off on Windows, animations off in GNOME).
+- After a drop, the status bar says what really happened once the work is done: **Moved 5 items to
+  Documents**, **Copied 3 of 5 items to Backup** with what was skipped or went wrong, and Undo
+  where it can be undone. A copy that won't fit is refused before it starts (**Not enough space
+  for this in Backup: it needs 12 GB, and the drive has 3 GB free**). Errors give the reason in
+  words: no permission, the drive is full or read-only, a file too big for a FAT32 drive, a
+  network location that isn't available.
+- Lists, the Icons view, columns and the sidebar scroll when you drag items near their top or
+  bottom edge.
+- In Storage Analysis, drag a selected tile on the treemap, or a selected segment on the
+  sunburst, to move or copy it into another folder there, into the file manager or onto a
+  sidebar place. Items dragged from the file manager can be dropped onto the treemap and
+  sunburst too: the folder under the pointer gets the outline. Dragging anything that isn't
+  selected still pans the map.
+- **Settings > General > Appearance > Drag and drop**: Enhanced (the card), Minimal (one line) or
+  System (the system's pointer shapes).
+
+## Version 0.4.0
+
+Released 29 November 2026.
+
+### A Windows installer
+
+- Windows has an installer, `Filescape-windows-setup.exe`. It installs Filescape just for you, with
+  no administrator password, adds it to the Start menu and removes it from **Settings > Apps**;
+  running a newer setup replaces the old version in place. `/ALLUSERS` installs it for everyone.
+  The zip is still there as a portable copy that runs from any folder. See
+  [Installation and first launch](../getting-started/installation.md).
+
+### Previous and next file in every preview
+
+- Quick Look and the preview pane, in Files and Storage Analysis, have **◀** and **▶** with a
+  counter such as **24 of 430 files**, to go through a folder one file at a time. Click the counter
+  to go through all files, files with a preview, the same kind, the same extension or only the
+  selected files. A picture's zoom and a 3D model's angle carry over. Quick Look opened from the
+  map now steps through files too. See
+  [Previous and next file](../views/file-manager.md#previous-and-next-file).
+
+### Auditioning sounds
+
+- A new sound preview: the waveform with loop regions and cue points, elapsed and total time,
+  transport buttons and a volume that's remembered.
+- **Auto-Audition** (off until you turn it on) plays each sound as it's selected, so you can go
+  down a folder of samples with the arrow keys; videos can do the same. Only the file you stop on
+  plays, and sounds only in the cloud are never played.
+- **When a sound ends**: **Play All**, **Loop Folder** or **Shuffle**. Numbered sound sets can be
+  opened up and auditioned one by one.
+- In Quick Look, **Space** or **K** plays and pauses a sound or video, and **Shift+←**/**→** jump
+  five seconds. See [Auditioning sounds](../views/file-manager.md#auditioning-sounds).
+- Sounds and videos play on their own treemap tiles, and **Follow Selection** pans the map to the
+  file you step to. See
+  [Playing sounds and videos on a tile](../views/treemap.md#playing-sounds-and-videos-on-a-tile).
+
+### The map keeps your place
+
+- When the window or a pane changes size, the treemap keeps the item you were looking at in the
+  same place instead of showing an unrelated part of the new layout, and Back and Forward find
+  it again. **Lock Focus** pins an item so it stays in view whenever the map changes shape. See
+  [Lock Focus and the focus actions](../views/treemap-navigation.md#lock-focus-and-the-focus-actions).
+
+### Select with a box
+
+- Drag a box from empty space in the Files list, icon grid or columns to select the items it
+  touches. **Shift** adds to the selection, **Ctrl** (**⌘** on a Mac) flips items in or out, and
+  **Escape** puts the old selection back.
+
+### Swift modules
+
+- `.swiftmodule` folders and `.swiftinterface` files show their platform, deployment target,
+  architectures and Swift version, with the API as a searchable outline or as the interface in
+  Swift colours. A prebuilt module in Xcode's toolchain finds the SDK interface it came from.
+
+### Files known by what's inside
+
+- A file whose name says one thing and whose contents say another is now previewed as what it
+  really is. On a Mac, `.exs` files are often Logic sampler instruments rather than Elixir code,
+  `.mts` files TypeScript rather than video, `.hdr` files XML rather than HDR pictures and `.tex`
+  files RealityKit textures (TIFF pictures) rather than LaTeX.
+- Text files with names Filescape doesn't know (property lists, `.strings` tables, `.tbd` stubs,
+  `.pyi` and shader files) now show their first lines on map tiles too, not just in the preview pane.
+- Files nothing can read show their **Bytes** in the preview pane and Quick Look: the first 64 KB as
+  offsets, hexadecimal and characters, with **Text inside** listing the readable text found in them.
+  See [Quick Look and the preview pane](../views/file-manager.md#quick-look-and-the-preview-pane).
+
+### Web fonts
+
+- WOFF and WOFF2 web fonts (`.woff`, `.woff2`) now show a specimen like any other font, in the
+  preview, Icons view and on map tiles. The details say how small the web font is packed compared
+  with the font inside it.
+
+### Colour LUTs
+
+- Colour look-up tables now preview like Apple's `.scube` colour cubes: a test picture before and
+  after, slices through the cube, and **Export as .cube**. Read: Adobe and DaVinci Resolve `.cube`
+  (3D and 1D), Autodesk `.3dl`, Sony Imageworks `.spi1d` and `.spi3d`, Cinespace `.csp`, the
+  16-bit `.3dlut` cubes that camera makers' log-to-video conversions ship as, and Apple's
+  compressed `.zcube` cubes. The details give the format, size, precision and input and output
+  ranges. A 1D LUT is shown as the cube it makes.
+
+### Property lists, JSON and strings tables
+
+- Property lists (XML and binary), `.stringsdict` files, JSON and XML now open as a **Tree** of keys
+  and values to fold open, with **Text** a click away. Binary property lists, which showed nothing
+  before, also show their keys and values on map tiles.
+- Apple strings tables (`.strings`) show as a table of keys and translations, and `.loctable` files,
+  which hold every language at once, as a table per language.
+
+### Colour profiles and palettes
+
+- ICC colour profiles (`.icc`, `.icm`) show their gamut: the profile's primaries drawn over the
+  colours the eye can see, beside sRGB's for comparison, with its tone curves underneath. The
+  details give the profile's name, kind, white point, how much larger or smaller than sRGB it is,
+  its curve and version. Profiles built only from lookup tables (most printer profiles) show their
+  details and curves.
+- Colour palettes show their swatches, one to a row with the colour's name and value; click a row
+  to copy its hex value. Map tiles show the swatches as a grid. Read: Mac colour lists (`.clr`),
+  Adobe Swatch Exchange (`.ase`), Photoshop swatches (`.aco`) and colour tables (`.act`), GIMP
+  palettes (`.gpl`) and Xcode colour themes (`.xccolortheme`). CMYK and Lab swatches are shown
+  converted to screen colours, without a colour profile, so they are close rather than exact.
+
+### Shaders
+
+- Shader files have their own preview: a **Shader** tab says which language and stage a shader is
+  (GLSL, WGSL, HLSL, Metal, OSL, MDL and more), whether it could run on its own or needs a mesh,
+  pictures, its app or missing files, the parameters it takes, what it includes and what it
+  probably does, marking guesses as guesses. **Source** shows it in syntax colours, now for HLSL,
+  Metal and OSL too. Compiled shaders (SPIR-V, Metal libraries, DirectX bytecode) show what their
+  header says. Nothing is compiled or run. See [Previews](../views/file-manager.md).
+- Map tiles of shaders show their language and stage, and Ask AI suggests shader questions
+  (**What does this shader do?**, **Is it self-contained?**) with what Filescape read from it.
+
+### Page through documents on the map
+
+- A PDF's tile on the treemap now has its own page arrows and counter: point at it (or select it)
+  and click **‹** **›**, press **←** **→**, hold **Shift** and turn the wheel, or click the counter
+  to type a page. Each tile keeps its own page, so several documents can be compared side by side,
+  and the pages stay put while you zoom, pan, resize or switch between Files and Storage
+  Analysis. Pages are drawn at the size the tile is shown, sharp enough to read when you zoom in.
+  See [Turning pages on a tile](../views/treemap.md#turning-pages-on-a-tile).
+- Pages turn on the tiles of multi-page TIFFs and comic books (`.cbz`, which now show their
+  first page on tiles and in Icons view too), and sheets and slides turn on spreadsheet and
+  presentation tiles, shown as text.
+- A document tile's **⋯** menu shows its page in the preview pane, keeps the tile and the pane
+  in step if you like (off by default, so they can show different pages), goes back to the first
+  page, opens the file or Quick Looks it at that page.
+
+### Colour cubes
+
+- Apple Core Image colour cubes (`.scube`), the look-up tables behind effects such as Noir,
+  Chrome and Instant, preview as a test picture before and after, with slices through the cube,
+  and **Export as .cube** saves one as a standard LUT for video and photo apps. See
+  [Quick Look and the preview pane](../views/file-manager.md#quick-look-and-the-preview-pane).
+
+### Charts of numbers
+
+- NumPy arrays (`.npy`, `.npz`), MATLAB files (`.mat`), netCDF files (`.nc`) and Weka tables
+  (`.arff`) preview as a chart: a line for a series, a heat map for a grid, with the range, mean
+  and missing values in the details. Point at the chart to read the values. **Contents** lists
+  an archive's arrays or a file's variables with their types and sizes. Arrays of Python objects
+  are never unpickled, and MATLAB 7.3 and netCDF-4 files (which are HDF5) are named but not read.
+- CSV files and spreadsheets with columns of numbers get a **Chart** beside the table, one line
+  per column, and plain text files that are tables of numbers open on a chart. See
+  [Quick Look and the preview pane](../views/file-manager.md#quick-look-and-the-preview-pane).
+
+### Textures, icons and asset catalogs
+
+- GPU textures preview as pictures: DDS, KTX, KTX2, ASTC and PVR files, compressed with BC1 to
+  BC7, ETC1, ETC2, EAC, ASTC or PVRTC, or uncompressed. The largest picture is shown (the
+  first mipmap level, face and layer), and the details give the compression, mipmaps and faces.
+- Apple icon files (`.icns`) show their largest picture, with every size they hold, and Xcode
+  asset catalogs (`.xcassets` folders) show a grid of their images, app icons and colours.
+
+### Instruments, tunings and haptics
+
+- SFZ sampler instruments show a key map: which sample plays on which keys and velocities, on a
+  keyboard, with samples that aren't next to the file outlined in red.
+- Scala tunings (`.scl`) chart how far each note is from equal steps, with a table of degrees.
+- Apple haptic patterns (`.ahap`) draw their intensity and sharpness over time.
+- Audio Unit presets (`.aupreset`) open as a tree and say which plug-in they're for.
+- Core Audio (`.caf`), ringtone (`.m4r`), AIFF-C (`.aifc`) and Sun/NeXT (`.au`, `.snd`) sound files
+  join the sound preview.
+
+### Programs and AI models
+
+- Programs and libraries show what they're built for and what they use, read from the file
+  without running it: Mac programs and libraries (including universal ones, with each
+  architecture), Linux programs, libraries and kernel modules, and Windows DLLs and drivers. The
+  details give the processor, the oldest system it runs on, the libraries it needs and whether
+  it's signed; the preview lists the libraries, sections and, for a DLL, what it exports. Files
+  with no extension are recognised by their first bytes.
+- WebAssembly modules (`.wasm`) list their imports and exports, with the language they were
+  written in where the module says. Electron app archives (`.asar`) show their files as a tree.
+- AI model files open in the preview pane as well as AI Models: GGUF and safetensors show their
+  details and metadata, what their weights are stored as, and every tensor in a tree by name.
+  ONNX and Core ML models (`.onnx`, `.mlmodel`, `.mlpackage`) show their inputs and outputs and
+  count the operations they use. The weights are never loaded.
+
+### Scenes and materials
+
+- USD scenes (`.usda`, and text `.usd`) open as a **Tree** of their prims, from the top of the
+  scene down, with each prim's type and properties, variant sets, and the files the scene uses
+  (marked when missing). The details give the default prim, up axis, units, frames, how many
+  prims of each type and how many materials. The text is a click away.
+- USDZ packages list their files, and show their scene when it's stored as text. Binary USD
+  files are named with their version but not read yet.
+- MaterialX documents (`.mtlx`) show each material traced back through its shader to the nodes
+  and textures that feed it, with node graphs and node definitions, and the textures it uses
+  marked when missing. Includes aren't followed and nothing is compiled.
+- RealityKit materials (`.rematerial`) open as a tree, and the details say which definition they
+  build on and how many constants, colours and textures they set.
+
+### Drawing shaders
+
+- A shader's preview has a **Rendered** tab and a **Render Shader** button: GLSL (including
+  WebGL, glslCanvas and ShaderToy-style shaders) and WGSL fragment shaders are drawn on the
+  graphics chip in a separate helper, only when you click. Procedural shaders show as a flat
+  picture, filters on a reference picture, and anything can be seen in **3D** on a shader ball
+  under studio lights. Inputs the shader's app would supply (time, resolution, audio levels,
+  textures) get reference values, and the preview says which: **Adapted preview**.
+- The **Overview** tab now has **Diagnostics**: whether the shader compiles, with problems at
+  the line of your file where they are, and whether and how it can be drawn.
+- Map tiles of shaders have their own **Render Shader** button while you point at them, and
+  keep the picture afterwards, without running the shader again, until the shader or a file it
+  includes changes. Shaders are never run while scanning or browsing.
+- Once a shader is drawn, its **3D** view can be turned by dragging, moved with a right-drag or
+  Shift-drag, and zoomed with the wheel; double-click or **Reset** puts it back. Show it on a
+  sphere, bevelled cube, torus, plane, cylinder or head as well as the shader ball, lit as
+  **Studio**, **Outdoor**, **Neutral** or **High contrast**. The object, view and light stay
+  the same as you go from shader to shader, so they're easy to compare.
+- Shaders that move have **Play** and a time slider. They only play when you press it, and
+  stop when you look at another file or switch away from Filescape.
+- **Parameters**: a drawn shader's own inputs (a speed, a colour, an amount) get sliders and
+  colour pickers under the picture, using the ranges the file gives where it gives them, and the
+  picture follows as you change them. **Reset parameters** puts the file's values back; nothing
+  is saved to the file.
+- Vertex shaders (GLSL `.vert` and WGSL with a vertex stage) are drawn too: they move the
+  reference object, which is finely divided so the movement shows, and the surface is shown in
+  clay (or with the shader's own fragment stage). Matrices are filled from the 3D view's camera
+  by their names (`projectionMatrix`, `modelViewMatrix`, `mvp`), so turning and zooming work.
+- **Wireframe** shows the object's mesh over the shader, moving with it.
+- Shaders that are see-through in places are shown over a checkerboard.
+
 ## Version 0.3.0
 
 Released 28 November 2026.

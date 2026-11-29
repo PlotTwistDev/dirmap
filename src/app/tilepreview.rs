@@ -47,6 +47,25 @@ pub(super) struct TilePreviews {
     hover_video: Option<HoverVideo>,
     /// A video tile the pointer has just come to rest on, and since when.
     hover_wait: Option<(PathBuf, Instant)>,
+    /// Pages turned on document tiles (see `tilepages.rs`).
+    pub(super) pages: super::tilepages::TilePages,
+    /// Play buttons and seek bars on sound and video tiles, being drawn this frame and as drawn
+    /// last frame (for the map's clicks).
+    pub(super) media: Vec<super::tilemedia::MCtl>,
+    pub(super) media_last: Vec<super::tilemedia::MCtl>,
+}
+
+impl TilePreviews {
+    /// A picture of a file one of the tile caches already holds (sharp first).
+    pub(super) fn any_tex(&self, path: &std::path::Path) -> Option<egui::TextureHandle> {
+        self.sharp.any_tex(path).or_else(|| self.small.any_tex(path))
+    }
+
+    /// Stop the silent video under the pointer (the preview player takes over).
+    pub(super) fn drop_hover_video(&mut self) {
+        self.hover_video = None;
+        self.hover_wait = None;
+    }
 }
 
 struct HoverVideo {
@@ -69,13 +88,17 @@ impl Default for TilePreviews {
             checker: None,
             hover_video: None,
             hover_wait: None,
+            pages: Default::default(),
+            media: Vec::new(),
+            media_last: Vec::new(),
         }
     }
 }
 
 /// Whether a tile for this file can show what's in it.
 pub(super) fn previewable(name: &str) -> bool {
-    thumbs::wants_thumb(name) || thumbs::text_kind(name).is_some()
+    // A name the registry doesn't know may still be text: the worker looks at its contents.
+    thumbs::wants_thumb(name) || thumbs::text_kind(name).is_some() || (crate::formats::by_name(name).is_none() && !crate::formats::never_text(name))
 }
 
 /// Whether reading this file is safe while zooming: its data is on this computer.
@@ -103,11 +126,17 @@ impl App {
         let ctx = painter.ctx().clone();
         self.tile_prev.small.poll(&ctx);
         self.tile_prev.sharp.poll(&ctx);
+        self.tile_prev.pages.poll(&ctx);
+        self.tile_prev.media_last = std::mem::take(&mut self.tile_prev.media);
         if !self.settings.tile_previews || self.map.in_transition() {
             self.tile_prev.hover_video = None;
             self.tile_prev.hover_wait = None;
+            self.tile_prev.pages.flush();
             return shown;
         }
+        let mut rested_seen = false;
+        // Document tiles drawn this frame (the page-number box closes if its tile goes).
+        let mut docs_drawn = HashSet::new();
         let mut hover_seen = false;
         let Some(zroot) = tree.at(root) else { return shown };
         let tiles: Vec<(Rect, Vec<u32>, f32)> = self
@@ -140,6 +169,36 @@ impl App {
             let path = self.full_path(&abs);
             let stamp = thumbs::stamp(n.logical, n.modified);
             let big = r.width().max(r.height()) * ppp > SHARP_FROM;
+            // A document you can page through: its own page, drawn at the size the tile needs,
+            // once it's being looked at (pointed at for a moment, selected, or turned already)
+            // or is shown bigger than the sharp picture.
+            let pageable = crate::pages::unit_of(&n.name).is_some();
+            let is_hover = hover == Some(&rel[..]);
+            let is_sel = self.selected.as_deref() == Some(&abs[..]);
+            let mut doc = None;
+            let mut page_pic = None;
+            if pageable {
+                let tp = &mut self.tile_prev.pages;
+                let page = tp.page(&path);
+                let long = r.width().max(r.height()) * ppp;
+                let rested = is_hover && tp.rested(&path, now);
+                rested_seen |= is_hover;
+                // A sheet's or slide's text is cheap: once a document is known to have several,
+                // its tile shows just the one on show, never the text of them all run together.
+                let several_text = tp.count(&path).is_some_and(|(c, u)| c > 1 && u.is_text());
+                let looked = is_sel || page > 0 || tp.lingers(&path) || rested || several_text;
+                let needs_sharp = long > SHARP as f32 * 1.15 && !crate::pages::unit_of(&n.name).is_some_and(|u| u.is_text());
+                if looked || needs_sharp {
+                    doc = tp.want_doc(&path, stamp);
+                }
+                if looked || page > 0 || needs_sharp {
+                    page_pic = tp.picture(&path, stamp, page, long, looked).map(|v| match v {
+                        super::tilepages::View::Tex(t) => Got::Tex(t.id(), t.size_vec2()),
+                        super::tilepages::View::Text(t) => Got::Text(t),
+                    });
+                }
+                docs_drawn.insert(path.clone());
+            }
             let tp = &mut self.tile_prev;
             let got = {
                 let pick = |p: &Pic| match p {
@@ -157,7 +216,7 @@ impl App {
                     tp.small.pic(&path, stamp, n.logical).map(pick).or_else(|| tp.sharp.ready(&path, stamp).map(pick).filter(|_| sharpens))
                 }
             };
-            let Some(got) = got else { continue };
+            let Some(got) = page_pic.or(got) else { continue };
             let badge = tp.sharp.badge(&path).or_else(|| tp.small.badge(&path));
             let born = {
                 let e = tp.born.entry(path.clone()).or_insert((now, now));
@@ -178,10 +237,19 @@ impl App {
                 continue;
             }
             let p = painter.with_clip_rect(clip);
-            let pdf = crate::media::media_of(&n.name) == Some(crate::media::Media::Pdf);
+            // Pages are shown whole on a dark backdrop: PDFs, and other documents of several pages
+            // (a single-page TIFF stays a picture filling its tile).
+            let pdf = crate::media::media_of(&n.name) == Some(crate::media::Media::Pdf) || (pageable && self.tile_prev.pages.count(&path).is_some_and(|c| c.0 > 1));
             // The video under the pointer plays on its tile, silently, round and round.
             let mut got = got;
-            if hover == Some(&rel[..]) && alpha > 0.9 && crate::media::media_of(&n.name) == Some(crate::media::Media::Video) && crate::video::supported() {
+            let is_picture = matches!(got, Got::Tex(..));
+            let media = crate::media::media_of(&n.name);
+            let is_video = media == Some(crate::media::Media::Video);
+            // A video started from its tile (or the preview) plays here, with its sound.
+            let preview_video = if is_video { self.tile_video_frame(&ctx, &path) } else { None };
+            if let Some((id, size)) = preview_video {
+                got = Got::Tex(id, size);
+            } else if hover == Some(&rel[..]) && alpha > 0.9 && is_video && crate::video::supported() {
                 hover_seen = true;
                 if let Some(frame) = self.hover_video_frame(&ctx, &path, now) {
                     got = frame;
@@ -253,12 +321,32 @@ impl App {
                 p.galley(pill.min + vec2(6.0, 3.0), galley, Color32::WHITE);
             }
             // The name on a dark strip along the bottom.
+            let mut strip_top = inner.bottom();
             if inner.height() >= 60.0 {
                 let font = FontId::proportional((r.width() / 22.0).clamp(11.0, 14.0));
                 let strip = Rect::from_min_max(pos2(inner.left(), inner.bottom() - font.size - 8.0), inner.max);
+                strip_top = strip.top();
                 p.rect_filled(strip, 0.0, Color32::from_black_alpha((165.0 * alpha) as u8));
                 let text = format!("{}  ·  {}", n.name, scan::human(n.size));
                 p.text(pos2(strip.left() + 6.0, strip.center().y), Align2::LEFT_CENTER, text, font, Color32::from_white_alpha(240).gamma_multiply(alpha));
+            }
+            // Sounds and videos: play / pause, and where it's at.
+            if media == Some(crate::media::Media::Audio) || is_video {
+                self.draw_tile_media(&p, inner, strip_top, &abs, &path, is_video, alpha);
+            }
+            // A document of more than one page: its counter, and arrows while it's looked at.
+            let known = doc.or_else(|| self.tile_prev.pages.count(&path).filter(|_| pageable));
+            if let Some((count, unit)) = known.filter(|k| k.0 > 1 && alpha > 0.5) {
+                let show = is_hover || is_sel || self.tile_prev.pages.lingers(&path) || self.tile_prev.pages.menu.as_ref().is_some_and(|m| m.0 == path);
+                self.tile_prev.pages.draw_controls(&p, inner, strip_top, &path, &abs, count, unit, show, alpha);
+            }
+            // A shader that can be drawn: Render Shader on the tile while it's looked at.
+            if alpha > 0.5 && inner.width() >= 80.0 && inner.height() >= 60.0 && self.tile_prev.small.renders(&path) {
+                let running = crate::shaderrun::job(&path) == Some(crate::shaderrun::Job::Running);
+                if is_hover || is_sel || running {
+                    let drawn = is_picture;
+                    self.tile_prev.pages.shader_control(&p, inner, &path, &abs, running, drawn, alpha);
+                }
             }
             if alpha > 0.35 {
                 shown.insert(rel);
@@ -272,10 +360,42 @@ impl App {
         tp.born.retain(|_, (_, last)| now.duration_since(*last).as_secs_f32() < KEEP);
         tp.small.flush();
         tp.sharp.flush();
+        if !rested_seen {
+            tp.pages.no_rest();
+        }
+        tp.pages.jump_box(&ctx, &docs_drawn);
+        let picked = tp.pages.menu_box(&ctx, &docs_drawn);
+        let selected = self.selected.as_ref().map(|abs| self.full_path(abs));
+        self.tile_prev.pages.keep_in_step(&ctx, selected.as_deref());
+        if let Some((pick, path, abs)) = picked {
+            self.tile_page_pick(&ctx, pick, &path, abs);
+        }
+        self.tile_prev.pages.flush();
         if fading {
             ctx.request_repaint();
         }
         shown
+    }
+
+    /// Do what was picked on a document tile's menu.
+    fn tile_page_pick(&mut self, ctx: &egui::Context, pick: super::tilepages::Pick, path: &Path, abs: Vec<u32>) {
+        use super::tilepages::Pick;
+        let page = self.tile_prev.pages.page(path);
+        match pick {
+            Pick::Open => self.open_default(path.to_path_buf(), false, None),
+            Pick::ShowInPane | Pick::QuickLook => {
+                // Selected, so the pane (or Quick Look) shows it, at the tile's page.
+                self.tile_prev.pages.pending_select = Some(abs);
+                if !self.map_in_dock {
+                    self.files.prefs.map_preview = true;
+                }
+                super::preview::pane_goto(ctx, path, page);
+                if pick == Pick::QuickLook {
+                    self.files.look.open = true;
+                    self.files.look.from_map = true;
+                }
+            }
+        }
     }
 
     /// The newest picture of the video playing under the pointer, starting it once the pointer
@@ -378,6 +498,9 @@ impl App {
         };
         let Some(n) = tree.at(&sel) else { return };
         let Some((path, e)) = self.map_target() else { return };
+        if !e.is_dir {
+            ui.horizontal(|ui| self.browse_bar(ui, super::browse::Src::Map, "⏶ / ⏷"));
+        }
         let w = ui.available_width();
         let is_app = crate::apps::own_icon(e.bundle) && !crate::fsys::remote::is_remote(&path);
         let app_info = if is_app { self.files.app_info.get(ui.ctx(), &path, e.modified) } else { None };
@@ -389,13 +512,14 @@ impl App {
         } else if n.is_dir {
             let (r, _) = ui.allocate_exact_size(vec2(w, 96.0), Sense::hover());
             self.icons.paint(ui, Rect::from_center_size(r.center(), vec2(64.0, 64.0)), true, "", Color32::GRAY);
-        } else if crate::fsys::remote::is_remote(&path) && !previewable(&n.name) {
+        } else if crate::fsys::remote::is_remote(&path) && !(thumbs::wants_thumb(&n.name) || thumbs::text_kind(&n.name).is_some()) {
             // Nothing worth fetching from a server.
         } else {
             // The facts' height as last drawn (they're drawn after the preview).
             let facts = ui.data(|d| d.get_temp::<f32>(egui::Id::new("map-preview-facts"))).unwrap_or(220.0);
             let above = ui.cursor().top() - ui.max_rect().top();
             let h = (tall - above - facts - 10.0).max(tall * 0.45).max(120.0);
+            self.browse.src = Some(super::browse::Src::Map);
             self.preview_body(ui, &path, &e, vec2(w, h));
         }
         let facts_top = ui.cursor().top();
@@ -635,6 +759,10 @@ mod tests {
         assert!(previewable("letter.docx"));
         assert!(previewable("essay.odt"));
         assert!(!previewable("app.exe"));
+        // Names the registry doesn't know may be text inside (a property list, a .strings table).
+        assert!(previewable("Info.plist"));
+        assert!(previewable("Localizable.strings"));
+        assert!(!previewable("libfoo.dylib"));
         assert!(!previewable("icon.svg") || thumbs::wants_thumb("icon.svg"));
     }
 

@@ -125,19 +125,19 @@ pub(super) struct Clip {
 
 /// What's being dragged.
 /// What's being dragged: the paths, and which of them are folders.
-pub(super) struct DragItems(pub Vec<PathBuf>, pub Vec<bool>);
+pub(super) struct DragItems(pub Vec<PathBuf>, pub Vec<bool>, pub Option<u64>);
 
 pub(super) struct Browser {
     tabs: Vec<Tab>,
     active: usize,
     /// The current folder, as a path in the tree on screen.
-    folder: Vec<u32>,
+    pub(super) folder: Vec<u32>,
     sort: SortKey,
     /// Opposite of the sort's natural direction.
     reversed: bool,
     /// Other items selected along with the selection, in `folder` (child indices). Empty when
     /// just one item is selected.
-    picked: BTreeSet<u32>,
+    pub(super) picked: BTreeSet<u32>,
     /// Items to select once they're in the tree (just pasted, moved or made).
     pick_later: Vec<PathBuf>,
     /// Where Shift-click selection ranges start.
@@ -287,6 +287,9 @@ pub(super) fn kind_for(name: &str, is_dir: bool) -> String {
     if crate::aepfile::is_project(name) {
         return "After Effects project".into();
     }
+    if ext.eq_ignore_ascii_case("scube") {
+        return "Colour cube (LUT)".into();
+    }
     let noun = match categories::of(name) {
         Category::Audio => "audio",
         Category::Video => "video",
@@ -402,7 +405,7 @@ struct Picks {
 }
 
 impl App {
-    fn browser_order(&mut self, tree: &Arc<Node>, folder: &[u32]) -> Arc<Vec<u32>> {
+    pub(super) fn browser_order(&mut self, tree: &Arc<Node>, folder: &[u32]) -> Arc<Vec<u32>> {
         let b = &mut self.browser;
         let key = (Arc::as_ptr(tree) as usize, b.sort, b.reversed);
         if key != b.order_key {
@@ -876,21 +879,13 @@ impl App {
             };
             let out = transfer::transfer_with(&sources, &dest, copy, &mut ask, &ctl);
             *rec.lock().unwrap() = out.steps;
-            let done = out.made.len();
-            let mut note = match (copy, done) {
-                (_, 0) => String::new(),
-                (true, 1) => format!("Copied to {}", dest.display()),
-                (false, 1) => format!("Moved to {}", dest.display()),
-                (true, n) => format!("Copied {n} items to {}", dest.display()),
-                (false, n) => format!("Moved {n} items to {}", dest.display()),
+            let note = outcome_note(copy, sources.len(), out.made.len(), out.skipped, out.stopped, &name);
+            // A partial result says what did get done before what went wrong.
+            let r = match (out.errors.is_empty(), note) {
+                (true, note) => Ok(note),
+                (false, Some(note)) if !out.made.is_empty() => Err(format!("{note} {}", out.errors.join(" "))),
+                (false, _) => Err(out.errors.join(" ")),
             };
-            if out.skipped > 0 {
-                note.push_str(&format!("{}{} skipped", if note.is_empty() { "" } else { "; " }, if out.skipped == 1 { "1 item".into() } else { format!("{} items", out.skipped) }));
-            }
-            if out.stopped {
-                note.push_str(if note.is_empty() { "Stopped" } else { "; stopped" });
-            }
-            let r = if out.errors.is_empty() { Ok((!note.is_empty()).then_some(note)) } else { Err(out.errors.join(" ")) };
             (r, out.touched, if here { out.made } else { Vec::new() })
         });
         if let Some(j) = &mut self.ops.job {
@@ -954,6 +949,7 @@ impl App {
 
     /// The file manager: tabs, the path bar and the chosen layout.
     pub(super) fn file_manager(&mut self, ui: &mut egui::Ui) {
+        self.files.drop_claimed = false;
         let Some(tree) = self.shown_tree() else { return };
         self.browser_sync(&tree);
         let rect = ui.max_rect();
@@ -1019,11 +1015,10 @@ impl App {
             if empty.clicked() {
                 self.browser.picked.clear();
             }
-            if picks.drop.is_none() {
-                if let Some(p) = empty.dnd_release_payload::<DragItems>() {
-                    let dest = self.full_path(&folder);
-                    let copy = dnd::op_for(&p.0, &dest, ui.input(|i| i.modifiers), &self.drives) == dnd::DropOp::Copy;
-                    picks.drop = Some((p.0.clone(), dest, copy));
+            if picks.drop.is_none() && !self.files.drop_claimed {
+                let dest = self.full_path(&folder);
+                if let Some((items, dest, op)) = self.folder_drop_as(ui, &empty, &dest, drag::Target::Background) {
+                    picks.drop = Some((items, dest, op == dnd::DropOp::Copy));
                 }
             }
             let footer = Rect::from_min_max(pos2(rect.left(), body.bottom()), pos2(rect.right(), body.bottom() + footer_h));
@@ -1031,7 +1026,6 @@ impl App {
             ui.allocate_rect(Rect::from_min_max(body.min, footer.max), Sense::hover());
         }
         self.browser.scroll_to_sel = false;
-        self.drag_preview(ui.ctx());
         self.apply_picks(picks, &order);
         if self.hover_status != prev_status {
             ui.ctx().request_repaint();
@@ -1060,7 +1054,10 @@ impl App {
         if let Some((p, m)) = picks.select {
             self.click_select(p, m, order);
         }
-        if let Some(p) = picks.go {
+        // A folder held under dragged items opened by itself.
+        if let Some(p) = self.drag.take_open().and_then(|d| self.tree_path_of(&d)) {
+            self.browse_to(p);
+        } else if let Some(p) = picks.go {
             self.browse_to(p);
         }
         if let Some(p) = picks.open {
@@ -1103,14 +1100,6 @@ impl App {
         }
     }
 
-    /// While dragging: what will happen, next to the pointer (when it's over a drop target).
-    fn drag_preview(&self, ctx: &egui::Context) {
-        let Some(items) = egui::DragAndDrop::payload::<DragItems>(ctx) else { return };
-        let what = dnd::what(&items.0);
-        let keys = if cfg!(target_os = "macos") { "⌥ copies, ⌘ moves" } else { "Ctrl copies, Shift moves" };
-        dnd::pointer_label(ctx, &format!("{what}: drop on a folder  ({keys})"), false);
-    }
-
     /// Tabs above the path bar; each can take a drop.
     fn tabs_row(&mut self, ui: &mut egui::Ui, picks: &mut Picks) {
         let ctx = ui.ctx().clone();
@@ -1136,13 +1125,9 @@ impl App {
                         picks.copy = Some(if on { self.full_path(&self.browser.folder) } else { self.browser.tabs[i].folder.clone() });
                     }
                 });
-                if resp.dnd_hover_payload::<DragItems>().is_some() {
-                    ui.painter().rect_stroke(resp.rect, 3.0, Stroke::new(2.0, ui.visuals().selection.stroke.color), egui::StrokeKind::Inside);
-                }
-                if let Some(p) = resp.dnd_release_payload::<DragItems>() {
-                    let dest = if on { self.full_path(&self.browser.folder) } else { self.browser.tabs[i].folder.clone() };
-                    let copy = dnd::op_for(&p.0, &dest, ui.input(|i| i.modifiers), &self.drives) == dnd::DropOp::Copy;
-                    picks.drop = Some((p.0.clone(), dest, copy));
+                let dest = if on { self.full_path(&self.browser.folder) } else { self.browser.tabs[i].folder.clone() };
+                if let Some((items, dest, op)) = self.folder_drop_as(ui, &resp, &dest, drag::Target::Tab) {
+                    picks.drop = Some((items, dest, op == dnd::DropOp::Copy));
                 }
                 if n > 1 {
                     let x = ui.add(egui::Button::new(egui::RichText::new("✖").small()).frame(false)).on_hover_text(format!("Close tab ({})", k(egui::Modifiers::COMMAND, egui::Key::W)));
@@ -1321,13 +1306,9 @@ impl App {
                     picks.copy = Some(self.full_path(&self.browser.folder[..depth]));
                 }
             });
-            if resp.dnd_hover_payload::<DragItems>().is_some() {
-                ui.painter().rect_stroke(resp.rect, 3.0, Stroke::new(2.0, ui.visuals().selection.stroke.color), egui::StrokeKind::Inside);
-            }
-            if let Some(p) = resp.dnd_release_payload::<DragItems>() {
-                let dest = self.full_path(&self.browser.folder[..depth]);
-                let copy = dnd::op_for(&p.0, &dest, ui.input(|i| i.modifiers), &self.drives) == dnd::DropOp::Copy;
-                picks.drop = Some((p.0.clone(), dest, copy));
+            let dest = self.full_path(&self.browser.folder[..depth]);
+            if let Some((items, dest, op)) = self.folder_drop(ui, &resp, &dest) {
+                picks.drop = Some((items, dest, op == dnd::DropOp::Copy));
             }
         }
     }
@@ -1657,6 +1638,7 @@ impl App {
         }
         ui.spacing_mut().item_spacing.y = 0.0;
         let out = area.show_rows(ui, ROW, order.len(), |ui, range| {
+            drag::edge_scroll(ui);
             for r in range {
                 let i = order[r];
                 let n = &folder.children[i as usize];
@@ -1774,7 +1756,7 @@ impl App {
 
     /// Clicks, double-clicks, hover, dragging, dropping and the right-click menu, the same in
     /// every layout.
-    fn item_input(&self, ui: &egui::Ui, resp: &egui::Response, path: &[u32], n: &Node, picks: &mut Picks) {
+    fn item_input(&mut self, ui: &egui::Ui, resp: &egui::Response, path: &[u32], n: &Node, picks: &mut Picks) {
         if resp.double_clicked() {
             picks.open = Some(path.to_vec());
         } else if resp.clicked() {
@@ -1795,18 +1777,13 @@ impl App {
             let tree = self.shown_tree();
             let dirs = picked.iter().map(|c| tree.as_ref().and_then(|t| t.at(c)).is_some_and(|n| n.is_dir)).collect();
             let items: Vec<PathBuf> = picked.iter().map(|c| self.full_path(c)).collect();
-            resp.dnd_set_drag_payload(DragItems(items, dirs));
+            let size = picked.iter().map(|c| tree.as_ref().and_then(|t| t.at(c)).map(|n| n.size)).sum();
+            resp.dnd_set_drag_payload(DragItems(items, dirs, size));
         }
         if n.is_dir {
-            if resp.dnd_hover_payload::<DragItems>().is_some() {
-                ui.painter().rect_stroke(resp.rect, 3.0, Stroke::new(2.0, ui.visuals().selection.stroke.color), egui::StrokeKind::Inside);
-            }
-            if let Some(p) = resp.dnd_release_payload::<DragItems>() {
-                let dest = self.full_path(path);
-                let copy = dnd::op_for(&p.0, &dest, ui.input(|i| i.modifiers), &self.drives) == dnd::DropOp::Copy;
-                if !p.0.contains(&dest) {
-                    picks.drop = Some((p.0.clone(), dest, copy));
-                }
+            let dest = self.full_path(path);
+            if let Some((items, dest, op)) = self.folder_drop(ui, &resp, &dest) {
+                picks.drop = Some((items, dest, op == dnd::DropOp::Copy));
             }
         }
         let count = if self.chosen().iter().any(|c| c == path) { self.chosen().len() } else { 1 };
@@ -1857,6 +1834,7 @@ impl App {
         }
         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
         let out = area.show_rows(ui, CELL_H, rows, |ui, range| {
+            drag::edge_scroll(ui);
             for row in range {
                 let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), CELL_H), Sense::hover());
                 for c in 0..per_row {
@@ -1948,13 +1926,9 @@ impl App {
                     let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(col_rect).layout(egui::Layout::top_down(egui::Align::Min)));
                     cui.set_clip_rect(col_rect.intersect(ui.clip_rect()));
                     ui.painter().vline(col_rect.right(), col_rect.y_range(), ui.visuals().widgets.noninteractive.bg_stroke);
-                    if col_resp.dnd_hover_payload::<DragItems>().is_some() {
-                        ui.painter().rect_stroke(col_rect, 0.0, Stroke::new(1.0, ui.visuals().selection.stroke.color), egui::StrokeKind::Inside);
-                    }
-                    if let Some(p) = col_resp.dnd_release_payload::<DragItems>() {
-                        let dest = self.full_path(folder_path);
-                        let copy = dnd::op_for(&p.0, &dest, ui.input(|i| i.modifiers), &self.drives) == dnd::DropOp::Copy;
-                        picks.drop = Some((p.0.clone(), dest, copy));
+                    let dest = self.full_path(folder_path);
+                    if let Some((items, dest, op)) = self.folder_drop_as(ui, &col_resp, &dest, drag::Target::Background) {
+                        picks.drop = Some((items, dest, op == dnd::DropOp::Copy));
                     }
                     if order.is_empty() {
                         Self::empty_note(&mut cui, self.shown.is_some());
@@ -1968,6 +1942,7 @@ impl App {
                     }
                     cui.spacing_mut().item_spacing.y = 0.0;
                     area.show_rows(&mut cui, ROW, order.len(), |ui, range| {
+                        drag::edge_scroll(ui);
                         for r in range {
                             let i = order[r];
                             let n = &folder.children[i as usize];
@@ -2133,8 +2108,44 @@ pub(super) fn fit_crumbs(widths: &[f32], sep: f32, more: f32, avail: f32) -> Vec
     tail
 }
 
+/// What a finished copy or move says: "Moved 5 items to Documents", "Copied 3 of 5 items to
+/// Backup", with what was skipped (clashes the user chose to skip) or stopped. Only written once
+/// the work has really been done.
+pub(super) fn outcome_note(copy: bool, asked: usize, done: usize, skipped: usize, stopped: bool, to: &str) -> Option<String> {
+    let verb = if copy { "Copied" } else { "Moved" };
+    let mut note = match (done, asked) {
+        (0, _) => String::new(),
+        (1, 1) => format!("{verb} to {to}."),
+        (d, a) if d == a => format!("{verb} {d} items to {to}."),
+        (d, a) => format!("{verb} {d} of {a} items to {to}."),
+    };
+    let mut more = |s: String| {
+        if !note.is_empty() {
+            note.push(' ');
+        }
+        note.push_str(&s);
+    };
+    if skipped > 0 {
+        more(if skipped == 1 { "1 item was skipped (it was already there).".into() } else { format!("{skipped} items were skipped (they were already there).") });
+    }
+    if stopped {
+        more(if done == 0 { "Stopped; nothing was changed.".into() } else { "Stopped before the rest.".into() });
+    }
+    (!note.is_empty()).then_some(note)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn outcome_notes_say_what_happened() {
+        use super::outcome_note as n;
+        assert_eq!(n(false, 5, 5, 0, false, "Documents").as_deref(), Some("Moved 5 items to Documents."));
+        assert_eq!(n(true, 1, 1, 0, false, "Backup").as_deref(), Some("Copied to Backup."));
+        assert_eq!(n(true, 5, 3, 2, false, "Backup").as_deref(), Some("Copied 3 of 5 items to Backup. 2 items were skipped (they were already there)."));
+        assert_eq!(n(false, 4, 0, 0, true, "X").as_deref(), Some("Stopped; nothing was changed."));
+        assert_eq!(n(false, 4, 0, 0, false, "X"), None);
+    }
+
     use super::*;
 
     #[test]

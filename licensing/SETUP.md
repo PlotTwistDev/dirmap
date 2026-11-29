@@ -2,7 +2,7 @@
 
 Everything runs on Cloudflare: the licence server (a Worker, with a D1 database) at
 api.filescape.app, account.filescape.app and admin.filescape.app; the website on Cloudflare Pages
-at filescape.app; downloads on R2 at downloads.filescape.app. Payments go through Paddle, licence
+at filescape.app; downloads on R2 at downloads.filescape.app, linked through dl.filescape.app (step 9b). Payments go through Paddle, licence
 emails through Resend.
 
 This is done once. It takes about an hour. Commands run from the repository folder on your own
@@ -163,11 +163,12 @@ address into **URL inspection** at the top and press **Request indexing**.
 1. **R2 > Create bucket** `filescape-downloads`. **Settings > Custom domains**: `downloads.filescape.app`.
 2. Get the files from CI: a tag push (or **Actions > build > Run workflow** with a version) puts
    them on a GitHub release; any run also keeps them as artifacts named `Filescape-windows`,
-   `Filescape-macos` and `Filescape-linux`. Linux has four files:
+   `Filescape-macos` and `Filescape-linux`. Windows has two files and Linux four:
 
    | File | For | R2 object |
    |---|---|---|
-   | `Filescape-windows.zip` | Windows 10 and 11 | `latest/windows` |
+   | `Filescape-windows-setup.exe` | Windows 10 and 11, installer (the main Windows button) | `latest/windows` |
+   | `Filescape-windows.zip` | Windows 10 and 11, portable: unzip and run | `latest/windows-portable` |
    | `Filescape-macos.dmg` | macOS 11 and later | `latest/macos` |
    | `Filescape-linux.AppImage` | any Linux, no install (the main Linux button) | `latest/linux-appimage` |
    | `Filescape-linux.deb` | Ubuntu, Debian, Mint, Pop!_OS | `latest/linux-deb` |
@@ -178,7 +179,8 @@ address into **URL inspection** at the top and press **Request indexing**.
 3. Upload each one under its object name, from the folder the files are in. `--cd` gives the
    downloaded file its proper name:
    ```
-   npx wrangler@4 r2 object put filescape-downloads/latest/windows --file Filescape-windows.zip --ct application/zip --cd "attachment; filename=Filescape-windows.zip" --remote
+   npx wrangler@4 r2 object put filescape-downloads/latest/windows --file Filescape-windows-setup.exe --ct application/vnd.microsoft.portable-executable --cd "attachment; filename=Filescape-windows-setup.exe" --remote
+   npx wrangler@4 r2 object put filescape-downloads/latest/windows-portable --file Filescape-windows.zip --ct application/zip --cd "attachment; filename=Filescape-windows.zip" --remote
    npx wrangler@4 r2 object put filescape-downloads/latest/macos --file Filescape-macos.dmg --ct application/x-apple-diskimage --cd "attachment; filename=Filescape-macos.dmg" --remote
    npx wrangler@4 r2 object put filescape-downloads/latest/linux-appimage --file Filescape-linux.AppImage --ct application/vnd.appimage --cd "attachment; filename=Filescape-linux.AppImage" --remote
    npx wrangler@4 r2 object put filescape-downloads/latest/linux-deb --file Filescape-linux.deb --ct application/vnd.debian.binary-package --cd "attachment; filename=filescape_amd64.deb" --remote
@@ -193,28 +195,162 @@ address into **URL inspection** at the top and press **Request indexing**.
    `latest/` replaced by the version, for example:
    ```
    V=0.3.0
-   npx wrangler@4 r2 object put filescape-downloads/$V/windows --file Filescape-windows.zip --ct application/zip --cd "attachment; filename=Filescape-$V-windows.zip" --remote
+   npx wrangler@4 r2 object put filescape-downloads/$V/windows --file Filescape-windows-setup.exe --ct application/vnd.microsoft.portable-executable --cd "attachment; filename=Filescape-$V-windows-setup.exe" --remote
+   npx wrangler@4 r2 object put filescape-downloads/$V/windows-portable --file Filescape-windows.zip --ct application/zip --cd "attachment; filename=Filescape-$V-windows.zip" --remote
    npx wrangler@4 r2 object put filescape-downloads/$V/macos --file Filescape-macos.dmg --ct application/x-apple-diskimage --cd "attachment; filename=Filescape-$V-macos.dmg" --remote
    npx wrangler@4 r2 object put filescape-downloads/$V/linux-appimage --file Filescape-linux.AppImage --ct application/vnd.appimage --cd "attachment; filename=Filescape-$V-linux.AppImage" --remote
    npx wrangler@4 r2 object put filescape-downloads/$V/linux-deb --file Filescape-linux.deb --ct application/vnd.debian.binary-package --cd "attachment; filename=filescape_${V}_amd64.deb" --remote
    npx wrangler@4 r2 object put filescape-downloads/$V/linux-rpm --file Filescape-linux.rpm --ct application/x-rpm --cd "attachment; filename=filescape-$V.x86_64.rpm" --remote
    npx wrangler@4 r2 object put filescape-downloads/$V/linux --file Filescape-linux.tar.gz --ct application/gzip --cd "attachment; filename=Filescape-$V-linux.tar.gz" --remote
    ```
-   These are never replaced: a version's files stay as they were released.
+   These are never replaced: a version's files stay as they were released. (Up to 0.3.0,
+   `<version>/windows` is the zip; the installer starts with the next release.)
 4. Check each link downloads with the right name: `curl -sI https://downloads.filescape.app/latest/linux-deb`
    shows the `content-disposition` line.
-5. Publish checksums, so people can check their download. In the folder with the six files, name
+5. Publish checksums, so people can check their download. In the folder with the seven files, name
    them as they arrive in a browser and write the sums into the site, then rebuild and deploy it:
    ```
    cp Filescape-linux.deb filescape_amd64.deb; cp Filescape-linux.rpm filescape.x86_64.rpm
-   { echo "# Filescape $(grep -m1 '^version' ../Cargo.toml | cut -d'"' -f2), SHA-256"; shasum -a 256 Filescape-windows.zip Filescape-macos.dmg Filescape-linux.AppImage filescape_amd64.deb filescape.x86_64.rpm Filescape-linux.tar.gz; } > licensing/site/SHA256SUMS.txt
+   { echo "# Filescape $(grep -m1 '^version' ../Cargo.toml | cut -d'"' -f2), SHA-256"; shasum -a 256 Filescape-windows-setup.exe Filescape-windows.zip Filescape-macos.dmg Filescape-linux.AppImage filescape_amd64.deb filescape.x86_64.rpm Filescape-linux.tar.gz; } > licensing/site/SHA256SUMS.txt
    ```
    (adjust the paths to where the files and the repo are). The homepage's Downloads section links
    to the file only while it exists; delete it if a later upload goes out without new sums.
 
+To build the Windows downloads yourself: install Inno Setup 6 (`winget install JRSoftware.InnoSetup`),
+then in PowerShell `cargo build --release` and `packaging/windows/package.ps1`. Both files land in
+`dist`. `packaging/windows/test-install.ps1` installs the setup silently, checks it and uninstalls it.
+
 To build the Linux packages yourself on Ubuntu (22.04 for the widest reach):
 `sudo apt install rpm`, `cargo build --release`, then
 `packaging/linux/package.sh target/release/filescape dist`.
+
+## 9a. Code signing (Windows)
+
+Without a signature, Windows SmartScreen says it "protected your PC" when people open the installer,
+and they have to choose **More info > Run anyway**. Signing names you as the publisher and lets
+the files build a reputation, after which the warning goes away. (Since 2024 an EV certificate no
+longer skips that: OV and EV certificates and Azure Artifact Signing all start from zero and earn
+it through downloads, usually within a few weeks to a few months.)
+
+Everything is ready for a certificate: `packaging/windows/sign.ps1` signs the program, its DLLs,
+the installer and the uninstaller inside it, using one command line you give it in
+`FILESCAPE_SIGN_COMMAND` (with `{file}` where the file goes). Unset, builds are simply unsigned.
+
+**What to get** (all need your identity, or your company's, checked first; allow a few days):
+
+- **Azure Artifact Signing** (formerly Trusted Signing), about US$10 a month. The cheapest, and it
+  signs from CI with no hardware. Microsoft takes organisations in the UK, EU, US and Canada (a
+  limited company with a few years' history), but individuals and sole traders only in the US and
+  Canada, so it fits only if you sell as a company. Check the current rules on the sign-up page.
+  Then install `signtool` (Windows SDK) and Microsoft's signing client (the dlib), and use:
+  `signtool sign /v /fd SHA256 /tr http://timestamp.acs.microsoft.com /td SHA256 /dlib <path>\Azure.CodeSigning.Dlib.dll /dmdf <path>\metadata.json {file}`
+  where metadata.json names your endpoint, account and certificate profile.
+- **An OV code signing certificate** from a certificate authority, for individuals and sole
+  traders: roughly £100 to £300 a year from SSL.com, Certum, Sectigo resellers or DigiCert. Since
+  2023 the key must live on a USB token or in the authority's cloud. For CI, pick a cloud one
+  (SSL.com eSigner, Certum SimplySign, DigiCert KeyLocker); with a USB token you sign on your own
+  PC, where `package.ps1` picks up the same setting. Typical commands:
+  `signtool sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /sha1 <thumbprint> {file}`
+  (token or certificate store), or SSL.com's
+  `CodeSignTool.bat sign -username=... -password=... -totp_secret=... -override=true -input_file_path={file}`.
+
+**Turning it on.** On your PC, set `FILESCAPE_SIGN_COMMAND` before running `package.ps1`. In CI,
+add it under **Settings > Secrets and variables > Actions** as the secret `FILESCAPE_SIGN_COMMAND`
+(for Azure, also the secrets `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET` and `AZURE_TENANT_ID`, which
+the Windows build step already passes on; a cloud certificate's own logins need adding to that
+step's `env` the same way). The signing tools must be on the build machine too: for CI, add a
+step before the build that installs them. Once a
+signed build works, add the variable `FILESCAPE_SIGN_REQUIRED` = `1` so an unsigned build fails
+instead of shipping. Finally take the "Not code-signed yet" sentence off the website's Download
+section and the SmartScreen step out of `docs/src/getting-started/installation.md`.
+
+## 9b. Download statistics (dl.filescape.app)
+
+Every official download link (the website, the app's update notice, account.filescape.app/versions)
+goes to `https://dl.filescape.app/<file>`, a small Worker of its own (`licensing/downloads`). It
+redirects straight away to the same file on R2 and only afterwards writes one anonymous row to its
+own D1 database: date, file, system, architecture, version, channel, the kind of site the link was
+on, a campaign set up on the admin site, and whether it looked like a bot, a prefetch, a repeat or
+a resumed download. No IP address, browser details or cookie is stored. The admin site's
+**Downloads** page reads the same database.
+
+It's apart from the licence Worker on purpose: its own Worker and database, so a fault in it can
+never touch activations, and a problem with its database never stops a download (the redirect
+doesn't wait for it). The links people already have (`downloads.filescape.app/latest/...`) keep
+working; they just aren't counted.
+
+Run these from the repository root, **in this order** (the website and the update notice only
+point at dl.filescape.app after it exists):
+
+1. Create the database and its table:
+   ```
+   cd licensing/downloads
+   npx wrangler@4 d1 create filescape-downloads
+   ```
+   Put the `database_id` it prints into `licensing/downloads/wrangler.toml` and into the `DL`
+   lines of `licensing/worker/wrangler.toml` (both hold the current database's ID; it isn't a
+   secret, and the release workflow needs it to deploy). Then:
+   ```
+   npx wrangler@4 d1 migrations apply filescape-downloads --remote
+   ```
+   Run the same `migrations apply` again whenever `licensing/downloads/migrations` gains a file
+   (0002 adds country, referring site and page), before deploying. Until it's applied, downloads
+   are still counted, just without where they came from, and the admin page says so.
+2. Deploy the downloads Worker (this also creates dl.filescape.app):
+   ```
+   npx wrangler@4 deploy
+   ```
+3. Check it. A `HEAD` isn't counted; the second command is counted as internal testing:
+   ```
+   curl -sI https://dl.filescape.app/macos | grep -i -E "^(HTTP|location|cache-control)"
+   curl -s -o /dev/null -w "%{http_code} %{redirect_url}\n" "https://dl.filescape.app/windows?via=test"
+   ```
+   Expect `302` and `https://downloads.filescape.app/latest/...`.
+4. Deploy the licence Worker, so the admin site can read the statistics and the update notice
+   hands out counted links (`/v1/release` fills in `dl.filescape.app/<os>?via=app` when a release
+   doesn't name its own links, which reaches copies of Filescape already installed):
+   ```
+   cd ../worker
+   npx wrangler@4 deploy
+   ```
+5. Deploy the website (step 8), whose buttons now use dl.filescape.app.
+6. On https://admin.filescape.app/downloads press **Mark this browser as internal**, in each browser
+   you test downloads from.
+
+**Estimated history from before tracking.** Cloudflare's own R2 analytics count reads of each file,
+but only keep **31 days**, so import them soon. Either give the licence Worker a read-only token
+(it then also imports every day at 09:00 UTC, keeping the history as Cloudflare drops old days):
+
+1. Cloudflare dashboard > **My Profile > API Tokens > Create Token > Create Custom Token**:
+   permission **Account > Account Analytics > Read**, your account only. Copy the token.
+2. Your account ID is on the dashboard's Workers & Pages overview (right-hand side).
+3. In `licensing/worker`:
+   ```
+   npx wrangler@4 secret put CF_ACCOUNT_ID
+   npx wrangler@4 secret put CF_ANALYTICS_TOKEN
+   ```
+4. https://admin.filescape.app/downloads/history > **Import the last 31 days from Cloudflare**.
+
+or, without giving the Worker a token, run the query yourself and paste the answer on that page
+(with `ACCOUNT` and `TOKEN` filled in; the dates cover the last 31 days):
+```
+curl -s https://api.cloudflare.com/client/v4/graphql -H "Authorization: Bearer TOKEN" -H "Content-Type: application/json" \
+  --data "{\"query\":\"query { viewer { accounts(filter: { accountTag: \\\"ACCOUNT\\\" }) { r2OperationsAdaptiveGroups(limit: 10000, filter: { bucketName: \\\"filescape-downloads\\\", datetime_geq: \\\"$(date -u -v-30d +%Y-%m-%dT00:00:00Z 2>/dev/null || date -u -d '30 days ago' +%Y-%m-%dT00:00:00Z)\\\", datetime_leq: \\\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\\\" }) { sum { requests } dimensions { datetime objectName actionType responseStatusCode } } } } }\"}"
+```
+The history is always shown separately and labelled as estimates: Cloudflare samples it, only
+whole-file reads (status 200) are counted, and bots are included.
+
+**Campaigns.** On the Downloads page, **Campaigns** makes an identifier (for example
+`reddit-launch`) and gives you its links: `https://filescape.app/?c=reddit-launch#download` (the
+website passes the campaign on to whichever download people pick) or a direct
+`https://dl.filescape.app/macos?c=reddit-launch`. Identifiers that weren't made there are ignored.
+
+**Optional abuse protection.** The Worker already stops recording a client that asks more than 12
+times in 10 minutes (the download still works). For more, add a rate-limiting rule in
+**Security > WAF > Rate limiting rules** for hostname `dl.filescape.app`.
+
+**New download files** (an ARM64 build, say): add a line to `FILES` in
+`licensing/downloads/src/index.js`, deploy it, and upload the file under that name in R2.
 
 ## 10. App builds for sale
 
@@ -233,6 +369,9 @@ to edit at release time. If you ever make a new signing key, add its public half
 
 ## 10b. Releasing a new version (the in-app update notice)
 
+Once step 10c is set up, only step 1 below is yours: the release workflow does steps 2 to 5 (and
+step 9's uploads) by itself. These are the steps it follows, for doing it by hand.
+
 Every copy of Filescape asks `https://api.filescape.app/v1/release` at launch. The Worker answers
 with the release set on the admin site's **Releases** page, signed with the same key as the
 licences, so there's no extra key or file to look after. Until a release is set there, the app
@@ -248,8 +387,9 @@ shows nothing.
 5. https://admin.filescape.app/releases: version `0.3.0`, release date (paste the number from
    step 4, or type the date), an optional one-line summary and release notes link (on
    filescape.app), then **Announce**. Download links can stay empty: they default to
-   `downloads.filescape.app/latest/windows` and `/latest/macos`, and on Linux to the website's
-   download section, where people pick the AppImage, .deb, .rpm or .tar.gz.
+   `dl.filescape.app/windows` and `/macos` (counted, then sent on to `latest/` in R2, step 9b),
+   and on Linux to the website's download section, where people pick the AppImage, .deb, .rpm or
+   .tar.gz.
 6. Copies of Filescape show the notice the next time they start (answers are cached for up to 5
    minutes). A licence whose maintenance ended before the release date is told so, with Extend
    Maintenance;
@@ -262,6 +402,57 @@ Announcing also adds the version to **All versions** on the same page, which is 
 download from at account.filescape.app/versions. **Hide** takes a pulled version off that list.
 To list a version released before the catalogue existed, fill in the form and press **Add to the
 download lists only** (it isn't announced), after uploading its files under `<version>/` in R2.
+
+## 10c. Automatic releases
+
+Once this is set up, a release is: merge the version bump (step 10b, 1), then start the release
+(**Actions > build > Run workflow**, Version `v0.4.0`, optionally a one-line summary; or push the
+tag). The workflow builds and tests everything, makes the GitHub release, and then its **publish**
+job runs `packaging/publish.sh`, which does steps 9 and 10b in order, each only after the one before
+it worked:
+
+1. uploads the seven files to R2 under `<version>/` and `latest/` (with `no-cache`) and checks
+   downloads.filescape.app serves them at the right sizes,
+2. applies new D1 migrations and deploys the downloads Worker, then the licence Worker, and checks
+   dl.filescape.app,
+3. deploys the website and waits until What's new shows the version,
+4. announces the release in the app (`POST api.filescape.app/v1/admin/release`, the same check as the
+   Releases page) with the build's release date and `filescape.app/whats-new#version-…` as notes.
+
+The run's summary lists each step. If one fails, nothing after it happens; fix it and use **Re-run
+failed jobs** (uploading again is harmless). Untick **Announce it in the app** to publish without
+the notice and announce later on the Releases page.
+
+**One-time setup** (about ten minutes):
+
+1. **A Cloudflare API token.** Dashboard > **My Profile > API Tokens > Create Token**, template
+   **Edit Cloudflare Workers**. Add the permissions **Account > D1 > Edit** and **Account >
+   Cloudflare Pages > Edit**. Under **Account Resources** pick your account only, under **Zone
+   Resources** only `filescape.app`. Create it and copy it.
+2. **Your account ID**: on the dashboard's home page, the account's **⋯** menu > **Copy account ID**
+   (or Workers & Pages, right-hand column).
+3. **A release token**, a long random password that lets the workflow announce releases and nothing
+   else. Make one and give it to the licence Worker:
+   ```
+   openssl rand -hex 32
+   cd licensing/worker
+   npx wrangler@4 secret put RELEASE_TOKEN
+   ```
+   (paste the value when asked). Until it's set, `/v1/admin/release` doesn't exist and the workflow
+   stops before announcing, telling you to use the Releases page.
+4. **GitHub**: the repository's **Settings > Environments > release** (the first publish run
+   creates it; or **New environment** named `release`). Under **Deployment branches and tags**
+   choose **Selected branches and tags** and add `main` and `v*`, so only releases from main can
+   use the secrets. Then **Add environment secret** three times: `CLOUDFLARE_API_TOKEN`,
+   `CLOUDFLARE_ACCOUNT_ID` and `RELEASE_TOKEN` (the same value as step 3).
+
+Keep the API token and release token in your password manager. If either leaks, roll the API token
+in Cloudflare and run `wrangler secret put RELEASE_TOKEN` with a new value, then update the GitHub
+secrets.
+
+By hand, on a computer where wrangler is signed in, the same script works on a folder with the seven
+files: `RELEASE_TOKEN=… packaging/publish.sh ~/Downloads/filescape-0.4.0` (leave `RELEASE_TOKEN` out
+to announce on the Releases page yourself).
 
 ## 11. Try a real purchase
 

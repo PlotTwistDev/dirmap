@@ -52,6 +52,8 @@ pub(super) enum Content {
         truncated: bool,
         /// Syntax colours, for code.
         colours: Option<Arc<crate::highlight::Colours>>,
+        /// What Filescape read from it, for a shader.
+        shader: Option<Arc<ShaderShown>>,
     },
     /// A spreadsheet's cells.
     Sheet(Arc<crate::sheets::Book>),
@@ -61,13 +63,23 @@ pub(super) enum Content {
     Pdf(Arc<PdfShown>),
     /// An archive: what's in it, as a tree with sizes.
     Archive(Arc<crate::archtree::Tree>),
+    /// A Swift module: what it was built for, and its API.
+    Swift(Arc<crate::swiftmod::Module>),
     /// A 3D model, drawn from the angle it's turned to.
     Model { mesh: Arc<crate::model3d::Mesh>, tex: Option<egui::TextureHandle>, drawn: Option<(crate::model3d::Angle, [usize; 2], usize)> },
     /// A Gaussian splat scene or point cloud, drawn as points from the angle it's turned to.
     Splat { scene: Arc<crate::splat::Scene>, tex: Option<egui::TextureHandle>, drawn: SplatDrawn },
+    /// A property list, JSON or XML file as a tree to fold open, with its text when it has some.
+    Tree { tree: Arc<crate::structview::Tree>, text: Option<(String, bool, Option<Arc<crate::highlight::Colours>>)> },
+    /// A colour palette: its swatches with names and values.
+    Palette(Arc<crate::palette::Palette>),
+    /// Numbers: a chart, with the file's arrays or rows as a table.
+    Data(Arc<crate::numbers::Data>),
+    /// An Xcode asset catalog: its images, icons and colours as a grid.
+    Gallery(Arc<crate::texture::Catalog>),
     Binary,
-    /// Nothing to show beyond the facts.
-    None,
+    /// A file no reader claims: its first bytes, and the readable text found in them.
+    Hex(Arc<HexDump>),
     Error(String),
 }
 
@@ -80,11 +92,108 @@ impl Content {
             Content::Doc { facts, .. } => facts,
             Content::Sheet(b) => &b.facts,
             Content::Archive(t) => &t.facts,
+            Content::Swift(m) => &m.facts,
             Content::Model { mesh, .. } => &mesh.facts,
             Content::Splat { scene, .. } => &scene.facts,
+            Content::Palette(p) => &p.facts,
+            Content::Tree { tree, .. } => &tree.facts,
+            Content::Data(d) => &d.facts,
+            Content::Gallery(c) => &c.facts,
             _ => &[],
         }
     }
+}
+
+/// The start of a file no reader claims, for the bytes view.
+pub(super) struct HexDump {
+    pub bytes: Vec<u8>,
+    /// The file's whole size.
+    pub total: u64,
+    /// Why it's shown this way, when its name said otherwise ("Named like a Text, code and
+    /// settings file, but it isn't text").
+    pub note: Option<String>,
+    /// Runs of readable text in the bytes (names, versions, paths), longest first.
+    pub strings: Vec<String>,
+}
+
+/// Bytes read for the bytes view.
+const HEX_MAX: usize = 64 << 10;
+
+/// The bytes view of a file: its first 64 KB.
+fn hex(path: &Path, size: u64) -> Content {
+    let mut bytes = Vec::with_capacity(HEX_MAX.min(size as usize));
+    match std::fs::File::open(path).and_then(|f| f.take(HEX_MAX as u64).read_to_end(&mut bytes)) {
+        Ok(_) => {}
+        Err(e) => return Content::Error(crate::fsys::listing::describe(&e)),
+    }
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let note = crate::formats::by_name(&name).map(|f| format!("Named like a {} file, but its contents don't match, so its bytes are shown.", f.name.to_lowercase()));
+    let strings = readable_runs(&bytes, 6, 80);
+    Content::Hex(Arc::new(HexDump { bytes, total: size, note, strings }))
+}
+
+/// Runs of at least `min` printable ASCII characters, up to `most` of them, in file order.
+pub(super) fn readable_runs(b: &[u8], min: usize, most: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut start = None;
+    for (i, &c) in b.iter().chain(std::iter::once(&0)).enumerate() {
+        let ok = (0x20..0x7f).contains(&c) || c == b'\t';
+        match (ok, start) {
+            (true, None) => start = Some(i),
+            (false, Some(s)) => {
+                // Mostly letters, digits and the punctuation of names and paths, so runs of
+                // compressed or random bytes that happen to be printable are left out.
+                let run = &b[s..i];
+                let wordy = run.iter().filter(|c| c.is_ascii_alphanumeric() || b" ._-/#()".contains(c)).count();
+                if run.len() >= min && wordy * 5 >= run.len() * 4 {
+                    out.push(String::from_utf8_lossy(run).trim().to_string());
+                    if out.len() >= most {
+                        break;
+                    }
+                }
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The kind a file's name says, unless its first bytes clearly say otherwise (see
+/// `formats::Format::accepts`): then the kind of what its signature says, or Other.
+pub(super) fn checked(path: &Path, kind: Kind) -> Kind {
+    if kind == Kind::Other {
+        return kind;
+    }
+    let Some(name) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else { return kind };
+    // Chosen some other way (by a signature, or as a splat scene): trusted.
+    if crate::formats::by_name(&name).is_none_or(|f| kind_for(f) != kind) || !path.is_file() {
+        return kind;
+    }
+    let mut head = [0u8; 512];
+    let Ok(n) = std::fs::File::open(path).and_then(|mut file| file.read(&mut head)) else { return kind };
+    crate::formats::detect(&name, &head[..n]).map_or(Kind::Other, kind_for)
+}
+
+/// A shader's source, read: what it is, and its overview laid out for the inspector.
+pub(super) struct ShaderShown {
+    pub info: crate::shader::Info,
+    blocks: Vec<crate::help::doc::Block>,
+    /// Checked and planned for drawing (never run until asked).
+    pub ready: Option<Arc<crate::shaderrun::Ready>>,
+    /// The drawn picture last looked for: its view, the drawing count it was looked for at,
+    /// and the picture if there was one.
+    drawn: std::sync::Mutex<Option<ShaderPicture>>,
+    /// The latest picture drawn live (turned, another object or light, another time), by its
+    /// number, and the drawing last asked for.
+    #[allow(clippy::type_complexity)]
+    live: std::sync::Mutex<(Option<(u64, egui::TextureHandle, crate::shaderhelper::Answer, crate::shaderhelper::Draw, crate::shaderlive::Values)>, Option<(crate::shaderhelper::Draw, crate::shaderlive::Values)>)>,
+}
+
+struct ShaderPicture {
+    view: crate::shaderrun::View,
+    generation: u64,
+    picture: Option<(egui::TextureHandle, crate::shaderhelper::Answer)>,
 }
 
 /// A PDF being shown, with its pages as they're drawn.
@@ -128,7 +237,7 @@ pub(super) struct Look {
     /// The app's frame count, and the frame a preview last drew: a sound or video nothing
     /// shows any more is stopped (see `stop_unseen_media`).
     pub tick: u64,
-    seen: u64,
+    pub seen: u64,
     /// Frames from across the video being previewed.
     strip: Option<StripView>,
     /// Quick Look's own window: where it opened this time (kept while it's open, so the system
@@ -136,6 +245,16 @@ pub(super) struct Look {
     /// next time.
     win_home: Option<(egui::Pos2, Vec2)>,
     win_last: Option<(egui::Pos2, Vec2)>,
+    /// Play this sound or video as soon as the preview has it (Space, K, Auto-Audition, a
+    /// tile's play button).
+    pub want_play: Option<PathBuf>,
+    /// Auto-Audition: the file waiting out the delay, and since when (egui time).
+    pub audition: Option<(PathBuf, f64)>,
+    /// The file Auto-Audition last started, so it isn't started again while it stays selected
+    /// (after Stop or Pause, say). Cleared when the preview moves on.
+    pub auditioned: Option<PathBuf>,
+    /// Play the sound over and over.
+    pub loop_file: bool,
 }
 
 impl Look {
@@ -149,6 +268,8 @@ impl Look {
     pub fn close(&mut self) {
         self.open = false;
         self.full = false;
+        // The Files preview pane shows the list's file again, not the tile Quick Look showed.
+        self.from_map = false;
         self.stop_media();
     }
 }
@@ -179,6 +300,25 @@ pub(super) struct VideoView {
     serial: u64,
     /// While the time slider is dragged: whether it was playing before, and where it's at.
     scrub: Option<(bool, f64)>,
+}
+
+impl VideoView {
+    /// A view of a video just started elsewhere (a treemap tile).
+    pub(super) fn new(video: crate::video::Video) -> Self {
+        VideoView { video, tex: None, serial: 0, scrub: None }
+    }
+
+    /// The newest frame, as a texture (shared with the preview, whichever draws first).
+    pub(super) fn frame(&mut self, ctx: &egui::Context) -> Option<(egui::TextureId, Vec2)> {
+        if let Some(f) = self.video.take_frame(&mut self.serial) {
+            let img = egui::ColorImage::from_rgba_unmultiplied(f.size, &f.rgba);
+            match &mut self.tex {
+                Some(t) => t.set(img, egui::TextureOptions::LINEAR),
+                None => self.tex = Some(ctx.load_texture("preview-video", img, egui::TextureOptions::LINEAR)),
+            }
+        }
+        self.tex.as_ref().map(|t| (t.id(), t.size_vec2()))
+    }
 }
 
 impl Look {
@@ -215,6 +355,8 @@ pub(super) enum Kind {
     Doc,
     /// MIDI: a piano roll.
     Midi,
+    /// A colour profile (gamut and curves drawn) or palette (swatches).
+    Colour,
     /// GeoJSON, GPX or KML: the shapes drawn.
     Map,
     /// DXF drawn; DWG, STEP and IGES described.
@@ -223,6 +365,16 @@ pub(super) enum Kind {
     Saved,
     /// DICOM or FITS: decoded here.
     Science,
+    /// A colour cube (.scube): a test picture before and after.
+    Lut,
+    /// Arrays and tables of numbers: a chart.
+    Numbers,
+    /// GPU textures and Apple icons: the largest picture.
+    Texture,
+    /// Instruments, tunings and haptics: a key map or chart.
+    Music,
+    /// Programs, libraries, AI model files and USD packages: their parts as a tree.
+    Program,
     DiskImage,
     /// Video, sound or PDF: a picture or sound from the system.
     Media(crate::media::Media),
@@ -252,10 +404,16 @@ pub(super) fn kind_for(f: &crate::formats::Format) -> Kind {
         C::SystemPicture => Kind::Media(Media::Picture),
         C::Document => Kind::Doc,
         C::Midi => Kind::Midi,
+        C::Colour => Kind::Colour,
         C::Map => Kind::Map,
         C::Cad => Kind::Cad,
         C::Saved => Kind::Saved,
         C::Science => Kind::Science,
+        C::ColourLut => Kind::Lut,
+        C::Numbers => Kind::Numbers,
+        C::Texture => Kind::Texture,
+        C::Music => Kind::Music,
+        C::Program | C::AiModel | C::Scene => Kind::Program,
         C::DiskImage => Kind::DiskImage,
         C::Database => Kind::Database,
         C::Model => Kind::Model,
@@ -284,6 +442,27 @@ fn load(path: &Path, kind: Kind, size: u64) -> Content {
     if !crate::fsys::remote::is_remote(path) && path.is_dir() && crate::lightcraft::is_library(path) {
         return match crate::lightcraft::read(path) {
             Ok((blocks, facts)) => Content::Doc { blocks: Arc::new(blocks), facts },
+            Err(e) => Content::Error(e),
+        };
+    }
+    // A Swift module (a folder, or one compiled file) or interface.
+    if !crate::fsys::remote::is_remote(path) && !crate::fsys::archive::inside(path) && crate::swiftmod::claims(path) {
+        return match crate::swiftmod::read(path) {
+            Ok(m) => Content::Swift(Arc::new(m)),
+            Err(e) => Content::Error(e),
+        };
+    }
+    // An Xcode asset catalog: a folder, shown as a grid of what's in it.
+    if !crate::fsys::remote::is_remote(path) && path.is_dir() && path.file_name().is_some_and(|n| crate::texture::is_catalog(&n.to_string_lossy())) {
+        return match crate::texture::catalog(path) {
+            Ok(c) => Content::Gallery(Arc::new(c)),
+            Err(e) => Content::Error(e),
+        };
+    }
+    // A Core ML package: a folder, shown as the model in it.
+    if !crate::fsys::remote::is_remote(path) && path.is_dir() && path.extension().is_some_and(|x| x.eq_ignore_ascii_case("mlpackage")) {
+        return match crate::modelfile::read(path) {
+            Ok(t) => Content::Tree { tree: Arc::new(t), text: None },
             Err(e) => Content::Error(e),
         };
     }
@@ -333,13 +512,41 @@ fn load(path: &Path, kind: Kind, size: u64) -> Content {
             Err(e) => Content::Error(e),
         };
     }
+    // The name's kind, unless the file's first bytes say it's something else.
+    let kind = checked(path, kind);
     if kind != Kind::Splat && may_be_splat(path) && crate::splat::claims(path) {
         return load_splat(path);
     }
     match kind {
         Kind::Image | Kind::LinearImage => load_image(path, kind == Kind::LinearImage, size),
+        Kind::Texture => match crate::texture::read(path) {
+            Ok(p) => {
+                let (w, h) = p.image.dimensions();
+                Content::Image {
+                    look: None,
+                    pixels: Some(egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &p.image)),
+                    tex: None,
+                    size: [w, h],
+                    info: p.info,
+                    poster: false,
+                    source: None,
+                    facts: p.facts,
+                }
+            }
+            Err(e) => Content::Error(e),
+        },
+        Kind::Program => program_tree(path, size),
+        Kind::Music => match crate::music::read(path) {
+            Ok(d) => Content::Data(Arc::new(d)),
+            Err(e) => Content::Error(e),
+        },
+        Kind::Numbers => match crate::numbers::read(path) {
+            Ok(d) => Content::Data(Arc::new(d)),
+            Err(e) => Content::Error(e),
+        },
         Kind::Text => match load_text(path) {
-            Content::Text { text, truncated, .. } => coloured(path, text, truncated),
+            Content::Text { text, truncated, .. } => numeric(as_tree(path, size, coloured(path, text, truncated))),
+            Content::Binary => hex(path, size),
             c => c,
         },
         Kind::Doc => load_doc(path),
@@ -392,6 +599,26 @@ fn load(path: &Path, kind: Kind, size: u64) -> Content {
                     poster: true,
                     source: None,
                     facts: r.facts,
+                }
+            }
+            Err(e) => Content::Error(e),
+        },
+        Kind::Colour if crate::palette::is_palette(&path.to_string_lossy()) || !crate::iccview::looks_like(path) => match crate::palette::read(path) {
+            Ok(p) => Content::Palette(Arc::new(p)),
+            Err(e) => Content::Error(e),
+        },
+        Kind::Colour => match crate::iccview::read(path) {
+            Ok(p) => {
+                let (w, h, rgba) = p.draw(720);
+                Content::Image {
+                    look: None,
+                    pixels: Some(egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba)),
+                    tex: None,
+                    size: [w, h],
+                    info: if p.primaries.is_some() { "The profile's primaries (solid) against sRGB's (dashed) over the colours the eye sees, and its tone curves".into() } else { "The profile's tone curves".into() },
+                    poster: true,
+                    source: None,
+                    facts: p.facts(),
                 }
             }
             Err(e) => Content::Error(e),
@@ -461,6 +688,23 @@ fn load(path: &Path, kind: Kind, size: u64) -> Content {
             },
             Err(e) => Content::Error(e),
         },
+        Kind::Lut => match crate::lutfile::read(path) {
+            Ok(lut) => {
+                let (w, h, px) = lut.preview();
+                let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                Content::Image {
+                    look: None,
+                    pixels: Some(egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &px)),
+                    tex: None,
+                    size: [w, h],
+                    info: "A test picture before (top) and after (middle)".into(),
+                    poster: true,
+                    source: None,
+                    facts: lut.facts(&name),
+                }
+            }
+            Err(e) => Content::Error(e),
+        },
         Kind::Saved => match crate::savedpic::read(path) {
             Ok(s) => match s.picture {
                 Some(img) => {
@@ -522,7 +766,10 @@ fn load(path: &Path, kind: Kind, size: u64) -> Content {
                 info: s.about.line(),
                 poster: true,
                 source: None,
-                facts: Vec::new(),
+                facts: match s.about.packed {
+                    Some((kind, packed)) => vec![("Web font", format!("{kind}, packed to {} ({}% of the font's {})", crate::scan::human(packed as u64), (packed * 100).checked_div(s.about.unpacked).unwrap_or(0), crate::scan::human(s.about.unpacked as u64)))],
+                    None => Vec::new(),
+                },
             },
             Err(e) => Content::Error(e),
         },
@@ -598,6 +845,15 @@ fn load(path: &Path, kind: Kind, size: u64) -> Content {
                 _ => "No picture of this video: the system has no thumbnailer for it".into(),
             }),
         },
+        Kind::Other if crate::structview::is_strings_table(&path.to_string_lossy()) => match crate::structview::read_strings(path) {
+            Ok(b) => Content::Sheet(Arc::new(b)),
+            Err(_) => load(path, Kind::Text, size),
+        },
+        Kind::Other if is_binary_plist(path) => as_tree(path, size, Content::Binary),
+        Kind::Other if crate::structview::wants_tree(&path.to_string_lossy(), b"") => match load_text(path) {
+            Content::Text { text, truncated, .. } => as_tree(path, size, coloured(path, text, truncated)),
+            _ => hex(path, size),
+        },
         Kind::Other => {
             // Unknown or missing extension: its first bytes may say what it is.
             if let Some(k) = sniffed(path).filter(|k| *k != Kind::Other) {
@@ -605,11 +861,42 @@ fn load(path: &Path, kind: Kind, size: u64) -> Content {
             }
             // Otherwise show it as text if it looks like text.
             match load_text(path) {
-                Content::Text { text, truncated, .. } if size <= TEXT_MAX as u64 * 4 => coloured(path, text, truncated),
+                Content::Text { text, truncated, .. } if size <= TEXT_MAX as u64 * 4 => numeric(coloured(path, text, truncated)),
                 Content::Error(e) => Content::Error(e),
-                _ => Content::None,
+                // Neither: its bytes, and the readable text in them.
+                _ => hex(path, size),
             }
         }
+    }
+}
+
+/// A program's, library's or model file's parts as a tree; an .asar archive's files as a listing.
+fn program_tree(path: &Path, size: u64) -> Content {
+    let name = path.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    if [".usdz", ".usdc", ".usd"].iter().any(|x| name.ends_with(x)) {
+        return match crate::scene::read(path) {
+            Ok(t) => Content::Tree { tree: Arc::new(t), text: None },
+            Err(e) => Content::Error(e),
+        };
+    }
+    let model = [".gguf", ".safetensors", ".onnx", ".mlmodel"].iter().any(|x| name.ends_with(x));
+    if model {
+        return match crate::modelfile::read(path) {
+            Ok(t) => Content::Tree { tree: Arc::new(t), text: None },
+            Err(e) => Content::Error(e),
+        };
+    }
+    match crate::program::read(path) {
+        Ok(crate::program::Shown::Tree(t)) => Content::Tree { tree: Arc::new(t), text: None },
+        Ok(crate::program::Shown::Listing(ix, facts)) => {
+            let mut tree = crate::archtree::Tree::build(&ix, path, size);
+            // Not compressed: keep the count and the largest file, after what it is.
+            let kept: Vec<_> = tree.facts.drain(..).filter(|f| matches!(f.0, "Contents" | "Unpacked" | "Largest" | "Warning")).collect();
+            tree.facts = facts;
+            tree.facts.extend(kept);
+            Content::Archive(Arc::new(tree))
+        }
+        Err(e) => Content::Error(e),
     }
 }
 
@@ -821,14 +1108,30 @@ fn load_text(path: &Path) -> Content {
     let Some(text) = decode_text(&buf) else {
         return Content::Binary;
     };
-    Content::Text { text, truncated, colours: None }
+    Content::Text { text, truncated, colours: None, shader: None }
 }
 
 /// Text, with syntax colours if it's code (not Markdown, which has its own view).
 fn coloured(path: &Path, text: String, truncated: bool) -> Content {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let colours = if is_markdown(&name) { None } else { crate::highlight::colour(&name, &text).map(Arc::new) };
-    Content::Text { text, truncated, colours }
+    let info = crate::shader::read_file(path, Some(&text));
+    let colours = if is_markdown(&name) {
+        None
+    } else {
+        // Shading languages syntect has no grammar for (HLSL, Metal, OSL…) borrow C++'s.
+        crate::highlight::colour(&name, &text).or_else(|| info.as_ref().and_then(|i| i.lang.grammar()).and_then(|g| crate::highlight::colour_lang(g, &text))).map(Arc::new)
+    };
+    let shader = info.map(|info| {
+        // Checked and planned now, in the background; drawn only when asked.
+        let ready = crate::shaderrun::prepare(path, Some(&text)).map(Arc::new);
+        let mut md = info.markdown();
+        if let Some(r) = &ready {
+            md.push_str("\n");
+            md.push_str(&r.markdown());
+        }
+        Arc::new(ShaderShown { blocks: crate::help::doc::parse(&md), info, ready, drawn: std::sync::Mutex::new(None), live: Default::default() })
+    });
+    Content::Text { text, truncated, colours, shader }
 }
 
 /// The text in `b`: UTF-8, or UTF-16 (what PowerShell and many Windows tools write), with or
@@ -938,6 +1241,14 @@ impl App {
             return self.map_target().filter(|(_, e)| !e.is_dir);
         }
         let e = self.files.cursor_entry()?;
+        // A file of a numbered set, reached with Previous and Next, while its row is selected.
+        let t = self.files.cur();
+        if let Some((head, file)) = &t.peek
+            && *head == e.name
+            && let Some(f) = t.entry_named(file)
+        {
+            return Some((self.files.here().dir()?.join(&**file), f.clone()));
+        }
         Some((self.files.here().dir()?.join(&*e.name), e))
     }
 
@@ -954,7 +1265,7 @@ impl App {
             return;
         };
         let typing = ctx.egui_wants_keyboard_input();
-        let close = !typing && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape) || i.consume_key(egui::Modifiers::NONE, egui::Key::Space));
+        let close = !typing && self.look_keys(ctx, &path);
         if close {
             self.files.look.close();
             return;
@@ -965,15 +1276,19 @@ impl App {
                 ctx.send_viewport_cmd_to(look_viewport(), egui::ViewportCommand::Fullscreen(self.files.look.full));
             }
         }
+        let src = if self.files.look.from_map { super::browse::Src::Map } else { super::browse::Src::Files };
         if !ctx.embed_viewports() {
             self.quick_look_window(ctx, path, e);
+            return;
+        }
+        // Arrows and Home/End step through the folder's files without closing it.
+        if !typing && self.browse_keys(ctx, src).is_some() {
             return;
         }
         let screen = ctx.content_rect();
         let size = vec2((screen.width() * 0.72).max(420.0), (screen.height() * 0.78).max(320.0));
         let full = self.files.look.full;
         let mut open = true;
-        let mut step = 0i64;
         let mut ask_here = false;
         let mut win = egui::Window::new(egui::RichText::new(format!("{}", e.name)).strong())
             // A window of its own when full, so it comes back to its old size and place.
@@ -1000,23 +1315,17 @@ impl App {
                         if ui.button(icon).on_hover_text(tip).clicked() {
                             self.files.look.full = !full;
                         }
-                        // Previous and next file, as the arrow keys do (not from the map,
-                        // which has no order to walk).
-                        if !self.files.look.from_map {
-                            if ui.button("▶").on_hover_text("Next file (↓)").clicked() {
-                                step = 1;
-                            }
-                            if ui.button("◀").on_hover_text("Previous file (↑)").clicked() {
-                                step = -1;
-                            }
-                        }
-                        let next = if self.files.look.from_map { "" } else { "⏶⏷ next · " };
-                        ui.weak(if cfg!(target_os = "macos") { format!("{next}Space closes") } else { format!("{next}Space or Esc closes") });
+                        // Previous and next file, as the arrow keys do.
+                        ui.scope(|ui| ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| self.browse_bar(ui, src, "⏴ / ⏵")));
                     });
                 });
                 ui.separator();
-                let avail = ui.available_size();
+                let mut avail = ui.available_size();
+                avail.y -= HINTS_H;
+                let hints = Rect::from_min_max(pos2(ui.max_rect().left(), ui.max_rect().bottom() - HINTS_H), ui.max_rect().right_bottom());
+                self.browse.src = Some(src);
                 self.preview_body(ui, &path, &e, avail);
+                look_hints(ui, hints, &e, self.settings.space_mode);
             });
         if ask_here {
             // Ask AI sits in the preview pane: Quick Look closes so the answer can be read beside
@@ -1026,9 +1335,6 @@ impl App {
         }
         if !open {
             self.files.look.close();
-        }
-        if step != 0 {
-            self.files_move_cursor(|pos, _| pos.map(|p| p as i64 + step).unwrap_or(0), false);
         }
     }
 
@@ -1050,7 +1356,8 @@ impl App {
             .with_inner_size(home.1)
             .with_min_inner_size([320.0, 240.0]);
         let full = self.files.look.full;
-        let (mut close, mut step, mut toggle, mut ask_here) = (false, 0i64, false, false);
+        let src = if self.files.look.from_map { super::browse::Src::Map } else { super::browse::Src::Files };
+        let (mut close, mut toggle, mut ask_here) = (false, false, false);
         ctx.show_viewport_immediate(id, builder, |ctx, _class| {
             let (closing, outer, inner) = ctx.input(|i| (i.viewport().close_requested(), i.viewport().outer_rect, i.viewport().inner_rect));
             close |= closing;
@@ -1059,16 +1366,12 @@ impl App {
             }
             if !ctx.egui_wants_keyboard_input() {
                 use egui::{Key, Modifiers as M};
+                close |= self.look_keys(ctx, &path);
                 ctx.input_mut(|i| {
-                    close |= i.consume_key(M::NONE, Key::Escape) || i.consume_key(M::NONE, Key::Space);
                     toggle |= i.consume_key(M::NONE, Key::F);
-                    if i.consume_key(M::NONE, Key::ArrowDown) {
-                        step = 1;
-                    }
-                    if i.consume_key(M::NONE, Key::ArrowUp) {
-                        step = -1;
-                    }
                 });
+                // Keys pressed in this window step through the folder as they do over the app.
+                self.browse_keys(ctx, src);
             }
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.horizontal(|ui| {
@@ -1086,21 +1389,16 @@ impl App {
                         if ui.button(label).on_hover_text(tip).clicked() {
                             toggle = true;
                         }
-                        if !self.files.look.from_map {
-                            if ui.button("▶").on_hover_text("Next file (↓)").clicked() {
-                                step = 1;
-                            }
-                            if ui.button("◀").on_hover_text("Previous file (↑)").clicked() {
-                                step = -1;
-                            }
-                        }
-                        let next = if self.files.look.from_map { "" } else { "⏶⏷ next · " };
-                        ui.weak(if cfg!(target_os = "macos") { format!("{next}Space closes") } else { format!("{next}Space or Esc closes") });
+                        ui.scope(|ui| ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| self.browse_bar(ui, src, "⏴ / ⏵")));
                     });
                 });
                 ui.separator();
-                let avail = ui.available_size();
+                let mut avail = ui.available_size();
+                avail.y -= HINTS_H;
+                let hints = Rect::from_min_max(pos2(ui.max_rect().left(), ui.max_rect().bottom() - HINTS_H), ui.max_rect().right_bottom());
+                self.browse.src = Some(src);
                 self.preview_body(ui, &path, &e, avail);
+                look_hints(ui, hints, &e, self.settings.space_mode);
             });
         });
         if toggle {
@@ -1114,9 +1412,6 @@ impl App {
         if close {
             self.files.look.close();
             self.files.look.win_home = None;
-        }
-        if step != 0 && !self.files.look.from_map {
-            self.files_move_cursor(|pos, _| pos.map(|p| p as i64 + step).unwrap_or(0), false);
         }
     }
 
@@ -1249,6 +1544,9 @@ impl App {
             });
             return;
         };
+        if !e.is_dir {
+            ui.horizontal(|ui| self.browse_bar(ui, super::browse::Src::Files, ""));
+        }
         let w = ui.available_width();
         // Folders get an icon; a package (a Logic project, a LightCraft library…) gets a preview
         // like a file.
@@ -1265,6 +1563,7 @@ impl App {
             let facts = ui.data(|d| d.get_temp::<f32>(egui::Id::new("files-preview-facts"))).unwrap_or(150.0);
             let above = ui.cursor().top() - ui.max_rect().top();
             let h = (tall - above - facts - 10.0).max(tall * 0.45).max(120.0);
+            self.browse.src = Some(super::browse::Src::Files);
             self.preview_body(ui, &path, &e, vec2(w, h));
         }
         let facts_top = ui.cursor().top();
@@ -1329,6 +1628,7 @@ impl App {
                 }
                 if !e.is_dir {
                     app.extract_button(ui, &path);
+                    app.export_cube_button(ui, &path);
                 }
                 if app.ask_in_files() && local && kit::button(ui, K::Secondary, Some(Icon::Ai), "Ask AI").on_hover_text("Ask a model running on this computer about it").clicked() {
                     app.open_files_ask(Some(path.clone()));
@@ -1417,10 +1717,16 @@ impl App {
                     ui.end_row();
                 }
             }
-            if let Some(Content::Text { colours: Some(c), .. }) = self.files.look.cache.iter().find(|c| c.0 == path).map(|c| &c.2) {
-                ui.weak("Language");
-                ui.label(&c.language);
-                ui.end_row();
+            if let Some(Content::Text { colours, shader, .. }) = self.files.look.cache.iter().find(|c| c.0 == path).map(|c| &c.2) {
+                if let Some(sh) = shader {
+                    ui.weak("Shader");
+                    ui.add(egui::Label::new(sh.info.headline()).wrap());
+                    ui.end_row();
+                } else if let Some(c) = colours {
+                    ui.weak("Language");
+                    ui.label(&c.language);
+                    ui.end_row();
+                }
             }
             ui.weak("Where");
             ui.add(egui::Label::new(path.parent().map(|p| p.shown()).unwrap_or_default()).wrap());
@@ -1638,9 +1944,21 @@ impl App {
         let ctx = ui.ctx().clone();
         let tint = self.colors.get(e.ext()).copied().unwrap_or(Color32::GRAY);
         if self.files.look.view_of.as_deref() != Some(path) {
+            // Stepped here with Previous or Next: keep the zoom, pan and 3D angle, to compare
+            // like with like. Picked any other way: start afresh.
+            let carried = self.browse.carry_from.take().is_some_and(|from| self.files.look.view_of.as_deref() == Some(from.as_path()));
+            if carried {
+                if let Some(from) = &self.files.look.view_of {
+                    let angle: Option<crate::model3d::Angle> = ui.data(|d| d.get_temp(egui::Id::new(("model-angle", from.as_path()))));
+                    if let Some(a) = angle {
+                        ui.data_mut(|d| d.insert_temp(egui::Id::new(("model-angle", path)), a));
+                    }
+                }
+            } else {
+                self.files.look.zoom = None;
+                self.files.look.pan = Vec2::ZERO;
+            }
             self.files.look.view_of = Some(path.to_path_buf());
-            self.files.look.zoom = None;
-            self.files.look.pan = Vec2::ZERO;
         }
         let (zoom, pan) = (self.files.look.zoom, self.files.look.pan);
         // Reading a file that's only in the cloud downloads it: only when asked to.
@@ -1675,7 +1993,12 @@ impl App {
             }
             return;
         }
-        let mut start_video = false;
+        self.audition_tick(&ctx, path, e);
+        // A video asked to play (Space, K, Auto-Audition) starts once its picture is shown.
+        let mut start_video = self.files.look.want_play.as_deref() == Some(path) && matches!(kind_of(&e.name), Kind::Media(crate::media::Media::Video));
+        if start_video {
+            self.files.look.want_play = None;
+        }
         let Some(c) = self.files.look.get(&ctx, path, e) else {
             let (r, _) = ui.allocate_exact_size(size, Sense::hover());
             ui.put(Rect::from_center_size(r.center(), vec2(24.0, 24.0)), egui::Spinner::new());
@@ -1699,6 +2022,25 @@ impl App {
             if has_text && show_src {
                 text_view(ui, path, &text, truncated, size, None);
                 return;
+            }
+        }
+        // A structured file: the tree, or its text.
+        if let Content::Tree { text, .. } = c {
+            let has_text = text.is_some();
+            if has_text {
+                let pick = egui::Id::new("preview-tree-text");
+                let mut show_text = ui.data_mut(|d| *d.get_persisted_mut_or_default::<bool>(pick));
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut show_text, false, "Tree");
+                    ui.selectable_value(&mut show_text, true, "Text");
+                });
+                ui.data_mut(|d| d.insert_persisted(pick, show_text));
+                size.y -= ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
+                if show_text && let Some((t, truncated, colours)) = text {
+                    let (t, truncated, colours) = (t.clone(), *truncated, colours.clone());
+                    text_view(ui, path, &t, truncated, size, colours.as_deref());
+                    return;
+                }
             }
         }
         // A picture: its layers, channels and exposure.
@@ -1799,7 +2141,7 @@ impl App {
                     }
                 }
             }
-            Content::Text { text, truncated, colours } => {
+            Content::Text { text, truncated, colours, shader } => {
                 let truncated = *truncated;
                 let text = text.clone();
                 let colours = colours.clone();
@@ -1807,43 +2149,38 @@ impl App {
                     markdown_view(ui, path, &text, truncated, size);
                     return;
                 }
+                if let Some(sh) = shader.clone() {
+                    shader_view(ui, path, &text, truncated, size, colours.as_deref(), &sh);
+                    return;
+                }
                 text_view(ui, path, &text, truncated, size, colours.as_deref());
             }
             Content::Sound { play, info, peaks, cover } => {
-                let play = play.clone();
-                let peaks = peaks.clone();
-                let secs = info.secs;
                 if cover.is_none() && let Some((w, h, rgba)) = info.cover.take() {
                     *cover = Some(ctx.load_texture(format!("cover:{}", path.display()), egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba), egui::TextureOptions::LINEAR));
                 }
-                let cover = cover.clone();
-                let (r, _) = ui.allocate_exact_size(size, Sense::hover());
-                // Cover (or the icon), then the waveform, then the controls, as a block in the middle.
-                let wide = (r.width() - 24.0).min(480.0);
-                let wave_h = if peaks.is_some() { 52.0 } else { 0.0 };
-                let art = (r.height() - 62.0 - wave_h - 36.0).clamp(80.0, wide.min(260.0));
-                let block = art + 12.0 + wave_h + 8.0 + 62.0;
-                let top = r.center().y - block / 2.0;
-                let art_rect = Rect::from_center_size(pos2(r.center().x, top + art / 2.0), vec2(art, art));
-                match &cover {
-                    Some(t) => {
-                        let ts = t.size_vec2();
-                        let f = (art / ts.x).min(art / ts.y);
-                        ui.painter().image(t.id(), Rect::from_center_size(art_rect.center(), ts * f), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-                    }
-                    None => self.icons.paint_big(ui, Rect::from_center_size(art_rect.center(), vec2(80.0, 80.0)), false, e.ext(), tint),
-                }
-                let mut y = art_rect.bottom() + 12.0;
-                if let Some(w) = &peaks {
-                    let wr = Rect::from_center_size(pos2(r.center().x, y + wave_h / 2.0), vec2(wide, wave_h));
-                    waveform(ui, &mut self.files.look.player, w, path, wr, secs);
-                    y += wave_h + 8.0;
-                }
-                sound_controls(ui, &mut self.files.look.player, &play, path, Rect::from_center_size(pos2(r.center().x, y + 31.0), vec2(wide.min(360.0), 62.0)));
+                let snd = super::soundview::Sound {
+                    play: play.clone(),
+                    peaks: peaks.clone(),
+                    cover: cover.clone(),
+                    secs: info.secs,
+                    summary: info.summary.clone(),
+                    loops: info.loops.clone(),
+                    cues: info.cues.clone(),
+                };
+                self.sound_view(ui, path, e, size, snd);
             }
             Content::Sheet(book) => {
                 let book = book.clone();
-                sheet_view(ui, path, &book, size);
+                sheet_or_chart(ui, path, &book, size);
+            }
+            Content::Data(d) => {
+                let d = d.clone();
+                data_view(ui, path, &d, size);
+            }
+            Content::Gallery(c) => {
+                let c = c.clone();
+                gallery_view(ui, path, &c, size);
             }
             Content::Pdf(shown) => {
                 let shown = shown.clone();
@@ -1852,6 +2189,10 @@ impl App {
             Content::Archive(tree) => {
                 let tree = tree.clone();
                 archive_view(ui, path, &tree, size);
+            }
+            Content::Swift(m) => {
+                let m = m.clone();
+                super::swiftpane::swift_view(ui, path, &m, size);
             }
             Content::Model { mesh, tex, drawn } => model_view(ui, path, mesh, tex, drawn, size),
             Content::Splat { scene, tex, drawn } => {
@@ -1882,7 +2223,19 @@ impl App {
                     });
                 });
             }
-            Content::Binary | Content::None | Content::Error(_) => {
+            Content::Hex(h) => {
+                let h = h.clone();
+                hex_view(ui, path, &h, size);
+            }
+            Content::Tree { tree, .. } => {
+                let tree = tree.clone();
+                tree_view(ui, path, &tree, size);
+            }
+            Content::Palette(p) => {
+                let p = p.clone();
+                palette_view(ui, path, &p, size);
+            }
+            Content::Binary | Content::Error(_) => {
                 let note = match c {
                     Content::Error(e) => e.clone(),
                     Content::Binary => "No preview for this kind of file".into(),
@@ -2014,7 +2367,7 @@ fn is_markdown(name: &str) -> bool {
 /// A Markdown file, formatted (as the Help Centre draws its pages) or as raw text, with a switch
 /// between the two that's remembered.
 /// Text in a scrolling well, wrapped, in syntax colours for code.
-fn text_view(ui: &mut egui::Ui, path: &Path, text: &str, truncated: bool, size: Vec2, colours: Option<&crate::highlight::Colours>) {
+pub(super) fn text_view(ui: &mut egui::Ui, path: &Path, text: &str, truncated: bool, size: Vec2, colours: Option<&crate::highlight::Colours>) {
     let pal = style::pal(ui);
     egui::Frame::new().fill(pal.well).corner_radius(style::RADIUS).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
         ui.set_min_size(size - vec2(16.0, 16.0));
@@ -2031,6 +2384,578 @@ fn text_view(ui: &mut egui::Ui, path: &Path, text: &str, truncated: bool, size: 
             }
         });
     });
+}
+
+/// The bytes view: offsets, bytes in hex and as characters, with a switch to the readable text
+/// found in them. Only the rows on screen are laid out.
+fn is_binary_plist(path: &Path) -> bool {
+    let mut head = [0u8; 8];
+    std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut head)).is_ok() && &head == b"bplist00"
+}
+
+/// A structured file (property list, JSON, XML) as a tree, keeping its text for the Text view.
+/// Files too large, truncated or that don't parse stay as they were loaded.
+fn as_tree(path: &Path, size: u64, loaded: Content) -> Content {
+    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let binary = matches!(loaded, Content::Binary);
+    // A USD scene or MaterialX document: its prims or materials as a tree, the text a click away.
+    if crate::scene::claims(&name) && !binary && !matches!(loaded, Content::Text { truncated: true, .. }) {
+        return match crate::scene::read(path) {
+            Ok(tree) => match loaded {
+                Content::Text { text, truncated, colours, .. } => Content::Tree { tree: Arc::new(tree), text: Some((text, truncated, colours)) },
+                c => c,
+            },
+            Err(_) => loaded,
+        };
+    }
+    if size > crate::structview::MAX_FILE || !(binary || crate::structview::wants_tree(&name, b"")) || matches!(loaded, Content::Text { truncated: true, .. }) {
+        return loaded;
+    }
+    match crate::structview::read(path) {
+        Ok(tree) => Content::Tree {
+            tree: Arc::new(tree),
+            text: match loaded {
+                Content::Text { text, truncated, colours, .. } => Some((text, truncated, colours)),
+                _ => None,
+            },
+        },
+        Err(_) if binary => hex(path, size),
+        Err(_) => loaded,
+    }
+}
+
+/// A tree of keys and values, folded open a level at a time.
+fn tree_view(ui: &mut egui::Ui, path: &Path, tree: &crate::structview::Tree, size: Vec2) {
+    use crate::structview::{Node, Shape};
+    const MAX_SHOWN: usize = 2000;
+    let pal = style::pal(ui);
+    fn colour(shape: Shape, pal: &style::Pal) -> Color32 {
+        match shape {
+            Shape::Text => Color32::from_rgb(214, 157, 133),
+            Shape::Number => Color32::from_rgb(181, 206, 168),
+            Shape::Bool | Shape::Null => Color32::from_rgb(86, 156, 214),
+            Shape::Date => Color32::from_rgb(197, 134, 192),
+            Shape::Data => Color32::from_rgb(220, 220, 170),
+            Shape::Dict | Shape::List | Shape::Element => pal.weak,
+        }
+    }
+    fn row(ui: &mut egui::Ui, n: &Node, pal: &style::Pal) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.label(egui::RichText::new(&n.key).strong());
+            let first_line = n.value.lines().next().unwrap_or("");
+            let more = n.value.contains('\n');
+            ui.add(egui::Label::new(egui::RichText::new(if more { format!("{first_line} …") } else { first_line.to_string() }).color(colour(n.shape, pal))).truncate())
+                .on_hover_text(if n.value.len() > 80 || more { n.value.as_str() } else { "" });
+        });
+    }
+    fn node(ui: &mut egui::Ui, n: &Node, id: egui::Id, depth: usize, open: usize, compact: bool, chain: bool, pal: &style::Pal) {
+        if n.children.is_empty() {
+            row(ui, n, pal);
+            return;
+        }
+        // A program's, model's or scene's short lists (its libraries, inputs) open, and so does
+        // the first group at each level down (the scene's top prim, a material's shader and what
+        // feeds it); long ones stay folded.
+        let short = compact && depth == 1 && n.children.len() <= 12 && n.children.iter().all(|c| c.children.is_empty());
+        let st = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, depth < open || short || (compact && chain && depth <= 6));
+        let first = n.children.iter().position(|c| !c.children.is_empty());
+        st.show_header(ui, |ui| row(ui, n, pal)).body(|ui| {
+            for (i, c) in n.children.iter().take(MAX_SHOWN).enumerate() {
+                node(ui, c, id.with(i), depth + 1, open, compact, chain && first == Some(i), pal);
+            }
+            if n.children.len() > MAX_SHOWN {
+                ui.weak(format!("{} more not shown", n.children.len() - MAX_SHOWN));
+            }
+        });
+    }
+    egui::Frame::new().fill(pal.well).corner_radius(style::RADIUS).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
+        ui.set_min_size(size - vec2(16.0, 16.0));
+        ui.set_max_size(size - vec2(16.0, 16.0));
+        egui::ScrollArea::both().id_salt(("look-tree", path)).auto_shrink(false).show(ui, |ui| {
+            let id = egui::Id::new(("look-tree", path));
+            // A small file opens fully; a large one a level at a time.
+            let open = if tree.entries <= 300 && !tree.compact { usize::MAX } else { 1 };
+            node(ui, &tree.root, id, 0, open, tree.compact, true, &pal);
+            if tree.dropped > 0 {
+                ui.weak(format!("{} more entries not read", tree.dropped));
+            }
+        });
+    });
+}
+
+/// A palette's swatches, one to a row with its name and value; a click copies the value.
+fn palette_view(ui: &mut egui::Ui, path: &Path, p: &crate::palette::Palette, size: Vec2) {
+    let pal = style::pal(ui);
+    egui::Frame::new().fill(pal.well).corner_radius(style::RADIUS).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
+        ui.set_min_size(size - vec2(16.0, 16.0));
+        ui.set_max_size(size - vec2(16.0, 16.0));
+        let row_h = 26.0;
+        egui::ScrollArea::vertical().id_salt(("look-palette", path)).auto_shrink(false).show_rows(ui, row_h, p.swatches.len(), |ui, rows| {
+            for i in rows {
+                let s = &p.swatches[i];
+                let new_group = s.group.is_some() && (i == 0 || p.swatches[i - 1].group != s.group);
+                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
+                let chip = Rect::from_min_size(r.min + vec2(0.0, 3.0), vec2(36.0, row_h - 6.0));
+                let [cr, cg, cb, ca] = s.rgba;
+                if ca < 255 {
+                    ui.painter().rect_filled(chip, 3.0, Color32::from_gray(170));
+                }
+                ui.painter().rect_filled(chip, 3.0, Color32::from_rgba_unmultiplied(cr, cg, cb, ca));
+                ui.painter().rect_stroke(chip, 3.0, egui::Stroke::new(1.0, pal.weak.gamma_multiply(0.4)), egui::StrokeKind::Inside);
+                let ink = ui.visuals().text_color();
+                let x = chip.max.x + 10.0;
+                let value = match &s.stored { Some(st) => format!("{}  ·  {st}", s.hex()), None => s.hex() };
+                let vg = ui.painter().layout_no_wrap(value, FontId::monospace(11.0), pal.weak);
+                let name_w = (r.max.x - x - vg.size().x - 12.0).max(40.0);
+                let name = if new_group { format!("{}  ·  {}", s.name, s.group.as_deref().unwrap_or("")) } else { s.name.clone() };
+                let mut job = egui::text::LayoutJob::simple_singleline(name, FontId::proportional(12.5), ink);
+                job.wrap = egui::text::TextWrapping::truncate_at_width(name_w);
+                let ng = ui.painter().layout_job(job);
+                ui.painter().galley(egui::pos2(x, r.center().y - ng.size().y / 2.0), ng, ink);
+                ui.painter().galley(egui::pos2(r.max.x - vg.size().x - 4.0, r.center().y - vg.size().y / 2.0), vg, pal.weak);
+                if resp.hovered() {
+                    ui.painter().rect_filled(r, 3.0, pal.weak.gamma_multiply(0.08));
+                }
+                if resp.on_hover_text("Click to copy").clicked() {
+                    ui.ctx().copy_text(s.hex());
+                }
+            }
+        });
+    });
+}
+
+fn hex_view(ui: &mut egui::Ui, path: &Path, h: &HexDump, mut size: Vec2) {
+    let pal = style::pal(ui);
+    let pick_id = egui::Id::new("preview-hex-text");
+    let mut text = ui.data_mut(|d| *d.get_persisted_mut_or_default::<bool>(pick_id));
+    let line_h = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
+    ui.horizontal(|ui| {
+        ui.selectable_value(&mut text, false, "Bytes");
+        ui.add_enabled_ui(!h.strings.is_empty(), |ui| ui.selectable_value(&mut text, true, "Text inside").on_hover_text("Runs of readable characters in the bytes shown"));
+        let shown = if h.total as usize > h.bytes.len() { format!("First {} of {}", crate::scan::human(h.bytes.len() as u64), crate::scan::human(h.total)) } else { crate::scan::human(h.total) };
+        ui.weak(shown);
+    });
+    ui.data_mut(|d| d.insert_persisted(pick_id, text));
+    size.y -= line_h;
+    if let Some(note) = &h.note {
+        let g = ui.painter().layout(note.clone(), FontId::proportional(12.0), pal.weak, size.x.max(60.0));
+        let r = ui.allocate_exact_size(vec2(size.x, g.size().y), Sense::hover()).0;
+        ui.painter().galley(r.min, g, pal.weak);
+        size.y -= r.height() + ui.spacing().item_spacing.y;
+    }
+    let text = text && !h.strings.is_empty();
+    egui::Frame::new().fill(pal.well).corner_radius(style::RADIUS).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
+        ui.set_min_size(size - vec2(16.0, 16.0));
+        ui.set_max_size(size - vec2(16.0, 16.0));
+        let font = FontId::monospace(11.0);
+        let row_h = ui.fonts_mut(|f| f.row_height(&font));
+        let ink = ui.visuals().text_color();
+        let weak = ui.visuals().weak_text_color();
+        if text {
+            egui::ScrollArea::vertical().id_salt(("look-hex-text", path)).auto_shrink(false).show_rows(ui, row_h, h.strings.len(), |ui, rows| {
+                for s in &h.strings[rows] {
+                    ui.add(egui::Label::new(egui::RichText::new(s).font(font.clone()).color(ink)).truncate());
+                }
+            });
+            return;
+        }
+        // 16 bytes a row where it fits, else 8: offset (8) + 3 a byte + gap + 1 a byte.
+        let ch = ui.fonts_mut(|f| f.glyph_width(&font, '0'));
+        let per = if (8.0 + 2.0 + 16.0 * 3.0 + 1.0 + 16.0) * ch <= ui.available_width() { 16 } else { 8 };
+        let rows = h.bytes.len().div_ceil(per);
+        egui::ScrollArea::both().id_salt(("look-hex", path)).auto_shrink(false).show_rows(ui, row_h, rows, |ui, range| {
+            for row in range {
+                let at = row * per;
+                let chunk = &h.bytes[at..(at + per).min(h.bytes.len())];
+                let mut job = egui::text::LayoutJob::default();
+                let fmt = |c: Color32| egui::TextFormat { font_id: font.clone(), color: c, ..Default::default() };
+                job.append(&format!("{at:08x}  "), 0.0, fmt(weak));
+                let mut hexs = String::with_capacity(per * 3);
+                for i in 0..per {
+                    match chunk.get(i) {
+                        Some(b) => hexs.push_str(&format!("{b:02x} ")),
+                        None => hexs.push_str("   "),
+                    }
+                }
+                job.append(&hexs, 0.0, fmt(ink));
+                let chars: String = chunk.iter().map(|&b| if (0x20..0x7f).contains(&b) { b as char } else { '·' }).collect();
+                job.append(&format!(" {chars}"), 0.0, fmt(weak));
+                ui.add(egui::Label::new(job).wrap_mode(egui::TextWrapMode::Extend));
+            }
+        });
+    });
+}
+
+/// A shader: its drawn picture (only once asked for), its overview (what it is, whether it
+/// runs on its own, parameters, what it depends on, diagnostics) or its source, a click apart.
+fn shader_view(ui: &mut egui::Ui, path: &Path, text: &str, truncated: bool, size: Vec2, colours: Option<&crate::highlight::Colours>, sh: &ShaderShown) {
+    use crate::shaderrun::{Job, View};
+    let pal = style::pal(ui);
+    // 0 drawn, 1 overview, 2 source; source until a picture is asked for.
+    let tab_id = egui::Id::new("preview-shader-tab");
+    let mut tab = ui.data_mut(|d| *d.get_persisted_mut_or_insert_with::<u8>(tab_id, || 2));
+    let views: Vec<View> = sh.ready.as_ref().map(|r| r.views().to_vec()).unwrap_or_default();
+    let drawable = !views.is_empty();
+    let job = crate::shaderrun::job(path);
+    let running = job == Some(Job::Running);
+    // The view picked last, kept from file to file.
+    let view_id = egui::Id::new("preview-shader-view");
+    let mut view = ui.data_mut(|d| d.get_persisted::<u8>(view_id)).map(|v| match v {
+        1 => View::Filter,
+        2 => View::Object,
+        _ => View::Flat,
+    });
+    if !view.is_some_and(|v| views.contains(&v)) {
+        view = views.first().copied();
+    }
+    let mut render = false;
+    egui::Frame::new().fill(pal.well).corner_radius(style::RADIUS).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
+        ui.set_min_size(size - vec2(16.0, 16.0));
+        ui.set_max_size(size - vec2(16.0, 16.0));
+        let mut narrow = false;
+        ui.horizontal(|ui| {
+            if drawable {
+                ui.selectable_value(&mut tab, 0, "Rendered");
+            }
+            ui.selectable_value(&mut tab, 1, "Overview");
+            ui.selectable_value(&mut tab, 2, "Source");
+            // The language and stage where there's room beside the button.
+            if ui.available_width() > 260.0 {
+                ui.add_space(8.0);
+                ui.weak(sh.info.badge());
+            }
+            narrow = ui.available_width() < 110.0;
+            if drawable && !narrow {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| render_button(ui, running, &mut render));
+            }
+        });
+        // A narrow pane: the button on a line of its own.
+        if drawable && narrow {
+            ui.horizontal(|ui| render_button(ui, running, &mut render));
+        }
+        if tab == 0 && !drawable {
+            tab = 2;
+        }
+        ui.separator();
+        if tab == 0 {
+            let view = view.unwrap_or(View::Flat);
+            if views.len() > 1 {
+                ui.horizontal(|ui| {
+                    let mut v = view;
+                    for &x in &views {
+                        ui.selectable_value(&mut v, x, x.label());
+                    }
+                    if v != view {
+                        ui.data_mut(|d| d.insert_persisted(view_id, match v {
+                            View::Flat => 0u8,
+                            View::Filter => 1,
+                            View::Object => 2,
+                        }));
+                    }
+                });
+            }
+            shader_picture(ui, path, sh, view, job.as_ref(), &mut render);
+            return;
+        }
+        egui::ScrollArea::vertical().id_salt(("look-shader", path, tab)).auto_shrink(false).show(ui, |ui| {
+            ui.set_max_width(ui.available_width());
+            if tab == 2 {
+                let ink = ui.visuals().text_color();
+                let job = match colours {
+                    Some(c) => coloured_job(text, if ui.visuals().dark_mode { &c.dark } else { &c.light }, ink),
+                    None => egui::text::LayoutJob::simple(text.to_string(), FontId::monospace(12.0), ink, f32::INFINITY),
+                };
+                numbered(ui, text, job);
+                if truncated {
+                    ui.weak("… (only the first 256 KB is shown)");
+                }
+            } else {
+                doc_blocks(ui, &sh.blocks);
+            }
+        });
+    });
+    if render && !running {
+        crate::shaderrun::start(path, Vec::new());
+        tab = 0;
+    }
+    if running || render {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(150));
+    }
+    ui.data_mut(|d| d.insert_persisted(tab_id, tab));
+}
+
+/// The shader's own inputs (from the standard drawing's `params`), with a slider or colour for
+/// each and a Reset. `set`: the values the user changed, by name.
+fn shader_params(ui: &mut egui::Ui, path: &Path, params: &[crate::shaderhelper::Tunable], ranges: &[(String, [f32; 2])], set: &mut crate::shaderlive::Values, open_id: egui::Id, height: f32) {
+    let mut open = ui.data_mut(|d| d.get_persisted::<bool>(open_id)).unwrap_or(true);
+    ui.horizontal(|ui| {
+        let arrow = if open { "⏷" } else { "⏵" };
+        if ui.add(egui::Button::new(format!("{arrow} Parameters ({})", params.len())).frame(false)).on_hover_text("The shader's own inputs: change them to see what they do. Nothing here changes the file").clicked() {
+            open = !open;
+        }
+        if ui.add_enabled(!set.is_empty(), egui::Button::new("Reset parameters").small()).clicked() {
+            set.clear();
+        }
+    });
+    ui.data_mut(|d| d.insert_persisted(open_id, open));
+    if !open || height <= 24.0 {
+        return;
+    }
+    egui::ScrollArea::vertical().id_salt(("shader-params", path)).max_height(height - 26.0).auto_shrink([false, true]).show(ui, |ui| {
+        egui::Grid::new(("shader-params-grid", path)).num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
+            for p in params {
+                let mut v = set.iter().find(|(n, _)| n == &p.name).map(|x| x.1.clone()).unwrap_or_else(|| p.value.clone());
+                let before = v.clone();
+                let label = ui.label(&p.name);
+                if p.made_up {
+                    label.on_hover_text("The file gives no value for this: Filescape made one up");
+                }
+                let l = p.name.to_ascii_lowercase();
+                let colour = (l.contains("colo") || l.contains("tint")) && (v.len() == 3 || v.len() == 4);
+                ui.horizontal(|ui| {
+                    if colour {
+                        let mut c = [v[0], v[1], v[2]];
+                        ui.color_edit_button_rgb(&mut c);
+                        v[..3].copy_from_slice(&c);
+                    } else {
+                        let given = ranges.iter().find(|(n, _)| n == &p.name).map(|r| r.1);
+                        for x in v.iter_mut() {
+                            let r = given.unwrap_or_else(|| {
+                                let base = p.value.iter().fold(0.0f32, |m, y| m.max(y.abs()));
+                                if base <= 1.0 { [if p.value.iter().any(|y| *y < 0.0) { -1.0 } else { 0.0 }, 1.0] } else { [-base * 2.0, base * 2.0] }
+                            });
+                            let lo = r[0].min(*x);
+                            let hi = r[1].max(*x);
+                            ui.add(egui::Slider::new(x, lo..=hi).max_decimals(3).trailing_fill(true));
+                        }
+                    }
+                });
+                ui.end_row();
+                if v != before {
+                    match set.iter_mut().find(|(n, _)| n == &p.name) {
+                        Some(e) => e.1 = v,
+                        None => set.push((p.name.clone(), v)),
+                    }
+                }
+            }
+        });
+    });
+}
+
+/// The pane's Render Shader button, or that it's drawing.
+fn render_button(ui: &mut egui::Ui, running: bool, render: &mut bool) {
+    if running {
+        ui.add(egui::Spinner::new().size(14.0));
+        ui.weak("Drawing…");
+    } else if ui.button("Render Shader").on_hover_text("Run this shader on the graphics chip, in a separate helper, and show what it draws").clicked() {
+        *render = true;
+    }
+}
+
+/// The drawn picture of a shader in `view`, or a button to draw it, or what went wrong.
+fn shader_picture(ui: &mut egui::Ui, path: &Path, sh: &ShaderShown, view: crate::shaderrun::View, job: Option<&crate::shaderrun::Job>, render: &mut bool) {
+    use crate::shaderrun::Job;
+    let generation = crate::shaderrun::generation();
+    let mut slot = sh.drawn.lock().unwrap_or_else(|e| e.into_inner());
+    if !slot.as_ref().is_some_and(|s| s.view == view && s.generation == generation) {
+        let picture = crate::shaderrun::cached_view(path, &sh.info, view).map(|(img, a)| {
+            let px = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
+            (ui.ctx().load_texture(format!("shader:{}:{view:?}", path.display()), px, egui::TextureOptions::LINEAR), a)
+        });
+        *slot = Some(ShaderPicture { view, generation, picture });
+    }
+    let picture = slot.as_ref().and_then(|s| s.picture.as_ref());
+    let notes = sh.ready.as_ref().map(|r| r.adapted_notes.clone()).unwrap_or_default();
+    match (picture, job) {
+        (Some((base, base_answer)), _) => {
+            use crate::shaderlive::Look;
+            let ctx = ui.ctx().clone();
+            // How shaders are looked at, kept from file to file; playing is this file's only.
+            let look_id = egui::Id::new("preview-shader-look");
+            let mut look: Look = ui.data_mut(|d| d.get_persisted(look_id)).unwrap_or_default();
+            let play_id = egui::Id::new(("preview-shader-play", path));
+            let animated = sh.ready.as_ref().is_some_and(|r| r.animated());
+            let mut playing = animated && ui.data(|d| d.get_temp::<bool>(play_id)).unwrap_or(false);
+            if ctx.input(|i| i.viewport().focused) == Some(false) {
+                playing = false;
+            }
+            if playing {
+                look.time = (look.time + ctx.input(|i| i.stable_dt).min(0.1)) % 30.0;
+            }
+            let dragging = ctx.input(|i| i.pointer.any_down()) && ui.data(|d| d.get_temp::<bool>(egui::Id::new("preview-shader-drag"))).unwrap_or(false);
+            // The user's values for the shader's inputs, for this file only.
+            let set_id = egui::Id::new(("preview-shader-set", path));
+            let mut set: crate::shaderlive::Values = ui.data(|d| d.get_temp(set_id)).unwrap_or_default();
+            let live_wanted = playing || !look.standard(view) || !set.is_empty();
+            // Drawn live: smaller while it moves, full size once it stops.
+            let mut live = sh.live.lock().unwrap_or_else(|e| e.into_inner());
+            if live_wanted {
+                let size = if playing || dragging { [400, 300] } else { crate::shaderrun::PANE_SIZE };
+                let want = (look.draw(view, size), set.clone());
+                if live.1.as_ref() != Some(&want) {
+                    crate::shaderlive::ask(path, want.0, &want.1);
+                    live.1 = Some(want);
+                }
+                if let Some(l) = crate::shaderlive::latest(path)
+                    && live.0.as_ref().is_none_or(|x| x.0 != l.seq)
+                {
+                    let px = egui::ColorImage::from_rgba_unmultiplied([l.image.width() as usize, l.image.height() as usize], l.image.as_raw());
+                    let tex = ctx.load_texture(format!("shader-live:{}", path.display()), px, egui::TextureOptions::LINEAR);
+                    live.0 = Some((l.seq, tex, l.answer, l.draw, l.set));
+                }
+            } else {
+                live.1 = None;
+            }
+            let shown = live.0.as_ref().filter(|x| live_wanted && x.3.view == view);
+            let (tex, a, drawn_at) = match shown {
+                Some((_, t, a, d, _)) => (t.clone(), a.clone(), d.time),
+                None => (base.clone(), base_answer.clone(), crate::shaderhelper::Draw::TIME),
+            };
+            let waiting = live_wanted && (crate::shaderlive::busy() || shown.is_none_or(|x| live.1.as_ref().is_some_and(|w| w.0 != x.3 || w.1 != x.4)));
+            drop(live);
+            // The picture, as large as fits with room for the controls and notes under it.
+            let avail = ui.available_size();
+            // Short of room: the notes go in the label's tooltip.
+            let roomy = avail.y > 300.0;
+            // The shader's own inputs, listed under the controls (from the standard drawing,
+            // which names them all with the values it used).
+            let params = &base_answer.params;
+            let params_open_id = egui::Id::new("preview-shader-params-open");
+            let params_open = !params.is_empty() && ui.data_mut(|d| *d.get_persisted_mut_or_insert_with(params_open_id, || true));
+            let params_h = if params.is_empty() { 0.0 } else if params_open && roomy { (params.len() as f32 * 24.0 + 28.0).min(avail.y * 0.3) } else { 24.0 };
+            let room = vec2(avail.x, (avail.y - params_h - if roomy { 86.0 } else { 56.0 }).max(avail.y * 0.45));
+            let ts = tex.size_vec2();
+            let k = (room.x / ts.x).min(room.y / ts.y).max(0.05);
+            let object = view == crate::shaderrun::View::Object;
+            let resp = ui.vertical_centered(|ui| ui.add(egui::Image::new((tex.id(), ts * k)).corner_radius(4.0).sense(if object { Sense::click_and_drag() } else { Sense::hover() }))).inner;
+            if waiting {
+                // Painted, not laid out: a widget put there would pull the layout back up.
+                egui::Spinner::new().size(14.0).paint_at(ui, Rect::from_center_size(resp.rect.right_top() + vec2(-16.0, 16.0), vec2(16.0, 16.0)));
+            }
+            if let Some(e) = crate::shaderlive::failed(path).filter(|_| live_wanted) {
+                ui.painter().text(resp.rect.left_bottom() + vec2(8.0, -8.0), Align2::LEFT_BOTTOM, e, FontId::proportional(11.0), Color32::from_rgb(240, 120, 110));
+            }
+            if object {
+                // Drag to turn, right-drag or Shift-drag to move, scroll to zoom, double-click
+                // to put it back.
+                let shift = ctx.input(|i| i.modifiers.shift);
+                let d = resp.drag_delta();
+                if resp.dragged_by(egui::PointerButton::Primary) && !shift {
+                    look.yaw -= d.x * 0.01;
+                    look.pitch = (look.pitch + d.y * 0.01).clamp(-0.2, 1.4);
+                } else if resp.dragged() {
+                    look.pan[0] = (look.pan[0] - d.x * 0.005 / look.zoom).clamp(-3.0, 3.0);
+                    look.pan[1] = (look.pan[1] + d.y * 0.005 / look.zoom).clamp(-3.0, 3.0);
+                }
+                ui.data_mut(|m| m.insert_temp(egui::Id::new("preview-shader-drag"), resp.dragged()));
+                if resp.hovered() {
+                    let scroll = ctx.input(|i| i.smooth_scroll_delta.y + (i.zoom_delta() - 1.0) * 200.0);
+                    if scroll != 0.0 {
+                        look.zoom = (look.zoom * (scroll * 0.003).exp()).clamp(0.4, 4.0);
+                    }
+                    ctx.set_cursor_icon(if resp.dragged() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab });
+                }
+                if resp.double_clicked() {
+                    look.reset_view();
+                }
+                resp.on_hover_text("Drag to turn it, right-drag or Shift-drag to move it, scroll to zoom, double-click to put it back");
+            }
+            if !params.is_empty() {
+                shader_params(ui, path, params, sh.ready.as_ref().map(|r| &r.ranges[..]).unwrap_or(&[]), &mut set, params_open_id, params_h);
+            }
+            // Object, light and time.
+            ui.horizontal_wrapped(|ui| {
+                if object {
+                    egui::ComboBox::from_id_salt("shader-shape").selected_text(look.shape.label()).show_ui(ui, |ui| {
+                        for s in crate::shadergeom::Shape::ALL {
+                            ui.selectable_value(&mut look.shape, s, s.label());
+                        }
+                    });
+                    egui::ComboBox::from_id_salt("shader-light").selected_text(look.lighting.label()).show_ui(ui, |ui| {
+                        for l in crate::shaderhelper::Lighting::ALL {
+                            ui.selectable_value(&mut look.lighting, l, l.label());
+                        }
+                    });
+                    ui.toggle_value(&mut look.wireframe, "Wireframe").on_hover_text("Show the object's mesh over the shader");
+                    if ui.add_enabled(!look.is_reset(), egui::Button::new("Reset").small()).on_hover_text("The standard view: the shader ball in the studio, from the front").clicked() {
+                        look.reset_view();
+                    }
+                }
+                if animated {
+                    if ui.small_button(if playing { "⏸ Pause" } else { "▶ Play" }).on_hover_text("Run it with time moving. It stops when you look at another file or switch away from Filescape").clicked() {
+                        playing = !playing;
+                    }
+                    ui.add(egui::Slider::new(&mut look.time, 0.0..=30.0).suffix(" s").fixed_decimals(1).trailing_fill(true)).on_hover_text("The time the shader is drawn at");
+                }
+            });
+            let adapted = !a.reference.is_empty() || !notes.is_empty() || !a.notes.is_empty();
+            let mut lines = Vec::new();
+            if !a.reference.is_empty() {
+                lines.push(format!("Reference values for {}", a.reference.join(", ")));
+            }
+            lines.extend(notes.iter().cloned());
+            lines.extend(a.notes.iter().cloned());
+            ui.horizontal(|ui| {
+                let why = "Drawn with Filescape's reference inputs, not the app this shader was written for, so it may not look exactly as it does there";
+                let tip = if roomy || lines.is_empty() { why.to_string() } else { format!("{why}.\n\n{}", lines.join(".\n")) };
+                if adapted {
+                    ui.label(egui::RichText::new("Adapted preview").strong()).on_hover_text(tip);
+                } else {
+                    ui.label(egui::RichText::new("Preview").strong());
+                }
+                let what = if object { format!("{} · {}", look.shape.label(), look.lighting.label()) } else { view.label().to_string() };
+                if matches!(job, Some(Job::Running)) {
+                    ui.add(egui::Spinner::new().size(12.0));
+                } else if ui.small_button("Render again").on_hover_text("Draw the standard view again, for the map and this preview").clicked() {
+                    *render = true;
+                }
+                ui.add(egui::Label::new(egui::RichText::new(format!("{what} at {drawn_at:.1} s")).weak()).truncate());
+            });
+            if roomy && !lines.is_empty() {
+                ui.add(egui::Label::new(egui::RichText::new(lines.join(". ")).small().weak()).wrap());
+            }
+            ui.data_mut(|d| {
+                d.insert_persisted(look_id, look);
+                d.insert_temp(play_id, playing);
+                d.insert_temp(set_id, set);
+            });
+            if playing || waiting || dragging {
+                ctx.request_repaint_after(std::time::Duration::from_millis(if playing { 16 } else { 60 }));
+            }
+        }
+        (None, Some(Job::Running)) => {
+            ui.add_space((ui.available_height() / 2.0 - 24.0).max(0.0));
+            ui.vertical_centered(|ui| {
+                ui.add(egui::Spinner::new().size(24.0));
+                ui.weak("Drawing in the shader helper…");
+            });
+        }
+        (None, Some(Job::Failed(e))) => {
+            ui.add_space(16.0);
+            ui.vertical_centered(|ui| {
+                ui.label(egui::RichText::new("It couldn't be drawn").strong());
+                ui.add(egui::Label::new(egui::RichText::new(e).monospace().small()).wrap());
+                ui.add_space(6.0);
+                if ui.button("Try again").clicked() {
+                    *render = true;
+                }
+                ui.weak("The Overview tab has what the checker found.");
+            });
+        }
+        (None, _) => {
+            ui.add_space((ui.available_height() / 2.0 - 48.0).max(0.0));
+            ui.vertical_centered(|ui| {
+                ui.weak("Not drawn yet. Shaders only run when you ask.");
+                ui.add_space(6.0);
+                if ui.add(egui::Button::new(egui::RichText::new("Render Shader").size(15.0)).min_size(vec2(140.0, 30.0))).clicked() {
+                    *render = true;
+                }
+                ui.add_space(6.0);
+                ui.weak(format!("Drawn {} with reference inputs, in a separate helper with a time limit.", view.label().to_lowercase().replace("2d", "in 2D").replace("3d", "on the shader ball")));
+            });
+        }
+    }
 }
 
 /// Text laid out with its line numbers in a gutter at the left: the number on the first row of
@@ -2061,12 +2986,225 @@ fn numbered(ui: &mut egui::Ui, text: &str, mut job: egui::text::LayoutJob) {
     p.galley(r.min + vec2(gutter, 0.0), galley, ui.visuals().text_color());
 }
 
+/// Ask the preview of this file (in a preview pane or Quick Look) to show a page or sheet
+/// (from 0): a PDF scrolls to it, a workbook switches to it. Used by the treemap's tiles.
+pub(super) fn pane_goto(ctx: &egui::Context, path: &Path, page: usize) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new(("pane-goto", path)), page));
+    ctx.request_repaint();
+}
+
+fn take_goto(ctx: &egui::Context, path: &Path) -> Option<usize> {
+    ctx.data_mut(|d| d.remove_temp::<usize>(egui::Id::new(("pane-goto", path))))
+}
+
+/// The page or sheet (from 0) the preview of this file last showed, if it has pages.
+pub(super) fn pane_page(ctx: &egui::Context, path: &Path) -> Option<usize> {
+    ctx.data(|d| d.get_temp::<usize>(egui::Id::new(("pane-page", path))))
+}
+
+fn set_pane_page(ctx: &egui::Context, path: &Path, page: usize) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new(("pane-page", path)), page));
+}
+
 /// A workbook: a switch between its sheets, and the cells of the one picked, drawn only where
 /// they're on screen.
+/// An asset catalog as a grid: each set's picture or colour, with its name and kind.
+fn gallery_view(ui: &mut egui::Ui, path: &Path, c: &crate::texture::Catalog, size: Vec2) {
+    let pal = style::pal(ui);
+    let tex_id = egui::Id::new(("gallery-tex", path));
+    let mut texs: Arc<Vec<Option<egui::TextureHandle>>> = ui.data(|d| d.get_temp(tex_id)).unwrap_or_default();
+    if texs.len() != c.assets.len() {
+        texs = Arc::new(
+            c.assets
+                .iter()
+                .enumerate()
+                .map(|(i, a)| a.picture.as_ref().map(|p| ui.ctx().load_texture(format!("asset-{}-{i}", path.display()), egui::ColorImage::from_rgba_unmultiplied([p.width() as usize, p.height() as usize], p), egui::TextureOptions::LINEAR)))
+                .collect(),
+        );
+        ui.data_mut(|d| d.insert_temp(tex_id, texs.clone()));
+    }
+    egui::Frame::new().fill(pal.well).corner_radius(style::RADIUS).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
+        ui.set_min_size(size - vec2(16.0, 16.0));
+        ui.set_max_size(size - vec2(16.0, 16.0));
+        let cell = vec2(104.0, 124.0);
+        let cols = ((ui.available_width() + 8.0) / (cell.x + 8.0)).floor().max(1.0) as usize;
+        let rows = c.assets.len().div_ceil(cols);
+        egui::ScrollArea::vertical().id_salt(("look-gallery", path)).auto_shrink(false).show_rows(ui, cell.y + 8.0, rows + usize::from(c.more > 0), |ui, range| {
+            for row in range {
+                if row == rows {
+                    ui.weak(format!("… and {} more", c.more));
+                    continue;
+                }
+                ui.horizontal(|ui| {
+                    for i in row * cols..((row + 1) * cols).min(c.assets.len()) {
+                        let a = &c.assets[i];
+                        let (r, resp) = ui.allocate_exact_size(cell, Sense::hover());
+                        let well = Rect::from_min_size(r.min, vec2(cell.x, cell.x));
+                        let p = ui.painter();
+                        // A checkerboard behind pictures with transparency.
+                        let sq = 8.0;
+                        for y in 0..(well.height() / sq) as usize {
+                            for x in 0..(well.width() / sq) as usize {
+                                let shade = if (x + y) % 2 == 0 { 58 } else { 48 };
+                                p.rect_filled(Rect::from_min_size(well.min + vec2(x as f32 * sq, y as f32 * sq), vec2(sq, sq)), 0.0, Color32::from_gray(shade));
+                            }
+                        }
+                        if let Some(t) = &texs[i] {
+                            let s = t.size_vec2();
+                            let k = ((well.width() - 8.0) / s.x).min((well.height() - 8.0) / s.y).min(4.0);
+                            p.image(t.id(), Rect::from_center_size(well.center(), s * k), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                        } else if let Some([cr, cg, cb, ca]) = a.colour {
+                            p.rect_filled(well.shrink(10.0), 6.0, Color32::from_rgba_unmultiplied(cr, cg, cb, ca));
+                        } else {
+                            let empty = match a.kind {
+                                "Colour" => "No colour set",
+                                "Image" | "App icon" => "No picture",
+                                k => k,
+                            };
+                            p.text(well.center(), egui::Align2::CENTER_CENTER, empty, FontId::proportional(11.0), pal.weak);
+                        }
+                        p.rect_stroke(well, 4.0, egui::Stroke::new(1.0, pal.weak.gamma_multiply(0.3)), egui::StrokeKind::Inside);
+                        let mut job = egui::text::LayoutJob::simple_singleline(a.name.clone(), FontId::proportional(11.5), ui.visuals().text_color());
+                        job.wrap = egui::text::TextWrapping::truncate_at_width(cell.x);
+                        let g = ui.painter().layout_job(job);
+                        ui.painter().galley(pos2(r.min.x, well.max.y + 3.0), g, Color32::WHITE);
+                        ui.painter().text(pos2(r.min.x, well.max.y + 17.0), egui::Align2::LEFT_TOP, a.kind, FontId::proportional(10.0), pal.weak);
+                        let tip = match a.colour {
+                            Some([r, g, b, al]) => format!("{} · #{r:02X}{g:02X}{b:02X}{}", a.name, if al < 255 { format!(" · {}% opaque", al as u32 * 100 / 255) } else { String::new() }),
+                            None => a.name.clone(),
+                        };
+                        resp.on_hover_text(tip);
+                    }
+                });
+                ui.add_space(8.0);
+            }
+        });
+    });
+}
+
+/// Plain text that's a table of numbers: a chart, with the table and the text a click away.
+fn numeric(c: Content) -> Content {
+    match c {
+        Content::Text { text, truncated, colours, shader: None } => {
+            if crate::numbers::numeric_text(&text).is_none() {
+                return Content::Text { text, truncated, colours, shader: None };
+            }
+            match crate::numbers::from_text(text.clone(), truncated) {
+                Some(d) => Content::Data(Arc::new(d)),
+                None => Content::Text { text, truncated, colours, shader: None },
+            }
+        }
+        c => c,
+    }
+}
+
+/// A row of view tabs; returns the height it took.
+fn view_tabs(ui: &mut egui::Ui, id: egui::Id, tabs: &[(crate::numbers::Tab, &str)], first: crate::numbers::Tab) -> crate::numbers::Tab {
+    let mut pick = ui.data(|d| d.get_temp::<crate::numbers::Tab>(id)).filter(|t| tabs.iter().any(|(k, _)| k == t)).unwrap_or(first);
+    if tabs.len() > 1 {
+        ui.horizontal(|ui| {
+            for (k, label) in tabs {
+                ui.selectable_value(&mut pick, *k, *label);
+            }
+        });
+        ui.add_space(2.0);
+    }
+    ui.data_mut(|d| d.insert_temp(id, pick));
+    pick
+}
+
+/// A spreadsheet or CSV file: its cells, or a chart of its number columns when it has some.
+fn sheet_or_chart(ui: &mut egui::Ui, path: &Path, book: &Arc<crate::sheets::Book>, size: Vec2) {
+    use crate::numbers::Tab;
+    let pick = ui.data(|d| d.get_temp::<usize>(egui::Id::new(("preview-sheet", path)))).unwrap_or(0).min(book.sheets.len() - 1);
+    let key = egui::Id::new(("sheet-chart", path, pick, Arc::as_ptr(book) as usize));
+    let plot = match ui.data(|d| d.get_temp::<Arc<Option<crate::numbers::Plot>>>(key)) {
+        Some(p) => p,
+        None => {
+            let p = Arc::new(crate::numbers::chart(&book.sheets[pick]));
+            ui.data_mut(|d| d.insert_temp(key, p.clone()));
+            p
+        }
+    };
+    let Some(plot) = plot.as_ref() else {
+        return sheet_view(ui, path, book, size);
+    };
+    let top = ui.cursor().min.y;
+    let tab = view_tabs(ui, egui::Id::new(("sheet-view", path)), &[(Tab::Table, "Table"), (Tab::Chart, "Chart")], Tab::Table);
+    let size = vec2(size.x, (size.y - (ui.cursor().min.y - top)).max(60.0));
+    match tab {
+        Tab::Chart => chart_frame(ui, path, plot, size),
+        _ => sheet_view(ui, path, book, size),
+    }
+}
+
+fn chart_frame(ui: &mut egui::Ui, path: &Path, plot: &crate::numbers::Plot, size: Vec2) {
+    let pal = style::pal(ui);
+    egui::Frame::new().fill(pal.well).corner_radius(style::RADIUS).inner_margin(egui::Margin::same(6)).show(ui, |ui| {
+        super::plotview::chart(ui, path, plot, size - vec2(12.0, 12.0));
+    });
+}
+
+/// Numbers: the chart, the arrays or rows as a table, and the text, a click apart.
+fn data_view(ui: &mut egui::Ui, path: &Path, d: &Arc<crate::numbers::Data>, size: Vec2) {
+    use crate::numbers::Tab;
+    let mut tabs = Vec::new();
+    if d.plot.is_some() || d.note.is_some() {
+        tabs.push((Tab::Chart, "Chart"));
+    }
+    if d.book.is_some() {
+        tabs.push((Tab::Table, if d.text.is_some() { "Table" } else { "Contents" }));
+    }
+    if d.text.is_some() {
+        tabs.push((Tab::Text, "Text"));
+    }
+    let top = ui.cursor().min.y;
+    let first = if tabs.iter().any(|(t, _)| *t == d.first) { d.first } else { tabs.first().map_or(Tab::Chart, |t| t.0) };
+    let tab = view_tabs(ui, egui::Id::new(("data-view", path)), &tabs, first);
+    let size = vec2(size.x, (size.y - (ui.cursor().min.y - top)).max(60.0));
+    let pal = style::pal(ui);
+    match tab {
+        Tab::Chart => match &d.plot {
+            Some(p) => chart_frame(ui, path, p, size),
+            None => {
+                egui::Frame::new().fill(pal.well).corner_radius(style::RADIUS).inner_margin(egui::Margin::same(12)).show(ui, |ui| {
+                    ui.set_min_size(size - vec2(24.0, 24.0));
+                    ui.set_max_size(size - vec2(24.0, 24.0));
+                    ui.weak(d.note.as_deref().unwrap_or("Nothing to draw."));
+                });
+            }
+        },
+        Tab::Table => {
+            if let Some(b) = &d.book {
+                sheet_view(ui, path, b, size);
+            }
+        }
+        Tab::Text => {
+            if let Some((text, truncated)) = &d.text {
+                egui::Frame::new().fill(pal.well).corner_radius(style::RADIUS).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
+                    ui.set_min_size(size - vec2(16.0, 16.0));
+                    ui.set_max_size(size - vec2(16.0, 16.0));
+                    egui::ScrollArea::both().id_salt(("look-numtext", path)).auto_shrink(false).show(ui, |ui| {
+                        let job = egui::text::LayoutJob::simple(text.clone(), FontId::monospace(12.0), ui.visuals().text_color(), f32::INFINITY);
+                        numbered(ui, text, job);
+                        if *truncated {
+                            ui.weak("… (only the start of the file is shown)");
+                        }
+                    });
+                });
+            }
+        }
+    }
+}
+
 fn sheet_view(ui: &mut egui::Ui, path: &Path, book: &crate::sheets::Book, size: Vec2) {
     let pal = style::pal(ui);
     let pick_id = egui::Id::new(("preview-sheet", path));
+    if let Some(p) = take_goto(ui.ctx(), path) {
+        ui.data_mut(|d| d.insert_temp(pick_id, p));
+    }
     let mut pick = ui.data(|d| d.get_temp::<usize>(pick_id)).unwrap_or(0).min(book.sheets.len() - 1);
+    set_pane_page(ui.ctx(), path, pick);
     egui::Frame::new().fill(pal.well).corner_radius(style::RADIUS).inner_margin(egui::Margin::same(6)).show(ui, |ui| {
         ui.set_min_size(size - vec2(12.0, 12.0));
         ui.set_max_size(size - vec2(12.0, 12.0));
@@ -2755,7 +3893,13 @@ fn pdf_view(ui: &mut egui::Ui, path: &Path, shown: &Arc<PdfShown>, size: Vec2) {
         let width = ui.available_width() - 4.0;
         let heights: Vec<f32> = shown.doc.sizes.iter().map(|[w, h]| width * h / w).collect();
         let total = heights.iter().sum::<f32>() + GAP * n.saturating_sub(1) as f32;
-        let out = egui::ScrollArea::vertical().id_salt(("look-pdf", path)).auto_shrink(false).show_viewport(ui, |ui, view| {
+        let mut scroll = egui::ScrollArea::vertical().id_salt(("look-pdf", path)).auto_shrink(false);
+        // A page asked for from the map: scrolled to, its top at the top.
+        if let Some(p) = take_goto(ui.ctx(), path) {
+            let y: f32 = heights.iter().take(p.min(n)).map(|h| h + GAP).sum();
+            scroll = scroll.vertical_scroll_offset(y);
+        }
+        let out = scroll.show_viewport(ui, |ui, view| {
             let (r, _) = ui.allocate_exact_size(vec2(width, total), Sense::hover());
             let want = ((width * ppp).round() as u32).clamp(64, 2400);
             let near = view.expand2(vec2(0.0, view.height()));
@@ -2768,7 +3912,8 @@ fn pdf_view(ui: &mut egui::Ui, path: &Path, shown: &Arc<PdfShown>, size: Vec2) {
                 let local = Rect::from_min_size(pos2(0.0, y), vec2(width, *h));
                 let pr = Rect::from_min_size(r.min + vec2(0.0, y), vec2(width, *h));
                 y += h + GAP;
-                if local.center().y <= view.center().y || i == 0 {
+                // The page the middle of the view is on.
+                if local.min.y <= view.center().y || i == 0 {
                     current = i;
                 }
                 if !local.intersects(keep) {
@@ -2826,6 +3971,7 @@ fn pdf_view(ui: &mut egui::Ui, path: &Path, shown: &Arc<PdfShown>, size: Vec2) {
             }
             current
         });
+        set_pane_page(ui.ctx(), path, out.inner);
         // Which page is in the middle of the view, over the bottom left corner.
         let label = format!("Page {} of {}", out.inner + 1, group(n as u64));
         let g = ui.painter().layout_no_wrap(label, FontId::proportional(11.0), Color32::WHITE);
@@ -2876,6 +4022,13 @@ fn doc_blocks(ui: &mut egui::Ui, blocks: &[crate::help::doc::Block]) {
 /// A Word, PowerPoint or OpenDocument file: formatted, or the picture saved with it when its
 /// words can't be read.
 fn load_doc(path: &Path) -> Content {
+    // A compiled shader: what its header says. Never run.
+    if path.file_name().is_some_and(|n| crate::shader::compiled_name(&n.to_string_lossy())) {
+        return match crate::shader::read_file(path, None) {
+            Some(info) => Content::Doc { blocks: Arc::new(crate::help::doc::parse(&info.markdown())), facts: Vec::new() },
+            None => Content::Binary,
+        };
+    }
     if path.file_name().is_some_and(|n| crate::daw::is_project(&n.to_string_lossy())) {
         // Logic saves a picture of the project's window: shown with the project's details.
         if path.file_name().is_some_and(|n| crate::daw::is_logic(&n.to_string_lossy()))
@@ -2972,88 +4125,96 @@ fn markdown_view(ui: &mut egui::Ui, path: &Path, text: &str, truncated: bool, si
     ui.data_mut(|d| d.insert_persisted(raw_id, raw));
 }
 
-/// Play or pause on its own line (a fixed width, so it stays put as its label changes), and
-/// under it how far through, with a bar to jump about where the player can.
 /// Bars in the waveform shown in the preview.
-const WAVE_BARS: usize = 240;
+const WAVE_BARS: usize = 320;
 
-/// A sound's waveform: what has played in the accent colour, and a click jumps there.
-fn waveform(ui: &mut egui::Ui, player: &mut Option<crate::media::Player>, w: &[f32], path: &Path, r: Rect, secs: Option<f64>) {
-    let pal = style::pal(ui);
-    let st = player.as_ref().filter(|p| p.path == path).map(|p| p.state()).unwrap_or_default();
-    // The player's length, or the file's own when the player doesn't say (ffplay).
-    let done = match st.length.or(secs).filter(|l| *l > 0.0) {
-        Some(l) => (st.position / l).clamp(0.0, 1.0) as f32,
-        None => 0.0,
-    };
-    let seekable = player.as_ref().is_some_and(|p| p.path == path && p.can_seek()) && st.length.is_some_and(|l| l > 0.0);
-    let resp = ui.interact(r, ui.id().with(("wave", path)), if seekable { Sense::click() } else { Sense::hover() });
-    let p = ui.painter().with_clip_rect(r);
-    let bars = w.len().max(1);
-    let bw = r.width() / bars as f32;
-    let mid = r.center().y;
-    for (i, v) in w.iter().enumerate() {
-        let x = r.left() + i as f32 * bw;
-        let h = (v * r.height() * 0.5).max(0.75);
-        let c = if (i as f32 + 0.5) / bars as f32 <= done { pal.accent } else { pal.weak.gamma_multiply(0.6) };
-        p.rect_filled(Rect::from_min_max(pos2(x + bw * 0.15, mid - h), pos2(x + bw * 0.85, mid + h)), 0.5, c);
-    }
-    if seekable {
-        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Click to jump there");
-        if resp.clicked() && let (Some(pos), Some(l), Some(pl)) = (resp.interact_pointer_pos(), st.length, player.as_ref()) {
-            pl.seek(((pos.x - r.left()) / r.width()).clamp(0.0, 1.0) as f64 * l);
+/// A sound or a video: Space and K play and pause it in Quick Look.
+fn is_media(name: &str) -> bool {
+    matches!(kind_of(name), Kind::Media(crate::media::Media::Audio | crate::media::Media::Video))
+}
+
+impl App {
+    /// Quick Look's own keys, besides stepping: Escape closes; Space plays or pauses a sound or
+    /// video (Media-aware) or closes; K plays or pauses; Shift+← / → seek five seconds. True
+    /// when Quick Look should close.
+    pub(super) fn look_keys(&mut self, ctx: &egui::Context, path: &Path) -> bool {
+        use egui::{Key, Modifiers as M};
+        let media = path.file_name().is_some_and(|n| is_media(&n.to_string_lossy()));
+        let aware = self.settings.space_mode == crate::settings::SpaceMode::MediaAware;
+        let (esc, space, k, back, fwd) = ctx.input_mut(|i| {
+            (
+                i.consume_key(M::NONE, Key::Escape),
+                i.consume_key(M::NONE, Key::Space),
+                media && i.consume_key(M::NONE, Key::K),
+                media && i.consume_key(M::SHIFT, Key::ArrowLeft),
+                media && i.consume_key(M::SHIFT, Key::ArrowRight),
+            )
+        });
+        if back || fwd {
+            self.seek_media(path, if fwd { 5.0 } else { -5.0 });
         }
+        if k || (space && media && aware) {
+            self.toggle_media(path);
+            return esc;
+        }
+        esc || space
     }
 }
 
-fn sound_controls(ui: &mut egui::Ui, player: &mut Option<crate::media::Player>, play: &Path, path: &Path, r: Rect) {
+/// Room kept under Quick Look's preview for the keyboard hints.
+const HINTS_H: f32 = 30.0;
+
+/// Quick Look's keyboard hints, along its bottom: the keys that do something for this file.
+fn look_hints(ui: &mut egui::Ui, r: Rect, e: &Entry, space: crate::settings::SpaceMode) {
     let pal = style::pal(ui);
-    let st = player.as_ref().map(|p| p.state()).unwrap_or_default();
-    let top = Rect::from_min_size(r.min, vec2(r.width(), 28.0));
-    let bottom = Rect::from_min_max(pos2(r.min.x, r.min.y + 34.0), r.max);
-    let label = if st.playing { "⏸ Pause" } else { "▶ Play" };
-    let button = egui::Button::new(label).min_size(vec2(96.0, 26.0));
-    if ui.put(Rect::from_center_size(top.center(), vec2(96.0, 26.0)), button).on_hover_text("Play the sound here").clicked() {
-        match player {
-            Some(p) if st.playing => p.pause(),
-            Some(p) => p.play(),
-            None => {
-                let mut p = crate::media::Player::start(play);
-                // Known by the file shown, even when a fetched copy plays.
-                p.path = path.to_path_buf();
-                *player = Some(p);
+    let media = is_media(&e.name);
+    let mut hints: Vec<(Vec<&str>, &str)> = Vec::new();
+    if media {
+        hints.push((vec![if space == crate::settings::SpaceMode::MediaAware { "Space" } else { "K" }], "Play / pause"));
+    }
+    hints.push((vec!["←", "→"], "Browse"));
+    if media {
+        hints.push((vec!["Shift", "←", "→"], "Seek"));
+    } else {
+        hints.push((vec!["Home", "End"], "First / last"));
+    }
+    hints.push((vec!["Esc"], "Close"));
+    let font = egui::FontId::proportional(11.5);
+    // Lay the row out first, to centre it: (x, key cap width or None for a label, text).
+    let mut parts: Vec<(f32, Option<f32>, std::sync::Arc<egui::Galley>)> = Vec::new();
+    let mut w = 0.0;
+    for (n, (keys, what)) in hints.iter().enumerate() {
+        if n > 0 {
+            w += 14.0;
+        }
+        for k in keys {
+            let g = ui.painter().layout_no_wrap(k.to_string(), font.clone(), pal.text);
+            let cw = (g.size().x + 10.0).max(20.0);
+            parts.push((w, Some(cw), g));
+            w += cw + 3.0;
+        }
+        let g = ui.painter().layout_no_wrap(what.to_string(), font.clone(), pal.weak);
+        let gw = g.size().x;
+        parts.push((w + 2.0, None, g));
+        w += gw + 2.0;
+    }
+    let x0 = r.center().x - w / 2.0;
+    let y = r.center().y + 2.0;
+    let p = ui.painter().with_clip_rect(r);
+    for (x, cap, g) in parts {
+        match cap {
+            None => p.galley(pos2(x0 + x, y - g.size().y / 2.0), g, pal.weak),
+            Some(cw) => {
+                let k = Rect::from_min_size(pos2(x0 + x, y - 9.0), vec2(cw, 18.0));
+                p.rect(k, 4.0, pal.well, egui::Stroke::new(1.0, pal.weak.gamma_multiply(0.35)), egui::StrokeKind::Inside);
+                // Arrows are drawn: not every font has them.
+                match g.text() {
+                    "←" => crate::kit::icons::paint(&p, Rect::from_center_size(k.center(), vec2(11.0, 11.0)), crate::kit::Icon::ArrowLeft, pal.text),
+                    "→" => crate::kit::icons::paint(&p, Rect::from_center_size(k.center(), vec2(11.0, 11.0)), crate::kit::Icon::ArrowRight, pal.text),
+                    _ => p.galley(k.center() - g.size() / 2.0, g, pal.text),
+                }
             }
         }
-    }
-    let line = |ui: &mut egui::Ui, text: egui::RichText| {
-        ui.put(bottom, egui::Label::new(text).wrap());
-    };
-    if let Some(e) = &st.error {
-        line(ui, egui::RichText::new(e).color(pal.weak).size(12.0));
-        return;
-    }
-    let time = match st.length {
-        Some(l) => format!("{} / {}", crate::media::clock(st.position), crate::media::clock(l)),
-        None => crate::media::clock(st.position),
-    };
-    let time = egui::RichText::new(time).monospace().size(12.0).color(pal.weak);
-    match (st.length.filter(|l| *l > 0.0), player.as_ref().filter(|p| p.can_seek())) {
-        (Some(l), Some(p)) => {
-            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(bottom).layout(egui::Layout::left_to_right(egui::Align::Center)));
-            let ui = &mut child;
-            let mut at = st.position.min(l);
-            ui.spacing_mut().slider_width = (ui.available_width() - 90.0).max(40.0);
-            let s = ui.add(egui::Slider::new(&mut at, 0.0..=l).show_value(false));
-            if s.drag_stopped() || (s.clicked() && !s.dragged()) {
-                p.seek(at);
-            }
-            ui.label(time);
-        }
-        // No bar to show: just the time, centred under the button.
-        _ => line(ui, time),
-    }
-    if st.playing {
-        ui.ctx().request_repaint_after(Duration::from_millis(200));
     }
 }
 
@@ -3178,7 +4339,31 @@ mod tests {
         // Binary is recognised.
         let b = d.join("blob.dat");
         std::fs::write(&b, [1u8, 0, 2, 3]).unwrap();
-        assert!(matches!(load(&b, Kind::Text, 4), Content::Binary));
+        match load(&b, Kind::Text, 4) {
+            Content::Hex(h) => {
+                assert_eq!(h.bytes, [1, 0, 2, 3]);
+                assert!(h.note.is_none(), "a .dat file isn't named as anything");
+            }
+            _ => panic!("binary"),
+        }
+        // A binary file named as code (a Logic sampler instrument called .exs) shows its bytes
+        // and says why; a text file named as a video (a TypeScript module called .mts) is text.
+        let exs = d.join("Flute.exs");
+        std::fs::write(&exs, b"\x01\x01\x00\x40\x50\0\0\0TBOS(null)\0ent #1831\0").unwrap();
+        match load(&exs, Kind::Text, 26) {
+            Content::Hex(h) => {
+                assert!(h.note.as_deref().unwrap().starts_with("Named like a text"));
+                assert_eq!(h.strings, ["TBOS(null)", "ent #1831"]);
+            }
+            _ => panic!("exs"),
+        }
+        let mts = d.join("index.d.mts");
+        std::fs::write(&mts, "export declare function f(): void;\n").unwrap();
+        assert!(matches!(load(&mts, kind_of("index.d.mts"), 35), Content::Text { .. }));
+        // A TIFF named .tex is a picture.
+        let tex = d.join("Mode.tex");
+        image::RgbImage::from_pixel(2, 2, image::Rgb([0, 0, 255])).save_with_format(&tex, image::ImageFormat::Tiff).unwrap();
+        assert!(matches!(load(&tex, kind_of("Mode.tex"), 100), Content::Image { .. }));
         // UTF-16 text, as PowerShell writes it, with and without a byte-order mark.
         let le: Vec<u8> = "Handle  Name\r\n".encode_utf16().flat_map(u16::to_le_bytes).collect();
         assert_eq!(decode_text(&[&[0xff, 0xfe][..], &le].concat()).as_deref(), Some("Handle  Name\r\n"));
