@@ -1,0 +1,7 @@
+{
+  "name": "filescape-downloads",
+  "private": true,
+  "type": "module",
+  "description": "dl.filescape.app: anonymous download counting in front of R2. Test with `npm test`.",
+  "scripts": { "test": "node --test test/*.test.js" }
+}

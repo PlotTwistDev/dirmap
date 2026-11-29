@@ -150,8 +150,8 @@ fn updates(ui: &mut egui::Ui, cx: &mut PageCx, licence: &mut crate::licence::Lic
             kit::callout(ui, if st.renew { Tone::Warn } else { Tone::Accent }, format!("Filescape {} is available. {}", m.version, st.coverage_text));
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                if kit::button(ui, Kind::Primary, Some(Icon::External), "Download").on_hover_text(m.download_for(platform())).clicked() {
-                    ui.ctx().open_url(egui::OpenUrl::new_tab(m.download_for(platform())));
+                if kit::button(ui, Kind::Primary, Some(Icon::External), "Download").on_hover_text(m.app_download(platform())).clicked() {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(m.app_download(platform())));
                 }
                 if st.renew {
                     let busy = licence.busy();

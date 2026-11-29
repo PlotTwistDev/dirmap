@@ -1,7 +1,7 @@
 //! The Cloudflare Worker: environment, D1, outbound fetch, and the request/response conversion.
 
 use crate::db::{Db, Row, Stmt, V};
-use crate::{AccessConfig, Config, ContactConfig, Ctx, Hosts, MailConfig, Net, PaddleConfig, Req};
+use crate::{AccessConfig, AnalyticsConfig, Config, ContactConfig, Ctx, Hosts, MailConfig, Net, PaddleConfig, Req};
 use filescape_licence::sign::Signer;
 use wasm_bindgen::JsValue;
 use worker::*;
@@ -94,7 +94,11 @@ fn config(env: &Env) -> std::result::Result<Config, String> {
     }
     let contact = ContactConfig { notify_to: opt(env, "CONTACT_NOTIFY_TO"), turnstile_secret: opt(env, "TURNSTILE_SECRET") };
     let admin_owners = opt(env, "ADMIN_OWNERS").map(|s| s.split(',').map(|e| e.trim().to_ascii_lowercase()).filter(|e| !e.is_empty()).collect()).unwrap_or_default();
-    Ok(Config { signer, serial_key, paddle, mail, access, dev: opt(env, "DEV").is_some_and(|d| d == "1"), hosts, contact, admin_owners })
+    let analytics = match (opt(env, "CF_ACCOUNT_ID"), opt(env, "CF_ANALYTICS_TOKEN")) {
+        (Some(account_id), Some(token)) => Some(AnalyticsConfig { account_id, token, bucket: opt(env, "DOWNLOADS_BUCKET").unwrap_or_else(|| "filescape-downloads".into()) }),
+        _ => None,
+    };
+    Ok(Config { signer, serial_key, paddle, mail, access, dev: opt(env, "DEV").is_some_and(|d| d == "1"), hosts, contact, admin_owners, analytics })
 }
 
 #[event(fetch)]
@@ -121,9 +125,11 @@ async fn fetch(mut req: Request, env: Env, _ctx: Context) -> Result<Response> {
         body,
     };
     let db = D1(env.d1("DB")?);
+    // Download statistics: optional, and only the admin site reads them.
+    let dl = env.d1("DL").ok().map(D1);
     let net = WebNet;
     let now = (Date::now().as_millis() / 1000) as i64;
-    let cx = Ctx::new(&db, &net, &cfg, now);
+    let cx = Ctx::new(&db, &net, &cfg, now).with_downloads(dl.as_ref());
     let out = crate::handle(&cx, &r).await;
     let h = Headers::new();
     for (k, v) in &out.headers {
@@ -141,11 +147,19 @@ async fn scheduled(_event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
     };
     let Ok(d1) = env.d1("DB") else { return console_error!("no DB binding") };
     let db = D1(d1);
+    let dl = env.d1("DL").ok().map(D1);
     let net = WebNet;
     let now = (Date::now().as_millis() / 1000) as i64;
-    let cx = Ctx::new(&db, &net, &cfg, now);
+    let cx = Ctx::new(&db, &net, &cfg, now).with_downloads(dl.as_ref());
     match cx.send_reminders().await {
         Ok(n) => console_log!("maintenance reminders sent: {n}"),
         Err(e) => console_error!("maintenance reminders: {e}"),
+    }
+    // Keeps R2's own download counts (Cloudflare holds 31 days) as estimated history.
+    if cfg.analytics.is_some() && dl.is_some() {
+        match cx.import_history().await {
+            Ok(n) => console_log!("download history: {n} days imported"),
+            Err(e) => console_error!("download history: {e}"),
+        }
     }
 }
