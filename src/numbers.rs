@@ -561,7 +561,6 @@ fn draw(r: &mut impl Read, dt: Dt, shape: &[u64], col_major: bool, facts: &mut V
 // NumPy.
 
 struct NpyHead {
-    descr: String,
     dt: Result<Dt, String>,
     fortran: bool,
     shape: Vec<u64>,
@@ -618,18 +617,15 @@ fn npy_head(r: &mut impl Read) -> Result<NpyHead, String> {
     let h = String::from_utf8_lossy(&h);
     let value = |key: &str| h.find(&format!("'{key}'")).map(|i| h[i + key.len() + 2..].trim_start().trim_start_matches(':').trim_start().to_string());
     let descr_v = value("descr").ok_or("The array's header has no type.")?;
-    let (descr, dt) = if let Some(q) = descr_v.strip_prefix('\'') {
-        let d = q.split('\'').next().unwrap_or_default().to_string();
-        let dt = npy_dtype(&d);
-        (d, dt)
-    } else {
-        ("structured".into(), Err("records with named fields".into()))
+    let dt = match descr_v.strip_prefix('\'') {
+        Some(q) => npy_dtype(q.split('\'').next().unwrap_or_default()),
+        None => Err("records with named fields".into()),
     };
     let fortran = value("fortran_order").is_some_and(|v| v.starts_with("True"));
     let shape_v = value("shape").ok_or("The array's header has no shape.")?;
     let inner = shape_v.trim_start_matches('(').split(')').next().unwrap_or_default();
     let shape = inner.split(',').map(str::trim).filter(|s| !s.is_empty()).map(|s| s.trim_end_matches('L').parse::<u64>().map_err(|_| "The array's shape is damaged.".to_string())).collect::<Result<Vec<_>, _>>()?;
-    Ok(NpyHead { descr, dt, fortran, shape })
+    Ok(NpyHead { dt, fortran, shape })
 }
 
 fn type_word(h: &NpyHead) -> String {

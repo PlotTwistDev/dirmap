@@ -62,6 +62,8 @@ pub enum Category {
     ColourLut,
     /// Disk images: a disc's files listed, a virtual disk's size and partitions (read-only).
     DiskImage,
+    /// GPU textures (DDS, KTX, ASTC, PVR) and Apple icons: the largest picture, decoded here.
+    Texture,
     /// Arrays and tables of numbers (NumPy, MATLAB, netCDF, ARFF): drawn as a line or heat map.
     Numbers,
 }
@@ -118,6 +120,7 @@ impl Format {
             "psd" => ("The flattened picture, with its layers, groups, text and smart objects listed", "Filescape (craft-psd for the layers)"),
             "fits" => ("The first picture, stretched so faint detail shows, with the object, telescope and exposure", "Filescape"),
             "model3d" => ("A shaded model to turn about; PLY point clouds are drawn as points and Gaussian splat scenes as splats, with their details", "Filescape (gltf for glTF, craft-mesh for FBX, COLLADA and Alembic)"),
+            "icns" => ("The largest picture, with every size the icon holds (including @2x)", "Filescape"),
             "heif" => ("The picture", "The system (macOS; Windows with the HEIF and AV1 extensions; Linux with libheif or ffmpeg)"),
             _ => match self.category {
                 Category::Picture => ("The picture; channels one by one", "image"),
@@ -140,6 +143,7 @@ impl Format {
                 Category::DiskImage => ("A disc's files and folders with sizes (ISO 9660 and UDF); a Mac disk image's files (DMG); a virtual disk's size, type and partitions; a Windows image's editions", "Filescape; DMG files through the system on a Mac, or 7-Zip"),
                 Category::Science => ("The picture, with the scan's or telescope's details", "Filescape"),
                 Category::ColourLut => ("A test picture before and after the colour change, slices through the cube, its format, size and precision, and Export as .cube", "Filescape"),
+                Category::Texture => ("The largest picture (first mipmap level, face and layer), with its compression, size, mipmaps and faces", "Filescape (texture2ddecoder for compressed textures)"),
                 Category::Numbers => ("A chart of the numbers (a line for a series, a heat map for a grid) with their range and mean, and a list of the file's arrays or variables. Python objects are never unpickled", "Filescape"),
                 Category::Map => ("The shapes, tracks and places drawn (no map behind them), with distance, climb and times for tracks", "Filescape"),
                 Category::Text | Category::Spreadsheet | Category::Document => ("A preview", "Filescape"),
@@ -165,6 +169,7 @@ impl Format {
             "icc" => head.len() < 40 || head.get(36..40) == Some(b"acsp"),
             // .mat is also a 3D material or an Access shortcut, .nc also CNC G-code.
             "numbers" => crate::numbers::signed(head),
+            "texture" | "icns" => crate::texture::signed(head),
             // Netpbm pictures can be plain text (P1, P2, P3).
             "pnm" => true,
             // Text and code: not if there are NUL bytes (UTF-16 with a byte-order mark is fine).
@@ -330,6 +335,8 @@ pub static FORMATS: &[Format] = &[
     Format { id: "lut", name: "Colour LUT (.cube, .3dl, .3dlut, .zcube, .spi1d, .spi3d, .csp)", category: Category::ColourLut, exts: &["cube", "3dl", "3dlut", "zcube", "spi1d", "spi3d", "csp"] },
     Format { id: "fits", name: "FITS astronomy image", category: Category::Science, exts: &["fits", "fit", "fts"] },
     Format { id: "map", name: "Map data (GeoJSON, GPX, KML)", category: Category::Map, exts: &["geojson", "gpx", "kml", "kmz"] },
+    Format { id: "texture", name: "GPU texture (DDS, KTX, KTX2, ASTC, PVR)", category: Category::Texture, exts: &["dds", "ktx", "ktx2", "astc", "pvr"] },
+    Format { id: "icns", name: "Apple icon", category: Category::Texture, exts: &["icns"] },
     Format { id: "numbers", name: "Arrays of numbers (NumPy .npy/.npz, MATLAB .mat, netCDF .nc, Weka .arff)", category: Category::Numbers, exts: &["npy", "npz", "mat", "nc", "cdf", "nc3", "nc4", "netcdf", "arff"] },
     Format { id: "icc", name: "ICC colour profile", category: Category::Colour, exts: &["icc", "icm"] },
     Format { id: "palette", name: "Colour palette (Mac colour list, Adobe ASE, Photoshop ACO/ACT, GIMP, Xcode theme)", category: Category::Colour, exts: &["clr", "ase", "aco", "act", "gpl", "xccolortheme"] },
@@ -391,6 +398,10 @@ pub fn sniff(head: &[u8]) -> Option<&'static Format> {
         "hdr"
     } else if at(0, b"\0\x01\0\0") || at(0, b"OTTO") || at(0, b"ttcf") || at(0, b"true") || at(0, b"wOFF") || at(0, b"wOF2") {
         "font"
+    } else if at(0, b"DDS ") || at(0, b"\xabKTX 11\xbb\r\n\x1a\n") || at(0, b"\xabKTX 20\xbb\r\n\x1a\n") || at(0, &[0x13, 0xab, 0xa1, 0x5c]) || at(0, b"PVR\x03") {
+        "texture"
+    } else if at(0, b"icns") {
+        "icns"
     } else if at(0, b"\x93NUMPY") || at(0, b"MATLAB 5.0 MAT-file") || at(0, b"CDF\x01") || at(0, b"CDF\x02") {
         "numbers"
     } else if at(36, b"acsp") {

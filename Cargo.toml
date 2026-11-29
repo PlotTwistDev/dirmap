@@ -71,6 +71,8 @@ plist = "1"
 # WOFF and WOFF2 web fonts: unpacked to an ordinary font for the specimen (MIT; Brotli via
 # brotli-decompressor, zlib via flate2).
 wuff = "0.2.10"
+# GPU texture decoding (BC1-7, ETC/EAC, ASTC, PVRTC) for DDS, KTX, KTX2, ASTC and PVR previews: pure Rust, MIT or Apache-2.0.
+texture2ddecoder = "0.1.2"
 # Reads the Craft Apps' own documents (PhotoCraft, VectorCraft, EffectCraft): saved pictures,
 # pages and layers. From craft-libs (MIT or Apache-2.0), pinned to a tested commit: not on crates.io.
 craft-doc = { git = "https://github.com/storytold/craft-libs", rev = "3b09a644a560ca526dfd0c7d8a1d107cdde26324" }

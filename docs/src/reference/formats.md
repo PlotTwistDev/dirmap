@@ -66,6 +66,8 @@ for the settings.
 | Colour LUT (.cube, .3dl, .3dlut, .zcube, .spi1d, .spi3d, .csp) | `.cube` `.3dl` `.3dlut` `.zcube` `.spi1d` `.spi3d` `.csp` | A test picture before and after the colour change, slices through the cube, its format, size and precision, and Export as .cube | Filescape |
 | FITS astronomy image | `.fits` `.fit` `.fts` | The first picture, stretched so faint detail shows, with the object, telescope and exposure | Filescape |
 | Map data (GeoJSON, GPX, KML) | `.geojson` `.gpx` `.kml` `.kmz` | The shapes, tracks and places drawn (no map behind them), with distance, climb and times for tracks | Filescape |
+| GPU texture (DDS, KTX, KTX2, ASTC, PVR) | `.dds` `.ktx` `.ktx2` `.astc` `.pvr` | The largest picture (first mipmap level, face and layer), with its compression, size, mipmaps and faces | Filescape (texture2ddecoder for compressed textures) |
+| Apple icon | `.icns` | The largest picture, with every size the icon holds (including @2x) | Filescape |
 | Arrays of numbers (NumPy .npy/.npz, MATLAB .mat, netCDF .nc, Weka .arff) | `.npy` `.npz` `.mat` `.nc` `.cdf` `.nc3` `.nc4` `.netcdf` `.arff` | A chart of the numbers (a line for a series, a heat map for a grid) with their range and mean, and a list of the file's arrays or variables. Python objects are never unpickled | Filescape |
 | ICC colour profile | `.icc` `.icm` | The colours drawn: a profile's gamut against sRGB and its tone curves, or a palette's swatches with names and values | Filescape |
 | Colour palette (Mac colour list, Adobe ASE, Photoshop ACO/ACT, GIMP, Xcode theme) | `.clr` `.ase` `.aco` `.act` `.gpl` `.xccolortheme` | The colours drawn: a profile's gamut against sRGB and its tone curves, or a palette's swatches with names and values | Filescape |

@@ -99,6 +99,7 @@ mod diskimage;
 mod sciimage;
 mod lutfile;
 mod numbers;
+mod texture;
 mod sequences;
 mod snapshot;
 mod soundinfo;

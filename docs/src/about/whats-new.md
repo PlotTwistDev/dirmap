@@ -22,6 +22,14 @@ Not released yet.
   per column, and plain text files that are tables of numbers open on a chart. See
   [Quick Look and the preview pane](../views/file-manager.md#quick-look-and-the-preview-pane).
 
+### Textures, icons and asset catalogs
+
+- GPU textures preview as pictures: DDS, KTX, KTX2, ASTC and PVR files, compressed with BC1 to
+  BC7, ETC1, ETC2, EAC, ASTC or PVRTC, or uncompressed. The largest picture is shown (the
+  first mipmap level, face and layer), and the details give the compression, mipmaps and faces.
+- Apple icon files (`.icns`) show their largest picture, with every size they hold, and Xcode
+  asset catalogs (`.xcassets` folders) show a grid of their images, app icons and colours.
+
 ## Version 0.3.0
 
 Released 28 November 2026.
