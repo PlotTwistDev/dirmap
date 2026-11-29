@@ -40,6 +40,7 @@ mod fontview;
 mod formats;
 mod shader;
 mod shaderrun;
+mod shaderlive;
 mod shaderhelper;
 mod shadergeom;
 mod fsys;

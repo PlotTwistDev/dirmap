@@ -53,10 +53,21 @@ models), `.fs` (F#), `.ps` (PostScript), `.metal` files that are SceneKit surfac
 - A separate process stops a runaway shader from taking the app down and lets us kill it, but
   can't stop a GPU hang: the driver's own watchdog (TDR on Windows, Metal's on macOS) does that.
 
+## Phase B: interactive 3D and animation
+
+- `src/shaderlive.rs`: once a shader has been drawn, pictures that differ from the cached
+  standard view (turned, another object or light, another time) are drawn live in the helper,
+  latest request wins, smaller while dragging or playing. `Look` (object, light, camera, time)
+  is persisted globally so it holds across Previous/Next; playing is per file and stops when
+  the window loses focus or the file changes. Nothing live is cached on disk.
+- `shadergeom::Shape`: shader ball, sphere, bevelled cube (rounded box from six face grids),
+  torus (normals against the ring), plane, cylinder (lathe, uv by arc length) and an original
+  stylised head (a sphere with muzzle, brow, sockets and ears; no third-party mesh).
+- `shaderhelper::Lighting`: Studio, Outdoor, Neutral, High contrast rigs; `Draw` gained `pan`,
+  `shape` and `lighting` (serde defaults keep older requests valid).
+
 ## Later phases (not built)
 
-B: rotate, zoom and pan, more objects (sphere, bevelled cube, torus, plane, cylinder, a head),
-lighting presets, animation with play and scrub, and the same view kept across Previous/Next.
 C: parameters, vertex displacement on a subdivided mesh, wireframe.
 
 The earlier list, for reference:

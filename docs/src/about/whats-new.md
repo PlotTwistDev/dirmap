@@ -24,6 +24,13 @@ Not released yet.
 - Map tiles of shaders have their own **Render Shader** button while you point at them, and
   keep the picture afterwards, without running the shader again, until the shader or a file it
   includes changes. Shaders are never run while scanning or browsing.
+- Once a shader is drawn, its **3D** view can be turned by dragging, moved with a right-drag or
+  Shift-drag, and zoomed with the wheel; double-click or **Reset** puts it back. Show it on a
+  sphere, bevelled cube, torus, plane, cylinder or head as well as the shader ball, lit as
+  **Studio**, **Outdoor**, **Neutral** or **High contrast**. The object, view and light stay
+  the same as you go from shader to shader, so they're easy to compare.
+- Shaders that move have **Play** and a time slider. They only play when you press it, and
+  stop when you look at another file or switch away from Filescape.
 
 ## Version 0.3.0
 

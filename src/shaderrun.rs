@@ -649,6 +649,13 @@ impl Ready {
         }
     }
 
+    /// Whether it reads the time, so it moves (going by the names it uses).
+    pub fn animated(&self) -> bool {
+        let Some((_, src, _)) = &self.source else { return false };
+        static TIME: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"\b(iTime|iGlobalTime|u_time|uTime|u_Time|time|TIME|iFrame|u_frame)\b").unwrap());
+        TIME.is_match(src)
+    }
+
     /// The Diagnostics part of the overview, as Markdown.
     pub fn markdown(&self) -> String {
         let mut out = String::from("### Diagnostics\n\n");
@@ -779,11 +786,7 @@ fn draw_now(path: &Path, views: &[View]) -> Result<(), String> {
         d.time = 2.0;
         let drawn = crate::shaderhelper::draw(lang, src, defaults, d)?;
         let mut a = drawn.answer;
-        // Only inputs the file itself uses are worth naming.
-        a.reference.retain(|r| {
-            let base = r.split(" (").next().unwrap_or(r);
-            text.contains(base)
-        });
+        only_used(&mut a, &text);
         store(&key, &drawn.image);
         if let Some(d) = cache_dir() {
             let _ = std::fs::write(d.join(format!("{key}.json")), serde_json::to_vec(&a).unwrap_or_default());
@@ -791,6 +794,14 @@ fn draw_now(path: &Path, views: &[View]) -> Result<(), String> {
         first = false;
     }
     Ok(())
+}
+
+/// Name only the made-up inputs the file itself uses (not ones from a shared preamble).
+pub fn only_used(a: &mut crate::shaderhelper::Answer, text: &str) {
+    a.reference.retain(|r| {
+        let base = r.split(" (").next().unwrap_or(r);
+        text.contains(base)
+    });
 }
 
 /// The preview's picture of `view`, if it was drawn for this version of the file and the

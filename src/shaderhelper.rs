@@ -47,11 +47,49 @@ pub struct Draw {
     pub yaw: f32,
     pub pitch: f32,
     pub zoom: f32,
+    /// The camera moved sideways and up, in units of the object's size.
+    #[serde(default)]
+    pub pan: [f32; 2],
+    #[serde(default)]
+    pub shape: crate::shadergeom::Shape,
+    #[serde(default)]
+    pub lighting: Lighting,
 }
 
 impl Draw {
+    pub const YAW: f32 = 0.5;
+    pub const PITCH: f32 = 0.25;
+    pub const TIME: f32 = 2.0;
+
     pub fn new(view: View, width: u32, height: u32) -> Draw {
-        Draw { view, width, height, time: 2.0, yaw: 0.5, pitch: 0.25, zoom: 1.0 }
+        Draw { view, width, height, time: Draw::TIME, yaw: Draw::YAW, pitch: Draw::PITCH, zoom: 1.0, pan: [0.0; 2], shape: Default::default(), lighting: Default::default() }
+    }
+}
+
+/// How the 3D view is lit.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Lighting {
+    /// Warm key, cool fill and a rim, on grey: the usual look-development studio.
+    #[default]
+    Studio,
+    /// High warm sun and a blue sky.
+    Outdoor,
+    /// Soft and even, to judge colour.
+    Neutral,
+    /// One hard key and a bright rim on black, to judge shape and highlights.
+    HighContrast,
+}
+
+impl Lighting {
+    pub const ALL: [Lighting; 4] = [Lighting::Studio, Lighting::Outdoor, Lighting::Neutral, Lighting::HighContrast];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Lighting::Studio => "Studio",
+            Lighting::Outdoor => "Outdoor",
+            Lighting::Neutral => "Neutral",
+            Lighting::HighContrast => "High contrast",
+        }
     }
 }
 
@@ -609,7 +647,7 @@ impl Program {
         }
         let scope = dev.push_error_scope(wgpu::ErrorFilter::Validation);
         let cam = camera(d, w as f32 / h as f32);
-        let uniforms = sc.uniforms(&cam, !direct);
+        let uniforms = sc.uniforms(&cam, !direct, d.lighting);
         let ubuf = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck_f32(&uniforms), usage: wgpu::BufferUsages::UNIFORM });
         let pic_view = pic.create_view(&Default::default());
         let bg = dev.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -686,7 +724,7 @@ impl Program {
             rp.set_vertex_buffer(0, sc.ground_mesh.vertices.slice(..));
             rp.set_index_buffer(sc.ground_mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
             rp.draw_indexed(0..sc.ground_mesh.count, 0, 0..1);
-            let ball = &sc.ball;
+            let ball = &sc.mesh(dev, d.shape);
             rp.set_vertex_buffer(0, ball.vertices.slice(..));
             rp.set_index_buffer(ball.indices.slice(..), wgpu::IndexFormat::Uint32);
             rp.set_pipeline(&sc.object);
@@ -905,9 +943,13 @@ struct Camera {
 }
 
 fn camera(d: Draw, aspect: f32) -> Camera {
-    let target = [0.0f32, 0.9, 0.0];
-    let dist = 5.4 / d.zoom.clamp(0.25, 8.0);
     let (yaw, pitch) = (d.yaw, d.pitch.clamp(-0.2, 1.4));
+    // Panning moves the point looked at across the view.
+    let right = [yaw.cos(), 0.0, -yaw.sin()];
+    let up = [-pitch.sin() * yaw.sin(), pitch.cos(), -pitch.sin() * yaw.cos()];
+    let (px, py) = (d.pan[0].clamp(-3.0, 3.0), d.pan[1].clamp(-3.0, 3.0));
+    let target = [right[0] * px + up[0] * py, 0.9 + right[1] * px + up[1] * py, right[2] * px + up[2] * py];
+    let dist = 5.4 / d.zoom.clamp(0.25, 8.0);
     let eye = [target[0] + dist * pitch.cos() * yaw.sin(), target[1] + dist * pitch.sin(), target[2] + dist * pitch.cos() * yaw.cos()];
     let view = look_at(eye, target);
     let mut proj = perspective(0.5, aspect, 0.1, 50.0);
@@ -963,6 +1005,7 @@ fn mul(a: &[f32; 16], b: &[f32; 16]) -> [f32; 16] {
 
 /// A mesh on the graphics chip: position, normal, texture coordinates and a material flag (1 for
 /// the part the shader goes on). The shader's part comes first.
+#[derive(Clone)]
 struct Mesh {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
@@ -997,7 +1040,8 @@ struct Scene {
     background: wgpu::RenderPipeline,
     ground: wgpu::RenderPipeline,
     object: wgpu::RenderPipeline,
-    ball: Mesh,
+    /// The reference objects, made when first wanted.
+    meshes: std::sync::Mutex<std::collections::HashMap<crate::shadergeom::Shape, Mesh>>,
     ground_mesh: Mesh,
     sampler: wgpu::Sampler,
     compare_sampler: wgpu::Sampler,
@@ -1039,7 +1083,7 @@ impl Scene {
         let background = pipe("vs_full", "fs_background", false, false);
         let ground = pipe("vs_mesh", "fs_ground", true, true);
         let object = pipe("vs_mesh", "fs_object", true, true);
-        let ball = Mesh::upload(dev, &crate::shadergeom::shader_ball());
+        let meshes = std::sync::Mutex::new(std::collections::HashMap::new());
         let ground_mesh = Mesh::upload(dev, &crate::shadergeom::ground());
         let sampler = dev.create_sampler(&wgpu::SamplerDescriptor {
             address_mode_u: wgpu::AddressMode::Repeat,
@@ -1066,25 +1110,67 @@ impl Scene {
         let cube = tex(wgpu::Extent3d { width: 64, height: 64, depth_or_array_layers: 6 }, wgpu::TextureDimension::D2, &sky, wgpu::TextureViewDimension::Cube);
         let vol = crate::shadergeom::reference_volume(32);
         let volume = tex(wgpu::Extent3d { width: 32, height: 32, depth_or_array_layers: 32 }, wgpu::TextureDimension::D3, &vol, wgpu::TextureViewDimension::D3);
-        Scene { layout, background, ground, object, ball, ground_mesh, sampler, compare_sampler, picture, picture_array, cube, volume }
+        Scene { layout, background, ground, object, meshes, ground_mesh, sampler, compare_sampler, picture, picture_array, cube, volume }
     }
 
-    /// The scene's uniforms: camera, then the studio lights (see shaderscene.wgsl).
-    fn uniforms(&self, cam: &Camera, textured: bool) -> Vec<f32> {
+    /// A reference object, made the first time it's wanted.
+    fn mesh(&self, dev: &wgpu::Device, shape: crate::shadergeom::Shape) -> Mesh {
+        let mut m = self.meshes.lock().unwrap_or_else(|e| e.into_inner());
+        m.entry(shape).or_insert_with(|| Mesh::upload(dev, &shape.geometry())).clone()
+    }
+
+    /// The scene's uniforms: camera, then the lights (see shaderscene.wgsl).
+    fn uniforms(&self, cam: &Camera, textured: bool, lighting: Lighting) -> Vec<f32> {
         let mut u: Vec<f32> = cam.view_proj.to_vec();
         u.extend_from_slice(&[cam.eye[0], cam.eye[1], cam.eye[2], 1.0]);
-        // Studio: a warm key from the upper left, a cool fill from the right, a rim from behind.
-        let key = norm([-0.6, -0.8, -0.5]);
-        let fill = norm([0.8, -0.3, -0.4]);
-        let rim = norm([0.2, -0.4, 1.0]);
-        for (d, c) in [(key, [1.0, 0.96, 0.9, 1.5]), (fill, [0.75, 0.82, 1.0, 0.5]), (rim, [1.0, 1.0, 1.0, 0.6])] {
+        // Key, fill and rim: a direction the light travels, and colour with strength. Then the
+        // sky and ground bounce for ambient light, and the background's top and bottom.
+        struct Rig {
+            lights: [([f32; 3], [f32; 4]); 3],
+            sky: [f32; 3],
+            bounce: [f32; 3],
+            top: [f32; 3],
+            bottom: [f32; 3],
+        }
+        let rig = match lighting {
+            // A warm key from the upper left, a cool fill from the right, a rim from behind.
+            Lighting::Studio => Rig {
+                lights: [([-0.6, -0.8, -0.5], [1.0, 0.96, 0.9, 1.5]), ([0.8, -0.3, -0.4], [0.75, 0.82, 1.0, 0.5]), ([0.2, -0.4, 1.0], [1.0, 1.0, 1.0, 0.6])],
+                sky: [0.62, 0.64, 0.68],
+                bounce: [0.28, 0.27, 0.26],
+                top: [0.47, 0.48, 0.51],
+                bottom: [0.27, 0.27, 0.29],
+            },
+            Lighting::Outdoor => Rig {
+                lights: [([-0.35, -0.9, -0.25], [1.0, 0.93, 0.8, 2.0]), ([0.5, -0.2, 0.3], [0.6, 0.75, 1.0, 0.25]), ([0.1, -0.2, 1.0], [1.0, 0.95, 0.85, 0.3])],
+                sky: [0.55, 0.7, 0.95],
+                bounce: [0.32, 0.3, 0.22],
+                top: [0.42, 0.62, 0.9],
+                bottom: [0.78, 0.82, 0.86],
+            },
+            Lighting::Neutral => Rig {
+                lights: [([-0.3, -0.7, -0.6], [1.0, 1.0, 1.0, 0.9]), ([0.6, -0.5, -0.6], [1.0, 1.0, 1.0, 0.6]), ([0.0, -0.3, 1.0], [1.0, 1.0, 1.0, 0.2])],
+                sky: [0.8, 0.8, 0.8],
+                bounce: [0.5, 0.5, 0.5],
+                top: [0.55, 0.55, 0.55],
+                bottom: [0.42, 0.42, 0.42],
+            },
+            Lighting::HighContrast => Rig {
+                lights: [([-0.8, -0.6, -0.3], [1.0, 1.0, 1.0, 2.2]), ([0.8, -0.3, -0.4], [1.0, 1.0, 1.0, 0.0]), ([0.3, -0.3, 1.0], [0.85, 0.92, 1.0, 1.6])],
+                sky: [0.12, 0.12, 0.13],
+                bounce: [0.05, 0.05, 0.05],
+                top: [0.06, 0.06, 0.07],
+                bottom: [0.02, 0.02, 0.025],
+            },
+        };
+        for (d, c) in rig.lights {
+            let d = norm(d);
             u.extend_from_slice(&[d[0], d[1], d[2], 0.0]);
             u.extend_from_slice(&c);
         }
-        u.extend_from_slice(&[0.62, 0.64, 0.68, 1.0]); // sky
-        u.extend_from_slice(&[0.28, 0.27, 0.26, 1.0]); // ground bounce
-        u.extend_from_slice(&[0.47, 0.48, 0.51, 1.0]); // background top
-        u.extend_from_slice(&[0.27, 0.27, 0.29, 1.0]); // background bottom
+        for c in [rig.sky, rig.bounce, rig.top, rig.bottom] {
+            u.extend_from_slice(&[c[0], c[1], c[2], 1.0]);
+        }
         u.extend_from_slice(&[if textured { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0]);
         u
     }
@@ -1133,6 +1219,27 @@ mod tests {
 
     /// Draws $SHADER_FILE in every view it can be shown in, into $SHADER_OUT (a folder):
     /// `SHADER_FILE=a.frag SHADER_OUT=/tmp cargo test --bin filescape draw_file -- --ignored`.
+    #[test]
+    #[ignore]
+    fn draw_shapes() {
+        let (Some(f), Some(out)) = (std::env::var_os("SHADER_FILE"), std::env::var_os("SHADER_OUT")) else { return };
+        let path = std::path::PathBuf::from(f);
+        let text = std::fs::read_to_string(&path).unwrap();
+        let info = crate::shader::read_file(&path, Some(&text)).unwrap();
+        let (src, a) = crate::shaderrun::source_for(&path, &text, &info).unwrap();
+        let gpu = Gpu::open().unwrap();
+        let lang = if info.lang == crate::shader::Lang::Wgsl { "wgsl" } else { "glsl" };
+        let mut p = Program::load(&gpu, lang, &src, a.map(|a| a.defaults).unwrap_or_default()).unwrap();
+        for (i, shape) in crate::shadergeom::Shape::ALL.into_iter().enumerate() {
+            let mut d = Draw::new(View::Object, 400, 300);
+            d.shape = shape;
+            d.lighting = Lighting::ALL[i % 4];
+            let (a, px) = p.draw(&gpu, d).unwrap();
+            let o = std::path::Path::new(&out).join(format!("{shape:?}-{:?}.png", d.lighting));
+            image::RgbaImage::from_raw(a.width, a.height, px).unwrap().save(&o).unwrap();
+        }
+    }
+
     #[test]
     #[ignore]
     fn draw_file() {
