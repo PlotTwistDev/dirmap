@@ -14,6 +14,8 @@ use std::task::{Context, Poll};
 const T0: i64 = 1_795_392_000; // 23 Nov 2026
 const SCHEMA: &[&str] = &[include_str!("../migrations/0001_init.sql"), include_str!("../migrations/0002_seats_and_account.sql"), include_str!("../migrations/0003_contact_messages.sql"), include_str!("../migrations/0004_maintenance.sql"), include_str!("../migrations/0005_renewals.sql"), include_str!("../migrations/0006_account_dashboard.sql"), include_str!("../migrations/0007_release_catalogue.sql"), include_str!("../migrations/0008_reminders.sql")];
 
+const DL_SCHEMA: &str = include_str!("../../downloads/migrations/0001_downloads.sql");
+
 /// Gives way once, so two requests run with `join` interleave like concurrent Workers.
 struct YieldOnce(bool);
 impl Future for YieldOnce {
@@ -107,6 +109,12 @@ impl Net for FakeNet {
         if url.ends_with("/invoice") {
             return Ok((200, r#"{"data":{"url":"https://invoices.paddle.example/inv_1.pdf"}}"#.into()));
         }
+        if url == "https://api.cloudflare.com/client/v4/graphql" {
+            return Ok((200, r#"{"data":{"viewer":{"accounts":[{"r2OperationsAdaptiveGroups":[
+              {"sum":{"requests":4},"dimensions":{"datetime":"2026-11-24T10:00:00Z","objectName":"latest/macos","actionType":"GetObject","responseStatusCode":200}},
+              {"sum":{"requests":6},"dimensions":{"datetime":"2026-11-25T10:00:00Z","objectName":"latest/windows","actionType":"GetObject","responseStatusCode":200}},
+              {"sum":{"requests":9},"dimensions":{"datetime":"2026-11-25T10:00:00Z","objectName":"latest/windows","actionType":"GetObject","responseStatusCode":206}}]}]}},"errors":null}"#.into()));
+        }
         if url.ends_with("/cdn-cgi/access/certs") {
             return Ok((200, self.access_keys.borrow().clone()));
         }
@@ -122,6 +130,8 @@ impl FakeNet {
 
 struct World {
     db: Sqlite,
+    /// The download statistics database (licensing/downloads/migrations), or none.
+    dl: Option<Sqlite>,
     net: FakeNet,
     cfg: Config,
     now: Cell<i64>,
@@ -135,8 +145,11 @@ fn world() -> World {
         conn.execute_batch(m).unwrap();
     }
     let pkcs8 = Signer::generate_pkcs8(&ring::rand::SystemRandom::new());
+    let dl = rusqlite::Connection::open_in_memory().unwrap();
+    dl.execute_batch(DL_SCHEMA).unwrap();
     World {
         db: Sqlite(conn),
+        dl: Some(Sqlite(dl)),
         net: FakeNet::default(),
         cfg: Config {
             signer: Signer::from_pkcs8(&pkcs8).unwrap(),
@@ -156,6 +169,7 @@ fn world() -> World {
             hosts: Hosts::default(),
             contact: ContactConfig { notify_to: Some("owner@example.net".into()), turnstile_secret: None },
             admin_owners: Vec::new(),
+            analytics: None,
         },
         now: Cell::new(T0),
     }
@@ -163,7 +177,7 @@ fn world() -> World {
 
 impl World {
     fn cx(&self) -> Ctx<'_, Sqlite, FakeNet> {
-        Ctx::new(&self.db, &self.net, &self.cfg, self.now.get())
+        Ctx::new(&self.db, &self.net, &self.cfg, self.now.get()).with_downloads(self.dl.as_ref())
     }
 
     fn call(&self, method: &str, host: &str, path: &str, headers: &[(&str, &str)], body: &str) -> Resp {
@@ -778,7 +792,8 @@ fn releases_are_announced_signed_and_only_with_filescape_links() {
     assert_eq!(m.summary.as_deref(), Some("Faster scans"));
     assert_eq!(m.notes(), Some("https://filescape.app/whats-new"));
     assert_eq!(m.download_for("linux"), "https://filescape.app/#download");
-    assert_eq!(m.download_for("windows"), "https://downloads.filescape.app/latest/windows");
+    // Copies of Filescape from before dl.filescape.app get the counted links too.
+    assert_eq!(m.download_for("windows"), "https://dl.filescape.app/windows?via=app");
     // It can't pass as anything that unlocks features.
     assert!(w.verifier().verify::<ActivationCert>(&env, Purpose::Activation).is_err());
     // The admin page shows it, and it can be withdrawn.
@@ -1405,8 +1420,8 @@ fn every_version_is_listed_and_lapsed_licences_get_the_newest_one_they_unlock() 
     // Anyone can see the list; each version's own files, or the link the release gave.
     let page = w.call("GET", "account.filescape.app", "/versions", &[], "");
     assert!(page.body.contains("2.4.0") && page.body.contains("2.5.0"), "{}", page.body);
-    assert!(page.body.contains("https://downloads.filescape.app/2.4.0/windows") && page.body.contains("https://downloads.filescape.app/special.dmg"));
-    assert!(page.body.contains("https://downloads.filescape.app/2.4.0/linux-deb"));
+    assert!(page.body.contains("https://dl.filescape.app/2.4.0/windows?via=account") && page.body.contains("https://downloads.filescape.app/special.dmg"));
+    assert!(page.body.contains("https://dl.filescape.app/2.4.0/linux-deb?via=account"));
     // Hidden versions drop off the lists but stay on the admin page.
     w.admin("/releases", "hide=2.4.0");
     assert!(!w.call("GET", "account.filescape.app", "/versions", &[], "").body.contains("2.4.0"));
@@ -1515,4 +1530,132 @@ fn reports_show_customers_sales_and_ending_maintenance_and_owners_guard_money() 
     w.cfg.admin_owners = vec!["DEV".into()];
     assert!(w.call("GET", "localhost", "/admin/reports", &[], "").body.contains("dev · owner"));
     assert_ne!(w.admin("/settings", "perpetual_limit=5").status, 403);
+}
+
+/// One recorded download link request, as the downloads Worker writes it.
+fn dl_event(w: &World, at: i64, os: &str, version: Option<&str>, kind: &str, repeat: i64, campaign: Option<&str>) {
+    let (arch, package) = match os {
+        "macos" => ("universal", "dmg"),
+        "windows" => ("x64", "zip"),
+        _ => ("x64", "appimage"),
+    };
+    let day = filescape_licence_server::web::iso_day(at);
+    let source = if kind == "update" { "app" } else { "website" };
+    w.dl.as_ref().unwrap().0.execute(
+        "INSERT INTO dl_events (at, day, file, os, arch, package, version, version_from, channel, source, campaign, kind, repeat, resume) VALUES (?1, ?2, ?3, ?3, ?4, ?5, ?6, 'release', 'stable', ?7, ?8, ?9, ?10, 0)",
+        rusqlite::params![at, day, os, arch, package, version, source, campaign, kind, repeat],
+    ).unwrap();
+}
+
+#[test]
+fn downloads_pages_count_estimates_apart_from_requests() {
+    let w = world();
+    let now = T0 + 6 * DAY + 3600; // 29 Nov 2026
+    w.now.set(now);
+    // Release catalogue: 0.3.0 released 28 Nov.
+    let r = w.admin("/releases", &format!("version=0.3.0&released_at={}", T0 + 5 * DAY));
+    assert_eq!(r.status, 303, "{}", r.body);
+    for _ in 0..3 {
+        dl_event(&w, T0 + 5 * DAY + 600, "windows", Some("0.3.0"), "download", 0, None);
+    }
+    dl_event(&w, T0 + 5 * DAY + 700, "windows", Some("0.3.0"), "download", 1, None); // a repeat
+    dl_event(&w, T0 + 5 * DAY + 800, "macos", Some("0.3.0"), "update", 0, None);
+    dl_event(&w, T0 + 6 * DAY + 60, "linux", Some("0.3.0"), "bot", 0, None);
+    dl_event(&w, T0 + 6 * DAY + 60, "macos", None, "download", 0, None);
+    dl_event(&w, T0 - 30 * DAY, "macos", Some("0.2.0"), "download", 0, None); // the previous period
+
+    let page = w.call("GET", "localhost", "/admin/downloads", &[], "").body;
+    assert!(page.contains("<h1>Downloads</h1>"), "{page}");
+    assert!(page.contains("Tracking started on <b>2026-10-24</b>"), "{page}");
+    // 7 requests in the last 30 days, 5 estimated (no bot, no repeat).
+    assert!(page.contains("<span>Estimated downloads, 2026-10-31 to 2026-11-29</span><b>5</b>"), "{page}");
+    assert!(page.contains("<span>Download requests in that range</span><b>7</b><small>1 from the app"), "{page}");
+    assert!(page.contains("<b>1</b>today <span class=\"mute\">(2 requests)</span>"), "{page}");
+    assert!(page.contains("Windows <small>3 of 5</small>"), "{page}");
+    assert!(page.contains("0.3.0 <small>4 of 5</small>"), "{page}");
+    assert!(page.contains("<polyline"), "a chart");
+    assert!(page.contains("Bot or crawler"), "kinds are listed");
+    assert!(page.contains("purchases per download <span class=\"est\">estimate</span>"));
+    // Filtered to macOS.
+    let mac = w.call("GET", "localhost", "/admin/downloads?from=2026-11-20&to=2026-11-29&os=macos", &[], "").body;
+    assert!(mac.contains("<span>Estimated downloads, 2026-11-20 to 2026-11-29</span><b>2</b>"), "{mac}");
+    // A value that isn't a plain value is ignored, not passed to SQL.
+    let odd = w.call("GET", "localhost", "/admin/downloads?os=x%27%20OR%201%3D1--", &[], "");
+    assert_eq!(odd.status, 200);
+    assert!(odd.body.contains("<b>5</b>"));
+
+    // Export.
+    let csv = w.call("GET", "localhost", "/admin/downloads/export?from=2026-11-01&to=2026-11-29&group=month&format=csv", &[], "");
+    assert!(csv.header("content-type").unwrap().starts_with("text/csv"));
+    assert!(csv.body.starts_with("period,os,arch,package,version,channel,source,campaign,kind,requests,estimated_downloads\r\n"), "{}", csv.body);
+    assert!(csv.body.contains("2026-11,windows,x64,zip,0.3.0,stable,website,,download,4,3"), "{}", csv.body);
+    let json = w.call("GET", "localhost", "/admin/downloads/export?from=2026-11-01&to=2026-11-29&group=week&format=json", &[], "");
+    let v: serde_json::Value = serde_json::from_str(&json.body).unwrap();
+    assert_eq!(v["group"], "week");
+    assert!(v["rows"].as_array().unwrap().iter().any(|r| r["period"] == "2026-11-23" && r["os"] == "windows"), "{}", json.body);
+
+    // Releases: first 24 hours and 7 days, per platform.
+    let rel = w.call("GET", "localhost", "/admin/downloads/releases", &[], "").body;
+    assert!(rel.contains("<td><b>0.3.0</b></td>"), "{rel}");
+    assert!(rel.contains("<td>4 <span class=\"mute\">(6 requests)</span></td><td>4</td><td>4</td>"), "{rel}");
+    assert!(rel.contains("Windows 3 · macOS 1"), "{rel}");
+    assert!(rel.contains("<td><b>0.2.0</b></td>"), "a downloaded version not in the catalogue is listed too");
+    let cmp = w.call("GET", "localhost", "/admin/downloads/releases?a=0.3.0&b=0.2.0&days=7", &[], "").body;
+    assert!(cmp.contains(">Day 7<") && cmp.matches("<polyline").count() == 2, "{cmp}");
+}
+
+#[test]
+fn campaigns_history_and_internal_marking() {
+    let mut w = world();
+    let r = w.admin("/downloads/campaigns", "add=1&id=reddit-launch&label=Launch+post&channel=reddit&note=");
+    assert_eq!(r.status, 303, "{}", r.body);
+    let page = w.call("GET", "localhost", "/admin/downloads/campaigns", &[], "").body;
+    assert!(page.contains("https://dl.filescape.app/macos?c=reddit-launch") && page.contains("https://filescape.app/?c=reddit-launch#download"), "{page}");
+    // Bad identifiers and duplicates are refused, keeping what was typed.
+    let bad = w.admin("/downloads/campaigns", "add=1&id=Reddit+Launch&label=Keep+me&channel=reddit");
+    assert!(bad.body.contains("Not created") && bad.body.contains("value=\"Keep me\""), "{}", bad.body);
+    assert!(w.admin("/downloads/campaigns", "add=1&id=reddit-launch&label=Again&channel=reddit").body.contains("already a campaign"));
+    dl_event(&w, T0, "macos", Some("0.3.0"), "download", 0, Some("reddit-launch"));
+    assert!(w.call("GET", "localhost", "/admin/downloads/campaigns", &[], "").body.contains("<b>1</b> estimated downloads"));
+    assert_eq!(w.admin("/downloads/campaigns", "archive=1&id=reddit-launch").status, 303);
+    assert!(w.call("GET", "localhost", "/admin/downloads/campaigns", &[], "").body.contains("Not counted"));
+
+    // History: without a token the button is off; a pasted answer imports; with a token it asks Cloudflare.
+    let h = w.call("GET", "localhost", "/admin/downloads/history", &[], "").body;
+    assert!(h.contains("disabled") && h.contains("Nothing imported yet"), "{h}");
+    let pasted = r#"{"data":{"viewer":{"accounts":[{"r2OperationsAdaptiveGroups":[{"sum":{"requests":2},"dimensions":{"datetime":"2026-11-23T09:00:00Z","objectName":"latest/linux-appimage","actionType":"GetObject","responseStatusCode":200}}]}]}}}"#;
+    let r = w.admin("/downloads/history", &format!("paste=1&json={}", filescape_licence_server::web::encode(pasted)));
+    assert!(r.header("location").unwrap().contains("Imported%201"), "{:?}", r.headers);
+    w.cfg.analytics = Some(filescape_licence_server::AnalyticsConfig { account_id: "acc".into(), token: "tok".into(), bucket: "filescape-downloads".into() });
+    w.admin("/downloads/history", "import=1");
+    let sent = w.net.sent.borrow().iter().find(|(_, u, _)| u.contains("graphql")).cloned().expect("asked Cloudflare");
+    assert!(sent.2.as_ref().unwrap().contains("\"bucketName\":\"filescape-downloads\""));
+    let h = w.call("GET", "localhost", "/admin/downloads/history", &[], "").body;
+    assert!(h.contains("<b>12</b>estimated whole-file downloads"), "partial reads left out: {h}");
+    assert!(h.contains("latest/windows</td><td>6"), "{h}");
+
+    // Internal testing cookie, for the downloads Worker.
+    let r = w.admin("/downloads/internal", "internal=1");
+    assert!(r.header("set-cookie").unwrap().starts_with("fs_internal=1;"));
+    let page = w.call("GET", "localhost", "/admin/downloads", &[("cookie", "fs_internal=1")], "").body;
+    assert!(page.contains("counted as <b>internal testing</b>"));
+
+    // Support can look, not change.
+    w.cfg.admin_owners = vec!["rich@filescape.app".into()];
+    assert_eq!(w.admin("/downloads/campaigns", "add=1&id=x&label=x&channel=reddit").status, 403);
+    assert_eq!(w.admin("/downloads/history", "import=1").status, 403);
+    assert_eq!(w.call("GET", "localhost", "/admin/downloads", &[], "").status, 200);
+}
+
+#[test]
+fn without_download_statistics_licensing_carries_on() {
+    let mut w = world();
+    w.dl = None;
+    let page = w.call("GET", "localhost", "/admin/downloads", &[], "");
+    assert_eq!(page.status, 200);
+    assert!(page.body.contains("aren't available") && page.body.contains("Licensing isn't affected"), "{}", page.body);
+    assert!(w.call("GET", "localhost", "/admin/downloads/releases", &[], "").body.contains("aren't available"));
+    let serial = w.temp_serial(30, 3);
+    ok(&w.activate(&serial, "machine-a", "act-a-000001"));
+    assert_eq!(w.call("GET", "localhost", "/admin/reports", &[], "").status, 200);
 }

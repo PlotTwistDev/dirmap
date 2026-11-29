@@ -6,9 +6,9 @@
       <h1>See your files differently.</h1>
       <p class="lede">Explore your storage, manage your files, preview hundreds of formats and work with local AI models, all from one desktop app for Windows, macOS and Linux.</p>
       <div class="dl-row" id="hero-downloads">
-        <a class="btn btn-key" data-os="windows" href="https://downloads.filescape.app/latest/windows"><svg aria-hidden="true"><use href="#i-dl"/></svg>Download for Windows</a>
-        <a class="btn btn-ghost" data-os="mac" href="https://downloads.filescape.app/latest/macos"><svg aria-hidden="true"><use href="#i-dl"/></svg>Download for macOS</a>
-        <a class="btn btn-ghost" data-os="linux" href="https://downloads.filescape.app/latest/linux-appimage"><svg aria-hidden="true"><use href="#i-dl"/></svg>Download for Linux</a>
+        <a class="btn btn-key" data-os="windows" href="https://dl.filescape.app/windows?via=website"><svg aria-hidden="true"><use href="#i-dl"/></svg>Download for Windows</a>
+        <a class="btn btn-ghost" data-os="mac" href="https://dl.filescape.app/macos?via=website"><svg aria-hidden="true"><use href="#i-dl"/></svg>Download for macOS</a>
+        <a class="btn btn-ghost" data-os="linux" href="https://dl.filescape.app/linux-appimage?via=website"><svg aria-hidden="true"><use href="#i-dl"/></svg>Download for Linux</a>
       </div>
       <div class="dl-meta"><span>Free forever, no sign-up</span><span>Every Pro feature free for 15 days</span><span>Pro is <s class="js-list">$9.99</s> <span class="js-price">$4.99</span>, once</span><span>v{{version}}</span><span class="mac-help"><a href="/mac">Opening it on a Mac</a></span></div>
 
@@ -297,20 +297,20 @@
         <div class="req">
           <h3>Windows</h3>
           <p>64-bit Windows 10 or 11. Unzip and run. No installer or runtime needed.</p>
-          <a class="btn btn-ghost btn-sm" data-os="windows" href="https://downloads.filescape.app/latest/windows"><svg aria-hidden="true"><use href="#i-dl"/></svg>Windows x64</a>
+          <a class="btn btn-ghost btn-sm" data-os="windows" href="https://dl.filescape.app/windows?via=website"><svg aria-hidden="true"><use href="#i-dl"/></svg>Windows x64</a>
           <p class="req-alt">Not code-signed yet, so Windows SmartScreen may say it doesn't recognise the app. Choose <b>More info</b>, then <b>Run anyway</b>.</p>
         </div>
         <div class="req">
           <h3>macOS</h3>
           <p>macOS 11 Big Sur or later, on Apple silicon or Intel.</p>
-          <a class="btn btn-ghost btn-sm" data-os="mac" href="https://downloads.filescape.app/latest/macos"><svg aria-hidden="true"><use href="#i-dl"/></svg>macOS universal</a>
+          <a class="btn btn-ghost btn-sm" data-os="mac" href="https://dl.filescape.app/macos?via=website"><svg aria-hidden="true"><use href="#i-dl"/></svg>macOS universal</a>
           <p class="req-alt">Not notarised by Apple yet, so the first launch needs one extra step. <a href="/mac">How to open it on a Mac</a>.</p>
         </div>
         <div class="req">
           <h3>Linux</h3>
           <p>64-bit x86 with X11 or Wayland, on Ubuntu 22.04, Fedora 36, Debian 12 or anything newer. Desktop installs already have what it needs.</p>
-          <a class="btn btn-ghost btn-sm" data-os="linux" href="https://downloads.filescape.app/latest/linux-appimage"><svg aria-hidden="true"><use href="#i-dl"/></svg>AppImage x86_64</a>
-          <p class="req-alt">Or install it like other apps: <a href="https://downloads.filescape.app/latest/linux-deb">.deb</a> for Ubuntu, Debian and Mint, <a href="https://downloads.filescape.app/latest/linux-rpm">.rpm</a> for Fedora and openSUSE, or the plain <a href="https://downloads.filescape.app/latest/linux">.tar.gz</a>.</p>
+          <a class="btn btn-ghost btn-sm" data-os="linux" href="https://dl.filescape.app/linux-appimage?via=website"><svg aria-hidden="true"><use href="#i-dl"/></svg>AppImage x86_64</a>
+          <p class="req-alt">Or install it like other apps: <a href="https://dl.filescape.app/linux-deb?via=website">.deb</a> for Ubuntu, Debian and Mint, <a href="https://dl.filescape.app/linux-rpm?via=website">.rpm</a> for Fedora and openSUSE, or the plain <a href="https://dl.filescape.app/linux?via=website">.tar.gz</a>.</p>
         </div>
       </div>
       {{checksums}}<p class="small" style="margin-top:16px">Memory: allow about 150 MB per million files scanned. Graphics: any GPU with Vulkan, Direct3D 12, Metal or OpenGL 3.3.</p>
@@ -348,6 +348,19 @@
     a.classList.toggle("btn-ghost", !mine);
     if (mine) row.prepend(a);
   });
+
+  /* ---------- Campaign links (filescape.app/?c=reddit-launch) ---------- */
+  // Passes a campaign identifier on to the download links, so the download is counted for that
+  // campaign. Nothing is stored in the browser; the downloads Worker keeps only identifiers set up
+  // on the admin site.
+  const camp = new URLSearchParams(location.search).get("c");
+  if (camp && /^[a-z0-9][a-z0-9-]{0,39}$/.test(camp)) {
+    document.querySelectorAll('a[href^="https://dl.filescape.app/"]').forEach(a => {
+      const u = new URL(a.href);
+      u.searchParams.set("c", camp);
+      a.href = u.toString();
+    });
+  }
 
   /* ---------- Open the FAQ answer a link points to (#privacy) ---------- */
   const openHash = () => { const d = location.hash && document.getElementById(location.hash.slice(1)); if (d && d.tagName === "DETAILS") d.open = true; };
