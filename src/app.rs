@@ -55,6 +55,7 @@ mod thumbs;
 mod tilepreview;
 mod dialogs;
 mod views;
+mod marquee;
 mod summary;
 mod cloud;
 mod models;

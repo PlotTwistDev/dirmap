@@ -579,6 +579,8 @@ pub(super) struct Files {
     results: Vec<mpsc::Receiver<Result<(), String>>>,
     /// While dragging over a tab: which one (pane, tab) and since when, to switch to it.
     pub(super) drag_hover_tab: Option<((usize, usize), f64)>,
+    /// A marquee (selection box) being dragged in a pane.
+    pub(super) marquee: Option<super::marquee::Marquee>,
     /// A drop target under the pointer this frame already shows what a drop will do.
     pub(super) drop_claimed: bool,
     /// The user's templates for the New menu, and the background read of them.
@@ -664,6 +666,7 @@ impl Files {
             focused: true,
             results: Vec::new(),
             drag_hover_tab: None,
+            marquee: None,
             drop_claimed: false,
             user_templates: Vec::new(),
             user_templates_rx: None,
@@ -1117,6 +1120,8 @@ pub(super) struct FPicks {
     pub new_item: Option<(fileops::NewPick, PathBuf)>,
     /// Show a folder with one item in it selected (a click in a side column).
     pub reveal: Option<(PathBuf, Box<str>)>,
+    /// Start a marquee (selection box) from here, a drag on empty space.
+    pub marquee: Option<egui::Pos2>,
 }
 
 /// File manager commands, from menus and keys.
@@ -2551,7 +2556,11 @@ impl App {
         let width = list_rect.width();
         let cols = if view == FView::Columns { vec![(Some(FSort::Name), width)] } else { Self::details_columns(width, self.files.prefs.col_widths) };
         // The background: a click on empty space clears the selection; right-click for a menu.
-        let empty = ui.interact(list_rect, ui.id().with("fm-files-body"), Sense::click());
+        // A drag there draws a marquee (selection box).
+        let empty = ui.interact(list_rect, ui.id().with("fm-files-body"), Sense::click_and_drag());
+        if empty.drag_started() {
+            picks.marquee = ui.input(|i| i.pointer.press_origin());
+        }
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list_rect).layout(egui::Layout::top_down(egui::Align::Min)));
         child.set_clip_rect(list_rect.intersect(ui.clip_rect()));
         let ui2 = &mut child;
@@ -2681,6 +2690,11 @@ impl App {
                 let line = views::line_of(&t.groups, r);
                 area = area.vertical_scroll_offset(browser::keep_in_view(t.view, line as f32 * row_h, row_h));
             }
+            // A marquee held past the top or bottom edge scrolls the list.
+            let push = self.marquee_scroll(pane);
+            if push != 0.0 {
+                area = area.vertical_scroll_offset((t.view.0 + push).max(0.0));
+            }
             let heads = &t.groups;
             let chevrons = view == FView::Columns;
             let cloud_icons = self.view().cloud_icons;
@@ -2743,6 +2757,7 @@ impl App {
                     let weak = if selected { sel_fg } else { pal.weak };
                     let cy = rect.center().y;
                     let mut x = rect.left();
+                    let mut grab = None;
                     for (col, w) in &cols {
                         let cell = Rect::from_min_size(pos2(x, rect.top()), vec2(*w, row_h));
                         x += w;
@@ -2807,6 +2822,11 @@ impl App {
                                 if let Some(m) = mark {
                                     marksui::paint_tags(&p.with_clip_rect(clip.intersect(p.clip_rect())), pos2(after + 8.0, cy), m, weak);
                                 }
+                                // In Details the icon and name pick the row up; the rest of the
+                                // row starts a marquee. In Columns the whole row picks it up.
+                                if view == FView::Details {
+                                    grab = Some([Rect::from_min_max(pos2(cell.left() + 4.0, rect.top()), pos2(after.min(end) + 6.0, rect.bottom())), Rect::NOTHING]);
+                                }
                             }
                             Some(FSort::Size) if seq.is_some() => {
                                 p.text(right, Align2::RIGHT_CENTER, scan::human(seq.unwrap().seq.bytes), font.clone(), tc);
@@ -2854,7 +2874,7 @@ impl App {
                         hovered_row = Some(i);
                     }
                     let pinned = e.is_dir && self.files.is_pinned(&dir.join(&*e.name));
-                    let ic = ItemCtx { t, l, dir, sizes, two: two_panes, can_paste, marks: &self.files.marks, apps: &self.files.prefs, open: &self.settings.open_with };
+                    let ic = ItemCtx { t, l, dir, sizes, two: two_panes, can_paste, marks: &self.files.marks, apps: &self.files.prefs, open: &self.settings.open_with, grab };
                     item_actions(ui, resp, i, &ic, pinned, picks, &mut rows_drop);
                 }
             });
@@ -2870,6 +2890,12 @@ impl App {
             let t = self.files.tab();
             t.view = (out.state.offset.y, out.inner_rect.height());
             t.scroll_to_cursor = false;
+            let from = picks.marquee.take();
+            if from.is_some() || self.files.marquee.is_some() {
+                let t = self.files.cur();
+                let geom = marquee::Geom::List { row_h, heads: t.groups.clone(), items: t.order.len() };
+                self.marquee_step(ui2, pane, dir, out.inner_rect, out.state.offset.y, geom, from);
+            }
         }
         if let Some(lay) = &lay {
             self.columns_sides(ui, pane, dir, lay, picks);
@@ -3000,6 +3026,11 @@ impl App {
         if let Some(r) = cursor.filter(|_| t.scroll_to_cursor) {
             area = area.vertical_scroll_offset(browser::keep_in_view(t.view, (r / cols) as f32 * cell_h, cell_h));
         }
+        // A marquee held past the top or bottom edge scrolls the grid.
+        let push = files.marquee.as_ref().filter(|m| m.pane == pane).map_or(0.0, |m| m.scroll);
+        if push != 0.0 {
+            area = area.vertical_scroll_offset((t.view.0 + push).max(0.0));
+        }
         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
         let (sel_bg, sel_fg) = if focused { (pal.sel, pal.strong) } else { (pal.sel_dim, pal.strong) };
         let colors = &self.colors;
@@ -3015,7 +3046,7 @@ impl App {
                     }
                     let i = t.order[k];
                     let e = &l.entries[i as usize];
-                    let cell = Rect::from_min_size(pos2(line.left() + 4.0 + c as f32 * cell_w, line.top()), vec2(cell_w, cell_h)).shrink(3.0);
+                    let cell = Rect::from_min_size(pos2(line.left() + marquee::GRID_LEFT + c as f32 * cell_w, line.top()), vec2(cell_w, cell_h)).shrink(3.0);
                     let resp = ui.interact(cell, ui.id().with(("fcell", k)), Sense::click_and_drag());
                     let selected = t.selected.contains(&e.name);
                     let p = ui.painter().clone();
@@ -3071,7 +3102,7 @@ impl App {
                     let g = ui.fonts_mut(|f| f.layout_job(job));
                     p.galley(pos2(cell.center().x, pic.bottom() + 6.0), g, tc);
                     let pinned = e.is_dir && favourites.iter().any(|g| g.items.iter().any(|f| f.path == path));
-                    let ic = ItemCtx { t, l, dir, sizes, two: two_panes, can_paste, marks, apps, open };
+                    let ic = ItemCtx { t, l, dir, sizes, two: two_panes, can_paste, marks, apps, open, grab: Some(marquee::grid_parts(cell, size)) };
                     let mut tip = if e.is_dir { e.name.to_string() } else { format!("{}\n{}", e.name, scan::human(e.size)) };
                     if let Some(kn) = crate::known::explain(&path).filter(|_| sys_notes) {
                         tip = format!("{tip}\n\n{}", kn.text().replace('`', ""));
@@ -3089,6 +3120,11 @@ impl App {
         let t = self.files.panes[pane].tab_mut();
         t.view = (out.state.offset.y, out.inner_rect.height());
         t.scroll_to_cursor = false;
+        let from = picks.marquee.take();
+        if from.is_some() || self.files.marquee.is_some() {
+            let geom = marquee::Geom::Grid { cols, cell_w, cell_h, size, items: n };
+            self.marquee_step(ui, pane, dir, out.inner_rect, out.state.offset.y, geom, from);
+        }
     }
 
     /// Count of items, what's selected, and how the listing is going.
@@ -4084,6 +4120,9 @@ pub(super) struct ItemCtx<'a> {
     /// Open With's apps, pins and recents.
     pub(super) apps: &'a FilesPrefs,
     pub(super) open: &'a crate::openapps::prefs::OpenPrefs,
+    /// The parts of the item a drag picks up (its icon and name); a drag starting elsewhere on
+    /// it draws a marquee instead. None: all of it.
+    pub(super) grab: Option<[Rect; 2]>,
 }
 
 /// Clicks, double-clicks, middle-clicks, dragging and the right-click menu for one item (a row
@@ -4112,8 +4151,14 @@ pub(super) fn item_actions(ui: &egui::Ui, resp: egui::Response, i: u32, c: &Item
     let count = if selected { t.selected.len() } else { 1 };
     let path = dir.join(&*e.name);
     let is_dir = e.is_dir;
-    // Drag what's selected (or just this item, if it isn't).
-    if resp.drag_started() {
+    // Drag what's selected (or just this item, if it isn't); away from its icon and name, a
+    // drag draws a marquee.
+    let from = resp.drag_started().then(|| ui.input(|i| i.pointer.press_origin())).flatten();
+    if let (Some(g), Some(p)) = (c.grab, from)
+        && !g.iter().any(|r| r.contains(p))
+    {
+        picks.marquee = Some(p);
+    } else if resp.drag_started() {
         let rows: Vec<u32> = if selected { order.iter().copied().filter(|&k| t.selected.contains(&l.entries[k as usize].name)).collect() } else { vec![i] };
         let (items, dirs): (Vec<PathBuf>, Vec<bool>) = rows.iter().flat_map(|&k| t.row_paths(dir, l, k).into_iter().map(move |p| (p, l.entries[k as usize].is_dir))).unzip();
         egui::DragAndDrop::set_payload(ui.ctx(), dnd::DragItems(items, dirs));
