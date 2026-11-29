@@ -22,6 +22,7 @@ aes-gcm 0.11.1	Apache-2.0 OR MIT
 ahash 0.8.12	MIT OR Apache-2.0
 aho-corasick 1.1.5	Unlicense OR MIT
 alloc-no-stdlib 2.0.4	BSD-3-Clause
+alloc-no-stdlib 3.0.0	BSD-3-Clause
 alloc-stdlib 0.2.4	BSD-3-Clause
 allocator-api2 0.2.21	MIT OR Apache-2.0
 annotate-snippets 0.12.18	MIT OR Apache-2.0
@@ -82,6 +83,7 @@ blocking 1.7.0	Apache-2.0 OR MIT
 blowfish 0.10.0	MIT OR Apache-2.0
 brotli 8.0.4	BSD-3-Clause AND MIT
 brotli-decompressor 5.0.3	BSD-3-Clause/MIT
+brotli-decompressor 6.4.0	BSD-3-Clause/MIT
 bumpalo 3.20.3	MIT OR Apache-2.0
 bytecount 0.6.9	Apache-2.0/MIT
 bytemuck 1.25.2	Zlib OR Apache-2.0 OR MIT
@@ -735,6 +737,7 @@ winnow 1.0.4	MIT
 winresource 0.1.34	MIT
 wnaf 0.14.1	Apache-2.0 OR MIT
 writeable 0.6.4	Unicode-3.0
+wuff 0.2.10	MIT
 x11-dl 2.21.0	MIT
 x11rb 0.13.2	MIT OR Apache-2.0
 x11rb-protocol 0.13.2	MIT OR Apache-2.0
@@ -2311,7 +2314,8 @@ OTHER DEALINGS IN THE SOFTWARE.
 For more information, please refer to <http://unlicense.org/>
 
 ========================================================================
-Used by: alloc-no-stdlib 2.0.4, brotli 8.0.4, brotli-decompressor 5.0.3
+Used by: alloc-no-stdlib 2.0.4, alloc-no-stdlib 3.0.0, brotli 8.0.4, brotli-decompressor 5.0.3,
+brotli-decompressor 6.4.0
 ========================================================================
 Copyright (c) 2016 Dropbox, Inc.
 All rights reserved.
@@ -22566,6 +22570,26 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
+
+========================================================================
+Used by: wuff 0.2.10
+========================================================================
+Copyright (c) Nico Burns
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
+associated documentation files (the "Software"), to deal in the Software without restriction,
+including without limitation the rights to use, copy, modify, merge, publish, distribute,
+sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or
+substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT
+NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES
+OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ========================================================================
 Used by: x11rb 0.13.2, x11rb-protocol 0.13.2
