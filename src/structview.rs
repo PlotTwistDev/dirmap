@@ -88,7 +88,7 @@ pub fn wants_tree(name: &str, head: &[u8]) -> bool {
         return true;
     }
     let ext = n.rsplit('.').next().unwrap_or("");
-    matches!(ext, "plist" | "stringsdict" | "json" | "xml" | "entitlements" | "xcprivacy" | "mobileconfig" | "geojson" | "jsonc" | "webmanifest")
+    matches!(ext, "plist" | "stringsdict" | "json" | "xml" | "entitlements" | "xcprivacy" | "mobileconfig" | "geojson" | "jsonc" | "webmanifest" | "aupreset")
 }
 
 /// Whether a file of this name is an Apple strings table, shown as a table.
@@ -145,6 +145,7 @@ pub fn parse(name: &str, b: &[u8]) -> Result<Tree, String> {
     facts.push(("Entries", if budget.dropped > 0 { format!("{} ({} more not shown)", budget.used, budget.dropped) } else { budget.used.to_string() }));
     let depth = depth_of(&root);
     facts.push(("Deepest nesting", depth.to_string()));
+    preset_facts(&root, &mut facts);
     Ok(Tree { root, entries: budget.used, dropped: budget.dropped, facts })
 }
 
@@ -164,6 +165,38 @@ impl Tree {
         let mut out = Vec::new();
         walk(&self.root, 0, &mut out, max_lines);
         out.join("\n")
+    }
+}
+
+/// An Audio Unit preset (.aupreset): which plug-in it's for, from its four-letter codes.
+fn preset_facts(root: &Node, facts: &mut Vec<(&'static str, String)>) {
+    let get = |k: &str| root.children.iter().find(|c| c.key == k);
+    let code = |k: &str| {
+        let v: i64 = get(k)?.value.trim().parse().ok()?;
+        let b = (v as u32).to_be_bytes();
+        b.iter().all(|c| c.is_ascii_graphic() || *c == b' ').then(|| String::from_utf8_lossy(&b).into_owned())
+    };
+    let (Some(ty), Some(sub), Some(maker)) = (code("type"), code("subtype"), code("manufacturer")) else { return };
+    let kind = match ty.as_str() {
+        "aufx" => "Effect",
+        "aumu" => "Instrument",
+        "aumf" => "Effect with MIDI",
+        "aumi" => "MIDI processor",
+        "augn" => "Generator",
+        "aufc" => "Format converter",
+        "aumx" => "Mixer",
+        "aupn" => "Panner",
+        _ => "Audio Unit",
+    };
+    facts.insert(0, ("Audio Unit", format!("{kind} ({ty}), subtype {sub}, by {}", if maker == "appl" { "Apple (appl)".to_string() } else { maker })));
+    if let Some(n) = get("name").filter(|n| n.shape == Shape::Text) {
+        facts.insert(0, ("Preset", n.value.clone()));
+    }
+    for (k, label) in [("jucePluginState", "Plug-in state"), ("vstdata", "Plug-in state"), ("data", "Plug-in state")] {
+        if let Some(n) = get(k).filter(|n| n.shape == Shape::Data) {
+            facts.push((label, n.value.clone()));
+            break;
+        }
     }
 }
 
@@ -545,5 +578,14 @@ mod tests {
         let book = parse_strings(&b).unwrap();
         assert_eq!(book.sheets.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), vec!["en", "fr"]);
         assert_eq!(book.sheets[1].rows[0][1], "Bonjour");
+    }
+
+    #[test]
+    fn audio_unit_presets_name_their_plug_in() {
+        let x = br#"<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>manufacturer</key><integer>1634758764</integer><key>name</key><string>Big Hall</string><key>subtype</key><integer>1836213622</integer><key>type</key><integer>1635083896</integer><key>version</key><integer>0</integer></dict></plist>"#;
+        let t = parse("Big Hall.aupreset", x).unwrap();
+        assert_eq!(t.facts[0], ("Preset", "Big Hall".to_string()));
+        assert_eq!(t.facts[1].1, "Effect (aufx), subtype mrev, by Apple (appl)");
+        assert!(wants_tree("Big Hall.aupreset", b""));
     }
 }

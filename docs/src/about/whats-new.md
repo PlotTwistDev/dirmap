@@ -30,6 +30,16 @@ Not released yet.
 - Apple icon files (`.icns`) show their largest picture, with every size they hold, and Xcode
   asset catalogs (`.xcassets` folders) show a grid of their images, app icons and colours.
 
+### Instruments, tunings and haptics
+
+- SFZ sampler instruments show a key map: which sample plays on which keys and velocities, on a
+  keyboard, with samples that aren't next to the file outlined in red.
+- Scala tunings (`.scl`) chart how far each note is from equal steps, with a table of degrees.
+- Apple haptic patterns (`.ahap`) draw their intensity and sharpness over time.
+- Audio Unit presets (`.aupreset`) open as a tree and say which plug-in they're for.
+- Core Audio (`.caf`), ringtone (`.m4r`), AIFF-C (`.aifc`) and Sun/NeXT (`.au`, `.snd`) sound files
+  join the sound preview.
+
 ## Version 0.3.0
 
 Released 28 November 2026.

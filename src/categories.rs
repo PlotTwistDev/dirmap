@@ -98,7 +98,7 @@ pub fn of(name: &str) -> Category {
         return Category::Other;
     }
     match ext {
-        "mp3" | "wav" | "flac" | "aac" | "ogg" | "oga" | "m4a" | "wma" | "opus" | "aif" | "aiff" | "alac" | "ape"
+        "mp3" | "wav" | "flac" | "aac" | "ogg" | "oga" | "m4a" | "wma" | "opus" | "aif" | "aiff" | "alac" | "ape" | "caf" | "m4r" | "aifc" | "au" | "snd"
         | "mid" | "midi" | "amr" | "dsf" => Category::Audio,
         "mp4" | "mkv" | "mov" | "avi" | "wmv" | "webm" | "m4v" | "mpg" | "mpeg" | "flv" | "ts" | "m2ts" | "mts"
         | "3gp" | "vob" | "ogv" | "rmvb" | "braw" | "r3d" => Category::Video,

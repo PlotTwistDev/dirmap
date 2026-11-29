@@ -337,6 +337,8 @@ pub(super) enum Kind {
     Numbers,
     /// GPU textures and Apple icons: the largest picture.
     Texture,
+    /// Instruments, tunings and haptics: a key map or chart.
+    Music,
     DiskImage,
     /// Video, sound or PDF: a picture or sound from the system.
     Media(crate::media::Media),
@@ -374,6 +376,7 @@ pub(super) fn kind_for(f: &crate::formats::Format) -> Kind {
         C::ColourLut => Kind::Lut,
         C::Numbers => Kind::Numbers,
         C::Texture => Kind::Texture,
+        C::Music => Kind::Music,
         C::DiskImage => Kind::DiskImage,
         C::Database => Kind::Database,
         C::Model => Kind::Model,
@@ -486,6 +489,10 @@ fn load(path: &Path, kind: Kind, size: u64) -> Content {
                     facts: p.facts,
                 }
             }
+            Err(e) => Content::Error(e),
+        },
+        Kind::Music => match crate::music::read(path) {
+            Ok(d) => Content::Data(Arc::new(d)),
             Err(e) => Content::Error(e),
         },
         Kind::Numbers => match crate::numbers::read(path) {

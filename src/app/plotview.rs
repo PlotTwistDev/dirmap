@@ -139,7 +139,7 @@ pub(super) fn chart(ui: &mut egui::Ui, path: &Path, plot: &Plot, size: Vec2) {
                 let k = if k > 0 && (xv - xs[k - 1]).abs() < (xs[k] - xv).abs() { k - 1 } else { k };
                 let xp = px(xs[k]);
                 painter.line_segment([pos2(xp, plot_r.min.y), pos2(xp, plot_r.max.y)], Stroke::new(1.0, pal.weak.gamma_multiply(0.6)));
-                let mut lines = vec![format!("{x_name} {}", num(xs[k]))];
+                let mut lines = vec![format!("{x_name} {}", short(xs[k]))];
                 for (i, s) in series.iter().enumerate() {
                     if hidden[i] {
                         continue;
@@ -152,6 +152,76 @@ pub(super) fn chart(ui: &mut egui::Ui, path: &Path, plot: &Plot, size: Vec2) {
                     }
                 }
                 resp.clone().on_hover_text_at_pointer(lines.join("\n"));
+            }
+        }
+        Plot::Keys { regions, .. } => {
+            let lo = regions.iter().map(|r| r.keys.0).min().unwrap_or(0);
+            let hi = regions.iter().map(|r| r.keys.1).max().unwrap_or(127);
+            // Whole octaves, C to B.
+            let (lo, hi) = (lo - lo % 12, (hi - hi % 12 + 11).min(127));
+            let span = (hi - lo) as f32 + 1.0;
+            let kb_h = 34.0;
+            let plot_r = Rect::from_min_max(pos2(area.min.x + 40.0, area.min.y + 20.0), pos2(area.max.x - 8.0, area.max.y - kb_h - 22.0));
+            if plot_r.width() < 40.0 || plot_r.height() < 30.0 {
+                return;
+            }
+            let kx = |k: f32| plot_r.min.x + (k - lo as f32) / span * plot_r.width();
+            let vy = |v: f32| plot_r.max.y - v / 127.0 * plot_r.height();
+            let grid = Stroke::new(1.0, pal.weak.gamma_multiply(0.18));
+            for v in [32.0, 64.0, 96.0, 127.0] {
+                painter.line_segment([pos2(plot_r.min.x, vy(v)), pos2(plot_r.max.x, vy(v))], grid);
+                painter.text(pos2(plot_r.min.x - 6.0, vy(v)), Align2::RIGHT_CENTER, format!("{}", v as u8), small.clone(), pal.weak);
+            }
+            let mut hovered = None;
+            let hover = resp.hover_pos();
+            for (i, r) in regions.iter().enumerate() {
+                let rect = Rect::from_min_max(pos2(kx(r.keys.0 as f32), vy(r.vels.1 as f32)), pos2(kx(r.keys.1 as f32 + 1.0), vy(r.vels.0 as f32 - 1.0)));
+                let c = colour(i);
+                painter.rect_filled(rect.shrink(0.5), 2.0, c.gamma_multiply(0.55));
+                let edge = if r.missing { Stroke::new(2.0, Color32::from_rgb(232, 80, 90)) } else { Stroke::new(1.0, c) };
+                painter.rect_stroke(rect.shrink(0.5), 2.0, edge, egui::StrokeKind::Inside);
+                if let Some(root) = r.root.filter(|k| (lo..=hi).contains(k)) {
+                    let x = kx(root as f32 + 0.5);
+                    if x > rect.min.x && x < rect.max.x {
+                        painter.line_segment([pos2(x, rect.min.y + 2.0), pos2(x, rect.max.y - 2.0)], Stroke::new(1.0, Color32::from_white_alpha(140)));
+                    }
+                }
+                if hover.is_some_and(|p| rect.contains(p)) {
+                    hovered = Some(i);
+                }
+            }
+            painter.rect_stroke(plot_r, 0.0, Stroke::new(1.0, pal.weak.gamma_multiply(0.35)), egui::StrokeKind::Inside);
+            painter.text(pos2(area.min.x + 2.0, plot_r.min.y - 6.0), Align2::LEFT_BOTTOM, "Velocity", small.clone(), pal.weak);
+            // The keyboard.
+            let kb = Rect::from_min_max(pos2(plot_r.min.x, plot_r.max.y + 4.0), pos2(plot_r.max.x, plot_r.max.y + 4.0 + kb_h));
+            let black = |k: u8| matches!(k % 12, 1 | 3 | 6 | 8 | 10);
+            for k in lo..=hi {
+                if !black(k) {
+                    let r = Rect::from_min_max(pos2(kx(k as f32 - if k % 12 == 0 { 0.0 } else { 0.5 }), kb.min.y), pos2(kx(k as f32 + 1.0 + if matches!(k % 12, 4 | 11) { 0.0 } else { 0.5 }), kb.max.y));
+                    let used = regions.iter().any(|g| (g.keys.0..=g.keys.1).contains(&k));
+                    painter.rect_filled(r.shrink2(vec2(0.5, 0.0)), 1.0, if used { Color32::from_gray(235) } else { Color32::from_gray(150) });
+                }
+            }
+            for k in lo..=hi {
+                if black(k) {
+                    let r = Rect::from_min_max(pos2(kx(k as f32 + 0.1), kb.min.y), pos2(kx(k as f32 + 0.9), kb.min.y + kb_h * 0.6));
+                    painter.rect_filled(r, 1.0, Color32::from_gray(25));
+                }
+                if k % 12 == 0 {
+                    painter.text(pos2(kx(k as f32) + 2.0, kb.max.y + 2.0), Align2::LEFT_TOP, crate::music::note_name(k), small.clone(), pal.weak);
+                }
+            }
+            if let Some(i) = hovered {
+                let r = &regions[i];
+                let keys = if r.keys.0 == r.keys.1 { crate::music::note_name(r.keys.0) } else { format!("{} to {}", crate::music::note_name(r.keys.0), crate::music::note_name(r.keys.1)) };
+                let mut tip = format!("{}\nKeys {keys}, velocity {} to {}", if r.sample.is_empty() { "(no sample)" } else { &r.sample }, r.vels.0, r.vels.1);
+                if let Some(root) = r.root {
+                    tip.push_str(&format!("\nRoot {}", crate::music::note_name(root)));
+                }
+                if r.missing {
+                    tip.push_str("\nThe sample file isn't there");
+                }
+                resp.clone().on_hover_text_at_pointer(tip);
             }
         }
         Plot::Heat { w, h, v, min, max, rows, cols, x_name, y_name, .. } => {

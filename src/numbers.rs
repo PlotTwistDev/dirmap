@@ -39,12 +39,14 @@ pub enum Plot {
     Lines { xs: Vec<f64>, x_name: String, series: Vec<Series>, note: Option<String> },
     /// A grid of values, `w` × `h` cells (averaged down from `rows` × `cols`), row 0 at the top.
     Heat { w: usize, h: usize, v: Vec<f32>, min: f32, max: f32, rows: usize, cols: usize, x_name: String, y_name: String, note: Option<String> },
+    /// A sampler instrument's key map: which keys and velocities each sample plays.
+    Keys { regions: Vec<crate::music::KeyRegion>, note: Option<String> },
 }
 
 impl Plot {
     pub fn note(&self) -> Option<&str> {
         match self {
-            Plot::Lines { note, .. } | Plot::Heat { note, .. } => note.as_deref(),
+            Plot::Lines { note, .. } | Plot::Heat { note, .. } | Plot::Keys { note, .. } => note.as_deref(),
         }
     }
 
@@ -57,6 +59,7 @@ impl Plot {
                 (lo, hi)
             }
             Plot::Heat { min, max, .. } => (*min, *max),
+            Plot::Keys { .. } => (0.0, 127.0),
         }
     }
 
@@ -73,6 +76,24 @@ impl Plot {
                         let val = v[(y * gh / h).min(gh - 1) * gw + (x * gw / w).min(gw - 1)];
                         let c = if val.is_finite() { viridis(norm(val, *min, *max)) } else { [24, 28, 34] };
                         px[(y * w + x) * 4..][..3].copy_from_slice(&c);
+                    }
+                }
+            }
+            Plot::Keys { regions, .. } => {
+                let lo = regions.iter().map(|r| r.keys.0).min().unwrap_or(0) as usize;
+                let hi = regions.iter().map(|r| r.keys.1).max().unwrap_or(127) as usize;
+                let span = (hi - lo + 1).max(1);
+                for (i, r) in regions.iter().enumerate() {
+                    let c = if r.missing { [222, 90, 100] } else { SERIES[i % SERIES.len()] };
+                    let x0 = (r.keys.0 as usize - lo) * w / span;
+                    let x1 = ((r.keys.1 as usize - lo + 1) * w / span).max(x0 + 1).min(w);
+                    let y0 = (127 - r.vels.1 as usize) * h / 128;
+                    let y1 = ((128 - r.vels.0 as usize) * h / 128).max(y0 + 1).min(h);
+                    for y in y0..y1 {
+                        for x in x0..x1 {
+                            let edge = x == x0 || y == y0;
+                            px[(y * w + x) * 4..][..3].copy_from_slice(&if edge { [24, 28, 34] } else { c });
+                        }
                     }
                 }
             }

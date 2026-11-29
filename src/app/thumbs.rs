@@ -35,7 +35,7 @@ pub(super) fn wants_thumb(name: &str) -> bool {
         return true;
     }
     match preview::kind_of(name) {
-        Kind::Image | Kind::LinearImage | Kind::Drawing | Kind::Font | Kind::Raw | Kind::Psd | Kind::Doc | Kind::Saved | Kind::Science | Kind::Lut | Kind::Colour | Kind::Numbers | Kind::Texture | Kind::Media(_) => true,
+        Kind::Image | Kind::LinearImage | Kind::Drawing | Kind::Font | Kind::Raw | Kind::Psd | Kind::Doc | Kind::Saved | Kind::Science | Kind::Lut | Kind::Colour | Kind::Numbers | Kind::Texture | Kind::Music | Kind::Media(_) => true,
         Kind::Midi | Kind::Model | Kind::Map | Kind::Splat => crate::thumbcache::rich(),
         Kind::Cad => crate::thumbcache::rich() && name.to_ascii_lowercase().ends_with(".dxf"),
         _ => false,
@@ -445,6 +445,10 @@ fn picture(job: &Job, config: Config, kind: Kind, name: &str) -> Option<Decoded>
             let img = if img.width() > max || img.height() > max { img.thumbnail(max, max) } else { img };
             let rgba = img.to_rgba8();
             Decoded::Image(egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], &rgba))
+        }),
+        Kind::Music => crate::music::read(&local).ok().and_then(|d| d.plot).map(|p| {
+            let (w, h) = (max.min(384) as usize, (max.min(384) * 2 / 3).max(1) as usize);
+            Decoded::Image(egui::ColorImage::from_rgba_unmultiplied([w, h], &p.picture(w, h)))
         }),
         // The chart, without its axes.
         Kind::Numbers => crate::numbers::read(&local).ok().and_then(|d| d.plot).map(|p| {

@@ -62,6 +62,8 @@ pub enum Category {
     ColourLut,
     /// Disk images: a disc's files listed, a virtual disk's size and partitions (read-only).
     DiskImage,
+    /// Instruments, tunings and haptics (SFZ, Scala, AHAP): a key map or chart with a table.
+    Music,
     /// GPU textures (DDS, KTX, ASTC, PVR) and Apple icons: the largest picture, decoded here.
     Texture,
     /// Arrays and tables of numbers (NumPy, MATLAB, netCDF, ARFF): drawn as a line or heat map.
@@ -143,6 +145,7 @@ impl Format {
                 Category::DiskImage => ("A disc's files and folders with sizes (ISO 9660 and UDF); a Mac disk image's files (DMG); a virtual disk's size, type and partitions; a Windows image's editions", "Filescape; DMG files through the system on a Mac, or 7-Zip"),
                 Category::Science => ("The picture, with the scan's or telescope's details", "Filescape"),
                 Category::ColourLut => ("A test picture before and after the colour change, slices through the cube, its format, size and precision, and Export as .cube", "Filescape"),
+                Category::Music => ("SFZ: a key map of which samples play on which keys and velocities, marking missing samples. Scala: each degree against equal steps. AHAP: intensity and sharpness over time. Each with a table and its text", "Filescape"),
                 Category::Texture => ("The largest picture (first mipmap level, face and layer), with its compression, size, mipmaps and faces", "Filescape (texture2ddecoder for compressed textures)"),
                 Category::Numbers => ("A chart of the numbers (a line for a series, a heat map for a grid) with their range and mean, and a list of the file's arrays or variables. Python objects are never unpickled", "Filescape"),
                 Category::Map => ("The shapes, tracks and places drawn (no map behind them), with distance, climb and times for tracks", "Filescape"),
@@ -302,7 +305,7 @@ pub static FORMATS: &[Format] = &[
         id: "audio",
         name: "Sound",
         category: Category::Audio,
-        exts: &["mp3", "wav", "flac", "m4a", "aac", "ogg", "oga", "opus", "wma", "aif", "aiff", "alac"],
+        exts: &["mp3", "wav", "flac", "m4a", "aac", "ogg", "oga", "opus", "wma", "aif", "aiff", "alac", "caf", "m4r", "aifc", "au", "snd"],
     },
     Format { id: "csv", name: "CSV or TSV table", category: Category::Spreadsheet, exts: &["csv", "tsv", "tab"] },
     Format { id: "sqlite", name: "SQLite database", category: Category::Database, exts: &["sqlite", "sqlite3", "db", "db3", "s3db", "sl3"] },
@@ -335,6 +338,9 @@ pub static FORMATS: &[Format] = &[
     Format { id: "lut", name: "Colour LUT (.cube, .3dl, .3dlut, .zcube, .spi1d, .spi3d, .csp)", category: Category::ColourLut, exts: &["cube", "3dl", "3dlut", "zcube", "spi1d", "spi3d", "csp"] },
     Format { id: "fits", name: "FITS astronomy image", category: Category::Science, exts: &["fits", "fit", "fts"] },
     Format { id: "map", name: "Map data (GeoJSON, GPX, KML)", category: Category::Map, exts: &["geojson", "gpx", "kml", "kmz"] },
+    Format { id: "sfz", name: "SFZ sampler instrument", category: Category::Music, exts: &["sfz"] },
+    Format { id: "scala", name: "Scala tuning", category: Category::Music, exts: &["scl"] },
+    Format { id: "ahap", name: "Apple haptic pattern", category: Category::Music, exts: &["ahap"] },
     Format { id: "texture", name: "GPU texture (DDS, KTX, KTX2, ASTC, PVR)", category: Category::Texture, exts: &["dds", "ktx", "ktx2", "astc", "pvr"] },
     Format { id: "icns", name: "Apple icon", category: Category::Texture, exts: &["icns"] },
     Format { id: "numbers", name: "Arrays of numbers (NumPy .npy/.npz, MATLAB .mat, netCDF .nc, Weka .arff)", category: Category::Numbers, exts: &["npy", "npz", "mat", "nc", "cdf", "nc3", "nc4", "netcdf", "arff"] },
@@ -398,6 +404,8 @@ pub fn sniff(head: &[u8]) -> Option<&'static Format> {
         "hdr"
     } else if at(0, b"\0\x01\0\0") || at(0, b"OTTO") || at(0, b"ttcf") || at(0, b"true") || at(0, b"wOFF") || at(0, b"wOF2") {
         "font"
+    } else if at(0, b"caff") || at(0, b".snd") || (at(0, b"FORM") && at(8, b"AIFC")) {
+        "audio"
     } else if at(0, b"DDS ") || at(0, b"\xabKTX 11\xbb\r\n\x1a\n") || at(0, b"\xabKTX 20\xbb\r\n\x1a\n") || at(0, &[0x13, 0xab, 0xa1, 0x5c]) || at(0, b"PVR\x03") {
         "texture"
     } else if at(0, b"icns") {
