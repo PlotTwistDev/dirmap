@@ -54,6 +54,7 @@ mod seqplayer;
 mod thumbs;
 mod tilepreview;
 mod tilepages;
+mod browse;
 mod dialogs;
 mod views;
 mod marquee;
@@ -334,6 +335,8 @@ pub struct App {
     browser: browser::Browser,
     /// The File Manager workspace: browsing the disk directly, without a scan.
     files: files::Files,
+    /// Previous and next file, shared by every preview.
+    browse: browse::Browse,
     side_tab: SideTab,
     /// Bumped whenever something that changes tile colors (other than the cache's own keys) changes.
     paint_gen: u32,
@@ -487,6 +490,7 @@ impl App {
             map_kind: MapKind::Treemap,
             browser: Default::default(),
             files: files::Files::new(files_prefs),
+            browse: Default::default(),
             side_tab: SideTab::Types,
             paint_gen: 0,
             hist: None,
@@ -2499,6 +2503,24 @@ impl App {
                 if let Some(path) = self.selected.as_ref().map(|abs| self.full_path(abs)).filter(|p| self.tile_prev.pages.count(p).is_some()) {
                     self.tile_prev.pages.act(&path, if page_keys.0 { tilepages::Act::Prev } else { tilepages::Act::Next });
                 }
+            }
+        }
+        // ↑ and ↓ step through the selected tile's folder, in the file manager's order.
+        if first_pass && keys && !self.map_in_dock && !self.files.look.open && self.browse.claim_map_keys(ctx.cumulative_frame_nr()) {
+            let step = ui.input(|i| {
+                let plain = !i.modifiers.alt && !i.modifiers.command && !i.modifiers.ctrl && !i.modifiers.shift;
+                if !plain {
+                    None
+                } else if i.key_pressed(egui::Key::ArrowDown) {
+                    Some(browse::Step::Next)
+                } else if i.key_pressed(egui::Key::ArrowUp) {
+                    Some(browse::Step::Prev)
+                } else {
+                    None
+                }
+            });
+            if let Some(step) = step {
+                self.browse_step(browse::Src::Map, step);
             }
         }
         if let Some(p) = pointer.filter(|_| first_pass) {

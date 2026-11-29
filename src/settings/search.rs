@@ -71,6 +71,8 @@ pub const ENTRIES: &[Entry] = &[
     e(Tab::Previews, "presets", "Presets", "Preview presets", "preset light balanced everything fast quick performance previews thumbnails"),
     e(Tab::Previews, "thumbnails", "Thumbnails", "Keep thumbnails on disk", "thumbnail cache disk cached icons faster privacy clear empty storage"),
     e(Tab::Previews, "thumbnails", "Thumbnails", "Thumbnail cache size", "thumbnail cache size limit megabytes gigabytes disk space"),
+    e(Tab::Previews, "browsing", "Browsing", "Previous and next go through", "previous next file browse step arrows scope same kind extension selected audition samples photos quick look"),
+    e(Tab::Previews, "browsing", "Browsing", "Wrap around at the ends", "wrap loop around end first last next previous browse"),
     e(Tab::Previews, "videos", "Videos", "Filmstrip", "video filmstrip frames strip scrub seek timeline"),
     e(Tab::Previews, "videos", "Videos", "Better video pictures", "video poster thumbnail black frame fade representative"),
     e(Tab::Previews, "models", "3D models and music", "3D and MIDI pictures", "3d model stl obj gltf midi piano roll icons tiles thumbnails"),

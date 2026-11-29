@@ -176,6 +176,8 @@ your own.
 |---|---|---|
 | **Keep thumbnails on disk** <!-- setting:thumb_cache --> | On | Keeps the pictures made for Icons view and map tiles in the system's cache folder (`~/Library/Caches/Filescape` on macOS, `%LOCALAPPDATA%\Filescape\Cache` on Windows, `~/.cache/filescape` on Linux), so folders show their pictures at once next time, without reading the files again. A changed file gets a new picture. **Clear** removes them all. |
 | **Thumbnail cache size** <!-- setting:thumb_cache_mb --> | 512 MB | The most the kept thumbnails may take. When it's full, the least recently seen go first. |
+| **Previous and next go through** <!-- setting:browse_scope --> | All files | Which files the arrows in the preview pane and Quick Look (and ↑ / ↓ on the map) step through, in the file list's order: all files, files with a preview, files of the same kind as the one on show (sound files, pictures…), the same extension, or only the selected files. Also chosen from the counter beside the arrows. |
+| **Wrap around at the ends** <!-- setting:browse_wrap --> | Off | After the last file, Next goes back to the first. |
 | **Filmstrip** <!-- setting:video_strip --> | On | Frames from across a video under its preview; click one to play from there. |
 | **Better video pictures** <!-- setting:video_better_poster --> | On | When a video's first frame is black or a fade, shows the most telling of a few frames from across it instead. |
 | **3D and MIDI pictures** <!-- setting:rich_thumbs --> | On | Draws 3D models and MIDI files for Icons view and map tiles. The preview pane always shows them. |

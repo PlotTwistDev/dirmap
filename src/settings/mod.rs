@@ -54,6 +54,36 @@ impl LightLevel {
     }
 }
 
+/// Which files Previous and Next walk through.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, Debug)]
+pub enum BrowseScope {
+    /// Every file in the list (not folders).
+    #[default]
+    Files,
+    /// Files Filescape has a preview for.
+    Previewable,
+    /// Files of the same kind as the one on show: audio, video, images, documents…
+    SameKind,
+    /// Files with the same extension as the one on show.
+    SameExt,
+    /// Only the selected files (with two or more selected).
+    Selected,
+}
+
+impl BrowseScope {
+    pub const ALL: [BrowseScope; 5] = [BrowseScope::Files, BrowseScope::Previewable, BrowseScope::SameKind, BrowseScope::SameExt, BrowseScope::Selected];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            BrowseScope::Files => "All files",
+            BrowseScope::Previewable => "Files with a preview",
+            BrowseScope::SameKind => "Same kind (audio, images…)",
+            BrowseScope::SameExt => "Same extension",
+            BrowseScope::Selected => "Selected files only",
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -145,6 +175,10 @@ pub struct Settings {
     pub show_labels: bool,
     /// Tiles big enough on screen show what's in the file (pictures, PDF pages, text).
     pub tile_previews: bool,
+    /// Which files Previous and Next (in previews and Quick Look) go through.
+    pub browse_scope: BrowseScope,
+    /// After the last file, Next goes back to the first.
+    pub browse_wrap: bool,
     pub grid_color: Color32,
     pub selection_color: Color32,
 
@@ -231,6 +265,8 @@ impl Default for Settings {
             show_grid: false,
             show_labels: true,
             tile_previews: true,
+            browse_scope: BrowseScope::Files,
+            browse_wrap: false,
             grid_color: Color32::BLACK,
             selection_color: Color32::WHITE,
             smooth_zoom: true,
@@ -351,6 +387,7 @@ impl Settings {
             Tab::Previews => {
                 (self.thumb_cache, self.thumb_cache_mb, self.video_strip, self.video_better_poster, self.rich_thumbs) =
                     (def.thumb_cache, def.thumb_cache_mb, def.video_strip, def.video_better_poster, def.rich_thumbs);
+                (self.browse_scope, self.browse_wrap) = (def.browse_scope, def.browse_wrap);
             }
             Tab::Licensing => {}
         }
