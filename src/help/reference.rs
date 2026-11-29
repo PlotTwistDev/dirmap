@@ -38,6 +38,7 @@ const ADDR: &str = "src/app/addr.rs";
 const FAVS: &str = "src/app/favs.rs";
 const FILEOPS: &str = "src/app/fileops.rs";
 const PREVIEW: &str = "src/app/preview.rs";
+const BROWSE: &str = "src/app/browse.rs";
 const VIEWS: &str = "src/app/views.rs";
 const PLAYER: &str = "src/app/seqplayer.rs";
 const MARQUEE: &str = "src/app/marquee.rs";
@@ -93,7 +94,7 @@ pub const KEYBOARD: &[Group] = &[
             b("F6", "", "Move the keyboard to the sidebar, and back to the list. In the sidebar ↑ and ↓ move, Enter opens and Escape goes back.", &[(FILES, "if ctx.input_mut(|i| i.consume_key(M::NONE, Key::F6)) {")]),
             b("Alt+Enter", "⌥Enter", "Properties: size, contents and dates.", &[(FILES, "if i.consume_key(M::ALT, Key::Enter) {")]),
             b("Shift+F10", "", "Windows: Windows' own menu for the selected items, with what other apps add to it.", &[(FILES, "if cfg!(windows) && i.consume_key(M::SHIFT, Key::F10) {")]),
-            b("Space", "", "Quick Look: a large preview of the selected file. ↑ / ↓ move to the next file while it's open; Space or Escape closes it.", &[(FILES, "if !look && i.consume_key(M::NONE, Key::Space) {"), (PREVIEW, "i.consume_key(egui::Modifiers::NONE, egui::Key::Escape) || i.consume_key(egui::Modifiers::NONE, egui::Key::Space)")]),
+            b("Space", "", "Quick Look: a large preview of the selected file. See Quick Look below for the keys that work while it's open.", &[(FILES, "if !look && i.consume_key(M::NONE, Key::Space) {"), (PREVIEW, "i.consume_key(egui::Modifiers::NONE, egui::Key::Escape) || i.consume_key(egui::Modifiers::NONE, egui::Key::Space)")]),
             b("Alt+P", "⌥P", "Show or hide the preview pane (works while typing elsewhere too). In Storage Analysis, the preview pane beside the map.", &[(FILES, "i.consume_key(M::ALT, Key::P)"), (RAILS, "i.consume_key(egui::Modifiers::ALT, egui::Key::P)")]),
             b("Alt+I", "⌥I", "In Storage Analysis, fold the Insights panel (File types, Sizes, Changes…) away to the rail at the window's edge, or bring it back.", &[(RAILS, "i.consume_key(egui::Modifiers::ALT, egui::Key::I)")]),
             b("Ctrl+\\", "⌘\\", "One pane or two side by side (works while typing elsewhere too).", &[(FILES, "i.consume_key(M::COMMAND, Key::Backslash)")]),
@@ -101,6 +102,16 @@ pub const KEYBOARD: &[Group] = &[
             b("Shift+F5 / Shift+F6", "⇧F5 / ⇧F6", "Two panes: copy or move the selected items to the other pane's folder.", &[(FILES, "if i.consume_key(M::SHIFT, Key::F5) {"), (FILES, "if i.consume_key(M::SHIFT, Key::F6) {")]),
             b("Ctrl+U", "⌘U", "Two panes: swap them.", &[(FILES, "if i.consume_key(M::COMMAND, Key::U) {")]),
             b("Ctrl+J", "⌘J", "Show or hide the analysis dock (works while typing elsewhere too).", &[(FILES, "i.consume_key(M::COMMAND, Key::J)")]),
+        ],
+    },
+    Group {
+        title: "Quick Look",
+        note: "While Quick Look is open, from Files or from the map. The hints along its bottom show the keys for the file on show.",
+        bindings: &[
+            b("← / → or ↑ / ↓", "", "Previous or next file, in the file list's order, without closing Quick Look. Which files they go through is chosen from the counter at the top (all files, files of the same kind, the same extension, or the selected files).", &[(BROWSE, "if i.consume_key(M::NONE, Key::ArrowDown) || i.consume_key(M::NONE, Key::ArrowRight) {"), (BROWSE, "} else if i.consume_key(M::NONE, Key::ArrowUp) || i.consume_key(M::NONE, Key::ArrowLeft) {")]),
+            b("Home / End", "", "The first or last of those files.", &[(BROWSE, "} else if i.consume_key(M::NONE, Key::Home) {"), (BROWSE, "} else if i.consume_key(M::NONE, Key::End) {")]),
+            b("F", "", "Fill the window (or the screen) with it, and back.", &[(PREVIEW, "toggle |= i.consume_key(M::NONE, Key::F);")]),
+            b("Escape", "", "Close Quick Look. Space closes it too.", &[(PREVIEW, "close |= i.consume_key(M::NONE, Key::Escape) || i.consume_key(M::NONE, Key::Space);")]),
         ],
     },
     Group {
@@ -132,6 +143,7 @@ pub const KEYBOARD: &[Group] = &[
             b("Home", "", "Whole map: back to the complete scan.", &[(APP, "egui::Key::Home")]),
             b("Alt+←", "⌥←", "Back to the previous place.", &[(APP, "alt && i.key_pressed(egui::Key::ArrowLeft)")]),
             b("Alt+→", "⌥→", "Forward again.", &[(APP, "alt && i.key_pressed(egui::Key::ArrowRight)")]),
+            b("↑ / ↓", "", "Select the previous or next file in the selected tile's folder, in the file manager's order (the preview beside the map follows).", &[(APP, "} else if i.key_pressed(egui::Key::ArrowDown) {"), (APP, "} else if i.key_pressed(egui::Key::ArrowUp) {")]),
             b("← / →", "", "Previous / next page (or sheet, or slide) of the selected document tile.", &[(APP, "(i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight))")]),
         ],
     },

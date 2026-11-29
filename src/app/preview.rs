@@ -149,6 +149,8 @@ impl Look {
     pub fn close(&mut self) {
         self.open = false;
         self.full = false;
+        // The Files preview pane shows the list's file again, not the tile Quick Look showed.
+        self.from_map = false;
         self.stop_media();
     }
 }
@@ -965,15 +967,19 @@ impl App {
                 ctx.send_viewport_cmd_to(look_viewport(), egui::ViewportCommand::Fullscreen(self.files.look.full));
             }
         }
+        let src = if self.files.look.from_map { super::browse::Src::Map } else { super::browse::Src::Files };
         if !ctx.embed_viewports() {
             self.quick_look_window(ctx, path, e);
+            return;
+        }
+        // Arrows and Home/End step through the folder's files without closing it.
+        if !typing && self.browse_keys(ctx, src).is_some() {
             return;
         }
         let screen = ctx.content_rect();
         let size = vec2((screen.width() * 0.72).max(420.0), (screen.height() * 0.78).max(320.0));
         let full = self.files.look.full;
         let mut open = true;
-        let mut step = 0i64;
         let mut ask_here = false;
         let mut win = egui::Window::new(egui::RichText::new(format!("{}", e.name)).strong())
             // A window of its own when full, so it comes back to its old size and place.
@@ -1000,23 +1006,16 @@ impl App {
                         if ui.button(icon).on_hover_text(tip).clicked() {
                             self.files.look.full = !full;
                         }
-                        // Previous and next file, as the arrow keys do (not from the map,
-                        // which has no order to walk).
-                        if !self.files.look.from_map {
-                            if ui.button("▶").on_hover_text("Next file (↓)").clicked() {
-                                step = 1;
-                            }
-                            if ui.button("◀").on_hover_text("Previous file (↑)").clicked() {
-                                step = -1;
-                            }
-                        }
-                        let next = if self.files.look.from_map { "" } else { "⏶⏷ next · " };
-                        ui.weak(if cfg!(target_os = "macos") { format!("{next}Space closes") } else { format!("{next}Space or Esc closes") });
+                        // Previous and next file, as the arrow keys do.
+                        ui.scope(|ui| ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| self.browse_bar(ui, src, "⏴ / ⏵")));
                     });
                 });
                 ui.separator();
-                let avail = ui.available_size();
+                let mut avail = ui.available_size();
+                avail.y -= HINTS_H;
+                let hints = Rect::from_min_max(pos2(ui.max_rect().left(), ui.max_rect().bottom() - HINTS_H), ui.max_rect().right_bottom());
                 self.preview_body(ui, &path, &e, avail);
+                look_hints(ui, hints, &e);
             });
         if ask_here {
             // Ask AI sits in the preview pane: Quick Look closes so the answer can be read beside
@@ -1026,9 +1025,6 @@ impl App {
         }
         if !open {
             self.files.look.close();
-        }
-        if step != 0 {
-            self.files_move_cursor(|pos, _| pos.map(|p| p as i64 + step).unwrap_or(0), false);
         }
     }
 
@@ -1050,7 +1046,8 @@ impl App {
             .with_inner_size(home.1)
             .with_min_inner_size([320.0, 240.0]);
         let full = self.files.look.full;
-        let (mut close, mut step, mut toggle, mut ask_here) = (false, 0i64, false, false);
+        let src = if self.files.look.from_map { super::browse::Src::Map } else { super::browse::Src::Files };
+        let (mut close, mut toggle, mut ask_here) = (false, false, false);
         ctx.show_viewport_immediate(id, builder, |ctx, _class| {
             let (closing, outer, inner) = ctx.input(|i| (i.viewport().close_requested(), i.viewport().outer_rect, i.viewport().inner_rect));
             close |= closing;
@@ -1062,13 +1059,9 @@ impl App {
                 ctx.input_mut(|i| {
                     close |= i.consume_key(M::NONE, Key::Escape) || i.consume_key(M::NONE, Key::Space);
                     toggle |= i.consume_key(M::NONE, Key::F);
-                    if i.consume_key(M::NONE, Key::ArrowDown) {
-                        step = 1;
-                    }
-                    if i.consume_key(M::NONE, Key::ArrowUp) {
-                        step = -1;
-                    }
                 });
+                // Keys pressed in this window step through the folder as they do over the app.
+                self.browse_keys(ctx, src);
             }
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.horizontal(|ui| {
@@ -1086,21 +1079,15 @@ impl App {
                         if ui.button(label).on_hover_text(tip).clicked() {
                             toggle = true;
                         }
-                        if !self.files.look.from_map {
-                            if ui.button("▶").on_hover_text("Next file (↓)").clicked() {
-                                step = 1;
-                            }
-                            if ui.button("◀").on_hover_text("Previous file (↑)").clicked() {
-                                step = -1;
-                            }
-                        }
-                        let next = if self.files.look.from_map { "" } else { "⏶⏷ next · " };
-                        ui.weak(if cfg!(target_os = "macos") { format!("{next}Space closes") } else { format!("{next}Space or Esc closes") });
+                        ui.scope(|ui| ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| self.browse_bar(ui, src, "⏴ / ⏵")));
                     });
                 });
                 ui.separator();
-                let avail = ui.available_size();
+                let mut avail = ui.available_size();
+                avail.y -= HINTS_H;
+                let hints = Rect::from_min_max(pos2(ui.max_rect().left(), ui.max_rect().bottom() - HINTS_H), ui.max_rect().right_bottom());
                 self.preview_body(ui, &path, &e, avail);
+                look_hints(ui, hints, &e);
             });
         });
         if toggle {
@@ -1114,9 +1101,6 @@ impl App {
         if close {
             self.files.look.close();
             self.files.look.win_home = None;
-        }
-        if step != 0 && !self.files.look.from_map {
-            self.files_move_cursor(|pos, _| pos.map(|p| p as i64 + step).unwrap_or(0), false);
         }
     }
 
@@ -1249,6 +1233,9 @@ impl App {
             });
             return;
         };
+        if !e.is_dir {
+            ui.horizontal(|ui| self.browse_bar(ui, super::browse::Src::Files, ""));
+        }
         let w = ui.available_width();
         // Folders get an icon; a package (a Logic project, a LightCraft library…) gets a preview
         // like a file.
@@ -1638,9 +1625,21 @@ impl App {
         let ctx = ui.ctx().clone();
         let tint = self.colors.get(e.ext()).copied().unwrap_or(Color32::GRAY);
         if self.files.look.view_of.as_deref() != Some(path) {
+            // Stepped here with Previous or Next: keep the zoom, pan and 3D angle, to compare
+            // like with like. Picked any other way: start afresh.
+            let carried = self.browse.carry_from.take().is_some_and(|from| self.files.look.view_of.as_deref() == Some(from.as_path()));
+            if carried {
+                if let Some(from) = &self.files.look.view_of {
+                    let angle: Option<crate::model3d::Angle> = ui.data(|d| d.get_temp(egui::Id::new(("model-angle", from.as_path()))));
+                    if let Some(a) = angle {
+                        ui.data_mut(|d| d.insert_temp(egui::Id::new(("model-angle", path)), a));
+                    }
+                }
+            } else {
+                self.files.look.zoom = None;
+                self.files.look.pan = Vec2::ZERO;
+            }
             self.files.look.view_of = Some(path.to_path_buf());
-            self.files.look.zoom = None;
-            self.files.look.pan = Vec2::ZERO;
         }
         let (zoom, pan) = (self.files.look.zoom, self.files.look.pan);
         // Reading a file that's only in the cloud downloads it: only when asked to.
@@ -3054,6 +3053,52 @@ fn sound_controls(ui: &mut egui::Ui, player: &mut Option<crate::media::Player>, 
     }
     if st.playing {
         ui.ctx().request_repaint_after(Duration::from_millis(200));
+    }
+}
+
+/// Room kept under Quick Look's preview for the keyboard hints.
+const HINTS_H: f32 = 30.0;
+
+/// Quick Look's keyboard hints, along its bottom: the keys that do something for this file.
+fn look_hints(ui: &mut egui::Ui, r: Rect, _e: &Entry) {
+    let pal = style::pal(ui);
+    let hints: Vec<(Vec<&str>, &str)> = vec![(vec!["←", "→"], "Browse"), (vec!["Home", "End"], "First / last"), (vec!["Esc"], "Close")];
+    let font = egui::FontId::proportional(11.5);
+    // Lay the row out first, to centre it: (x, key cap width or None for a label, text).
+    let mut parts: Vec<(f32, Option<f32>, std::sync::Arc<egui::Galley>)> = Vec::new();
+    let mut w = 0.0;
+    for (n, (keys, what)) in hints.iter().enumerate() {
+        if n > 0 {
+            w += 14.0;
+        }
+        for k in keys {
+            let g = ui.painter().layout_no_wrap(k.to_string(), font.clone(), pal.text);
+            let cw = (g.size().x + 10.0).max(20.0);
+            parts.push((w, Some(cw), g));
+            w += cw + 3.0;
+        }
+        let g = ui.painter().layout_no_wrap(what.to_string(), font.clone(), pal.weak);
+        let gw = g.size().x;
+        parts.push((w + 2.0, None, g));
+        w += gw + 2.0;
+    }
+    let x0 = r.center().x - w / 2.0;
+    let y = r.center().y + 2.0;
+    let p = ui.painter().with_clip_rect(r);
+    for (x, cap, g) in parts {
+        match cap {
+            None => p.galley(pos2(x0 + x, y - g.size().y / 2.0), g, pal.weak),
+            Some(cw) => {
+                let k = Rect::from_min_size(pos2(x0 + x, y - 9.0), vec2(cw, 18.0));
+                p.rect(k, 4.0, pal.well, egui::Stroke::new(1.0, pal.weak.gamma_multiply(0.35)), egui::StrokeKind::Inside);
+                // Arrows are drawn: not every font has them.
+                match g.text() {
+                    "←" => crate::kit::icons::paint(&p, Rect::from_center_size(k.center(), vec2(11.0, 11.0)), crate::kit::Icon::ArrowLeft, pal.text),
+                    "→" => crate::kit::icons::paint(&p, Rect::from_center_size(k.center(), vec2(11.0, 11.0)), crate::kit::Icon::ArrowRight, pal.text),
+                    _ => p.galley(k.center() - g.size() / 2.0, g, pal.text),
+                }
+            }
+        }
     }
 }
 

@@ -200,7 +200,12 @@ remembers its width, its tab and whether it's pinned.
 
 Click a file's tile and press **Space** (or **Quick Look** in the preview pane) for a large
 preview over the map, the same as in the File Manager. Click another tile and it follows.
+**←**/**→** or **↑**/**↓** go to the previous or next file in the tile's folder, in the file
+manager's order (see [Previous and next file](file-manager.md#previous-and-next-file)).
 **Full screen** (or **F**) fills the window with it, and **Space** or **Escape** closes it.
+
+With Quick Look closed, **↑** and **↓** on the map do the same for the selected tile, and the
+preview beside the map has the same **◀** and **▶** buttons and counter.
 
 ## Very small files
 

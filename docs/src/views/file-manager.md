@@ -497,9 +497,10 @@ from the app into the templates folder and New copies it.
 
 Select a file and press **Space** for Quick Look: a large preview in a window of its own, which you
 can move anywhere, outside Filescape's window or onto another screen, and resize; it opens where
-you last left it. **↑**/**↓** (or the **◀** and **▶** buttons) move to the previous or next file
-while it stays open, and **Space** or **Escape** closes it. **Open** opens the file in its usual
-app. **Full screen** (or **F**) fills the screen with it, and **Window** (or **F** again) puts it
+you last left it. **←**/**→** or **↑**/**↓** (or the arrow buttons) move to the previous or next file
+while it stays open, **Home** and **End** to the first and last, and **Space** or **Escape** closes
+it. The keys that work for the file on show are listed along its bottom. **Open** opens the file in
+its usual app. **Full screen** (or **F**) fills the screen with it, and **Window** (or **F** again) puts it
 back. Quick Look works in Storage Analysis too: see
 [Quick Look on the map](treemap.md#quick-look-on-the-map).
 
@@ -510,6 +511,20 @@ app the file opens in (**Open in TextEdit**), or just says **Open** when the pan
 arrow beside it lists other apps, as [Open With](#open-with) does; **Details** lists everything
 known about it: kind, size, dates and, for images, the dimensions and pixel format. Drag its edge
 to make it wider.
+
+### Previous and next file
+
+Quick Look and the preview pane (here and in Storage Analysis) have **◀** and **▶** at the top, with
+a counter between them such as **24 of 430 files**, to go through a folder one file at a time
+without going back to the list. They follow the list's order (its sort, filter, search and hidden
+files setting), never the map's layout, and stay in the folder. A picture's zoom and a 3D model's
+angle carry over to the next file, to compare like with like.
+
+Click the counter to choose which files they go through: **All files**, **Files with a preview**,
+**Same kind** (only sound files while you audition samples, only pictures in a folder of photos and
+notes), **Same extension**, or **Selected files only** (with two or more selected; the selection
+stays as it is). **Wrap around at the ends** goes from the last file back to the first. The same
+choices are in [Settings › Previews](../settings/reference.md#previews--thumbnails).
 
 With several items selected, the top of the pane counts them: how many files and folders, their
 total size, and a line for each kind (**JPG image**, **ZIP archive**, **SH source**…) with how
