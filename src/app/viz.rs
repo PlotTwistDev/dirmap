@@ -418,12 +418,16 @@ impl App {
         ui.add_enabled_ui(ready, |ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             let back = ui.add_enabled_ui(treemap && self.map.can_go_back(), |ui| kit::icon_button(ui, Icon::ArrowLeft, "Back (Alt+Left, or the mouse's back button)")).inner;
-            if back.clicked() {
-                self.map.back(&feel);
+            if back.clicked()
+                && let Some(tree) = self.shown_tree()
+            {
+                self.map.back(&tree, &feel);
             }
             let fwd = ui.add_enabled_ui(treemap && self.map.can_go_forward(), |ui| kit::icon_button(ui, Icon::ArrowRight, "Forward (Alt+Right)")).inner;
-            if fwd.clicked() {
-                self.map.forward(&feel);
+            if fwd.clicked()
+                && let Some(tree) = self.shown_tree()
+            {
+                self.map.forward(&tree, &feel);
             }
             if kit::icon_button(ui, Icon::ArrowUp, "Up one level (right-click on the map)").clicked() {
                 if let (true, Some(tree)) = (treemap, self.shown_tree()) {
@@ -453,6 +457,9 @@ impl App {
                     }
                     self.zoom = z;
                 }
+            }
+            if treemap {
+                self.focus_menu_button(ui);
             }
         });
         ui.add_space(8.0);

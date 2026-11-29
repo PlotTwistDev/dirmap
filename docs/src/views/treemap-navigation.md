@@ -69,6 +69,50 @@ you've stopped there for a moment, up to 200 of them.
 
 Going back after zooming, panning and opening folders retraces your steps exactly.
 
+## Resizing keeps your place
+
+A treemap fills the space it has, so when the map changes shape (you resize the window, maximise
+it, open or close a panel such as the preview pane, or move between Storage Analysis and the map
+in Files) the folder is laid out again and the tiles move. Filescape keeps the file or folder you
+were looking at in view, at about the same size and in about the same place, as if you were
+looking at the same spot through a differently sized window. It picks what to keep, in order:
+
+1. the selected file or folder, while it's mostly on screen and no bigger than the map;
+2. the tile under the pointer when you last zoomed with the wheel;
+3. otherwise the tile in the middle of the map.
+
+If the map gets too small for it, Filescape zooms out just enough to keep it all on screen. While
+you're still dragging the window edge the map is scaled; once you stop it's laid out for the new
+shape and the old layout fades into the new one (at once if **Smooth zoom** is off). Making the map
+smaller and then bigger again brings back exactly what you had. Fully zoomed out, the map stays
+fully zoomed out. Nothing is read from disk again.
+
+### Lock Focus and the focus actions
+
+To keep one file or folder in view whatever happens to the map, select it and choose **Lock
+Focus** from the **⏷** beside **Zoom to selection** (in Storage Analysis and above the map in
+Files), or right-click its tile in the Files map and choose **Map Focus > Lock Focus**. The locked
+tile shows a small lock, and a **Focus locked** chip in the bottom left corner of the map unlocks
+it when clicked. While it's locked, the map keeps that item in view whenever it changes shape,
+including when you move between Storage Analysis and the map in Files. You can still pan and zoom
+freely: the lock never pulls the view back while you move around, it only decides what stays on
+screen when the map is laid out again. If the locked item is deleted or filtered out, the lock
+moves to the nearest folder above it that's still shown.
+
+The same menu has:
+
+| Item | What it does |
+|---|---|
+| **Focus on Item** | Zoom to the item with a little room around it (the same as **Zoom to selection**). |
+| **Centre on Item** | Move the item to the middle of the map without changing the zoom. |
+| **Fit Item to View** | Zoom until the item fills the map. |
+| **Return to Previous View** | The same as **Back**. |
+| **Lock Focus** / **Unlock Focus** | As above. |
+
+**Back** and **Forward** also remember what you were looking at in each place, so going back to
+a place after the map has changed shape finds that item again rather than the same part of the
+old layout.
+
 ## Clicking during an animation
 
 Clicks are ignored while a folder is opening or closing (a fraction of a second), so a quick
