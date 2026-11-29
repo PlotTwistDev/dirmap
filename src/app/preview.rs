@@ -1108,6 +1108,14 @@ impl App {
             return self.map_target().filter(|(_, e)| !e.is_dir);
         }
         let e = self.files.cursor_entry()?;
+        // A file of a numbered set, reached with Previous and Next, while its row is selected.
+        let t = self.files.cur();
+        if let Some((head, file)) = &t.peek
+            && *head == e.name
+            && let Some(f) = t.entry_named(file)
+        {
+            return Some((self.files.here().dir()?.join(&**file), f.clone()));
+        }
         Some((self.files.here().dir()?.join(&*e.name), e))
     }
 

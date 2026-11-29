@@ -893,6 +893,13 @@ pub fn previews(ui: &mut egui::Ui, cx: &mut PageCx) {
             }
             .show(ui);
         });
+        kit::row(ui, "When a sound ends", Some("Play All goes on to the next sound and plays it; Loop Folder starts again from the first after the last; Shuffle plays them in a random order. They go through the files Previous and Next go through."), |ui| {
+            egui::ComboBox::from_id_salt("settings-play-after").width(150.0).selected_text(d.play_after.label()).show_ui(ui, |ui| {
+                for a in [super::PlayAfter::Stop, super::PlayAfter::Next, super::PlayAfter::LoopAll, super::PlayAfter::Shuffle] {
+                    ui.selectable_value(&mut d.play_after, a, a.label());
+                }
+            });
+        });
         kit::divider(ui);
         kit::row(ui, "Quick Look Spacebar Behaviour", Some("Media-aware: in Quick Look, Space plays and pauses sounds and videos, and closes Quick Look for other files; Escape always closes it. Classic file browser: Space always closes Quick Look, and K plays and pauses."), |ui| {
             kit::segmented(ui, &mut d.space_mode, &[(super::SpaceMode::MediaAware, "Media-aware"), (super::SpaceMode::Classic, "Classic")], false);

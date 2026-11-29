@@ -76,6 +76,7 @@ pub const ENTRIES: &[Entry] = &[
     e(Tab::Previews, "playback", "Playback", "Auto-Audition sounds", "auto audition play automatically samples sounds audio wav arrow keys browse preview autoplay"),
     e(Tab::Previews, "playback", "Playback", "Auto-Audition videos", "auto audition play automatically video autoplay movies clips"),
     e(Tab::Previews, "playback", "Playback", "Auto-Audition delay", "delay wait milliseconds audition rapid arrow key hold"),
+    e(Tab::Previews, "playback", "Playback", "When a sound ends", "play all continuous next loop folder shuffle random sequential playback end autoplay"),
     e(Tab::Previews, "playback", "Playback", "Quick Look Spacebar Behaviour", "space spacebar quick look play pause close classic media aware k key"),
     e(Tab::Previews, "videos", "Videos", "Filmstrip", "video filmstrip frames strip scrub seek timeline"),
     e(Tab::Previews, "videos", "Videos", "Better video pictures", "video poster thumbnail black frame fade representative"),

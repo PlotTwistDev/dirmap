@@ -78,6 +78,61 @@ fn transport(ui: &mut egui::Ui, at: Pos2, big: bool, g: Glyph, enabled: bool, ti
 }
 
 impl App {
+    /// The ⋯ menu beside the transport: Stop at the end, Play All, Loop Folder, Shuffle, and for
+    /// a numbered set, Audition Set.
+    fn play_after_menu(&mut self, ui: &mut egui::Ui, r: Rect, src: Src, path: &Path) {
+        use crate::settings::PlayAfter;
+        let pal = style::pal(ui);
+        let active = self.settings.play_after != PlayAfter::Stop || self.browse.audition_set.is_some();
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        let set = if src == Src::Files { self.browse_set_row() } else { None };
+        let set_len = set.and_then(|i| self.files.cur().seqs.get(&i)).map(|r| r.members.len());
+        // The dots are drawn (not every font has "⋯").
+        crate::kit::icons::paint(ui.painter(), r.shrink(7.0), Icon::More, if active { pal.accent } else { pal.text });
+        egui::containers::menu::MenuButton::from_button(egui::Button::new("").frame(false).min_size(r.size()))
+            .ui(&mut child, |ui| {
+                ui.label(egui::RichText::new("When a sound ends").weak());
+                for a in [PlayAfter::Stop, PlayAfter::Next, PlayAfter::LoopAll, PlayAfter::Shuffle] {
+                    let tip = match a {
+                        PlayAfter::Stop => "Stop when it ends",
+                        PlayAfter::Next => "Go on to the next file and play it, stopping after the last",
+                        PlayAfter::LoopAll => "Go on to the next file, back to the first after the last",
+                        PlayAfter::Shuffle => "Play the files in a random order, each once",
+                    };
+                    if ui.add(egui::Button::selectable(self.settings.play_after == a, style::mi(a.label()))).on_hover_text(tip).clicked() {
+                        self.settings.play_after = a;
+                        ui.close();
+                    }
+                }
+                if let Some(n) = set_len {
+                    ui.separator();
+                    if ui.button(style::mi(&format!("Audition Set ({n} files)"))).on_hover_text("Play each file of this numbered set in turn, from the first: round robins, velocity layers…").clicked() {
+                        // From the set's first file, then on through the set only.
+                        self.browse.audition_set = self.files.cur().cursor.clone();
+                        if let Some(row) = set {
+                            let first = self.files.cur().seqs.get(&row).and_then(|r| r.members.first()).copied();
+                            let t = self.files.tab();
+                            if let (Some(f), Some(l), Some(c)) = (first, t.listing.as_ref(), t.cursor.clone()) {
+                                let name = l.entries[f as usize].name.clone();
+                                t.peek = (name != c).then(|| (c, name.clone()));
+                                if let Some(dir) = self.files.here().dir().map(Path::to_path_buf) {
+                                    self.files.look.player = None;
+                                    self.files.look.want_play = Some(dir.join(&*name));
+                                }
+                            }
+                        }
+                        ui.close();
+                    }
+                }
+            })
+            .0
+            .on_hover_text(match (self.browse.audition_set.is_some(), self.settings.play_after) {
+                (true, _) => "Auditioning this set".to_string(),
+                (_, a) => format!("When a sound ends: {}", a.label()),
+            });
+        let _ = path;
+    }
+
     /// Auto-Audition: once a sound (or video) has stayed selected for the delay, ask for it to
     /// play. Called each frame the preview shows `path`; rapid steps only leave the last one.
     pub(super) fn audition_tick(&mut self, ctx: &egui::Context, path: &Path, e: &Entry) {
@@ -201,6 +256,27 @@ impl App {
         if st.ended && self.files.look.loop_file && let Some(p) = self.files.look.player.as_ref().filter(|p| p.path == path) {
             p.seek(0.0);
             p.play();
+        }
+        // At the end: Play All, Loop Folder or Shuffle go on to the next sound (Loop File, above,
+        // comes first). The finished player is dropped so this happens once, even with the pane
+        // and Quick Look both showing it.
+        if st.ended && !self.files.look.loop_file && self.files.look.player.as_ref().is_some_and(|p| p.path == path) {
+            use crate::settings::PlayAfter;
+            let src = self.browse.src.unwrap_or(Src::Files);
+            let after = if self.browse.audition_set.is_some() { PlayAfter::Next } else { self.settings.play_after };
+            let next = match after {
+                PlayAfter::Stop => None,
+                PlayAfter::Next => self.browse_step_wrap(src, Step::Next, false),
+                PlayAfter::LoopAll => self.browse_step_wrap(src, Step::Next, true),
+                PlayAfter::Shuffle => self.browse_shuffle(src),
+            };
+            match next {
+                Some(p) => {
+                    self.files.look.player = None;
+                    self.files.look.want_play = Some(p);
+                }
+                None => self.browse.audition_set = None,
+            }
         }
         let length = st.length.or(snd.secs).filter(|l| *l > 0.0);
         let inner = r.shrink2(vec2(12.0, 8.0));
@@ -347,6 +423,8 @@ impl App {
         if lresp.on_hover_text(if self.files.look.loop_file { "Looping this file: click to stop looping" } else { "Loop this file" }).clicked() {
             self.files.look.loop_file = !self.files.look.loop_file;
         }
+        // What happens at the end, and Audition Set, in a small menu.
+        self.play_after_menu(ui, Rect::from_center_size(pos2(cx + 122.0, cy), vec2(28.0, 28.0)), src, path);
         y += transport_h;
 
         if bottom_h > 0.0 {

@@ -85,6 +85,8 @@ pub(super) struct FilesPrefs {
     pub sites: Vec<netui::SavedSite>,
     /// Show numbered frames (`shot.1001.exr`…) as one row per sequence.
     pub sequences: bool,
+    /// …numbered sounds too (`kick_rr1.wav`…); off lists them one by one.
+    pub group_sounds: bool,
     /// Searches saved in the sidebar.
     pub searches: Vec<SavedSearch>,
     /// Extra folders the AI Models workspace looks in (besides Ollama, LM Studio, Hugging Face
@@ -191,6 +193,7 @@ impl Default for FilesPrefs {
             servers: Vec::new(),
             sites: Vec::new(),
             sequences: true,
+            group_sounds: true,
             searches: Vec::new(),
             model_folders: Vec::new(),
             apps: Vec::new(),
@@ -242,7 +245,7 @@ pub(super) const DOCK_MIN_LIST: f32 = 110.0;
 pub(super) type FolderSizes = HashMap<Box<str>, (u64, u64)>;
 
 /// What an order was worked out for: (listing generation, sort, reversed, hidden, filter, sizes).
-type OrderKey = (u64, FSort, bool, bool, String, usize, (views::FGroup, bool));
+type OrderKey = (u64, FSort, bool, bool, String, usize, (views::FGroup, views::Fold));
 /// A display order, its group headings and its sequence rows.
 type Arranged = (Vec<u32>, Vec<views::GroupHead>, views::Seqs);
 /// A folder read again, arranged, with what for.
@@ -276,6 +279,9 @@ pub(super) struct FTab {
     pub(super) view: (f32, f32),
     /// Numbered frames shown as one row each, by the row's entry.
     pub(super) seqs: views::Seqs,
+    /// One file of a numbered set being previewed through Previous and Next while the
+    /// set's row stays the cursor: (the row's name, the file's name).
+    pub(super) peek: Option<(Box<str>, Box<str>)>,
     /// Group headings, when the pane groups items.
     pub(super) groups: Vec<views::GroupHead>,
     /// Another program changed the folder (at this time): read it again shortly.
@@ -311,6 +317,7 @@ impl FTab {
             view: (0.0, 0.0),
             groups: Vec::new(),
             seqs: Default::default(),
+            peek: None,
             dirty_at: None,
             fresh: None,
             sizes: None,
@@ -1617,6 +1624,13 @@ impl App {
             {
                 p.sequences = !p.sequences;
             }
+            if ui
+                .add_enabled(p.sequences, egui::Button::selectable(p.sequences && p.group_sounds, style::mi("Group Numbered Sounds")))
+                .on_hover_text("Show numbered sounds (kick_rr1.wav, kick_rr2.wav…) as one row too. Off lists each recording on its own row, for auditioning round robins and velocity layers one by one. Previous and Next go through a set's files either way.")
+                .clicked()
+            {
+                p.group_sounds = !p.group_sounds;
+            }
             ui.separator();
             ui.weak("Rows");
             if ui.add(egui::Button::selectable(p.density == Density::Comfortable, style::mi("Comfortable"))).clicked() {
@@ -1663,6 +1677,7 @@ impl App {
         self.dock_poll(&ctx);
         self.remote_frame(&ctx);
         self.connect_window(&ctx);
+        self.browse_frame();
         if !self.files.look.from_map {
             self.quick_look(&ctx);
         }
@@ -1795,7 +1810,11 @@ impl App {
             self.files.panes[pane].tab_mut().sizes = Some((tree_id, sizes));
         }
         let hidden = self.files.prefs.show_hidden;
-        let seqs_on = self.files.prefs.sequences;
+        let seqs_on = match (self.files.prefs.sequences, self.files.prefs.group_sounds) {
+            (false, _) => views::Fold::Off,
+            (true, true) => views::Fold::All,
+            (true, false) => views::Fold::NotSounds,
+        };
         let p = &mut self.files.panes[pane];
         let (sort, reversed, group) = (p.sort, p.reversed, if p.view == FView::Details { p.group } else { views::FGroup::None });
         let group = (group, seqs_on);

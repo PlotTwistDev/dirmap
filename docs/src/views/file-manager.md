@@ -541,6 +541,12 @@ In Quick Look, **Space** plays and pauses a sound or video (and closes Quick Loo
 have Space always close Quick Look, as in Finder, set **Quick Look Spacebar Behaviour** to
 **Classic** in Settings › Previews › Playback.
 
+**When a sound ends** (in the **⋯** menu beside the transport buttons, and in Settings › Previews ›
+Playback) says what happens next: **Stop at the end** (the usual), **Play All** goes on to the next
+file in the walk, **Loop Folder** does the same and starts again from the first file after the
+last, and **Shuffle** plays the files in a random order. The loop button plays the one file over
+and over.
+
 With several items selected, the top of the pane counts them: how many files and folders, their
 total size, and a line for each kind (**JPG image**, **ZIP archive**, **SH source**…) with how
 many there are and their size. Click a kind to preview one of those items, and click it again for
@@ -938,6 +944,13 @@ says how many files are in sequences.
 A sequence row works as one item: **Copy**, **Cut**, **Delete**, drag and drop, and **Copy to
 Other Pane** take every frame, and **F2** opens [Rename Frames](#renaming-many-items) for all of
 them. To work on single frames, turn off **View > Group Image Sequences**.
+
+Numbered sounds, such as round robins (`twang_c4_rr1.wav` to `rr4`) or velocity layers, fold into a
+row the same way. Previous and Next step through each file of the set in turn while its row stays
+selected, so you hear every member, and the counter's **This numbered set** keeps them to that set.
+**Audition Set** in the **⋯** menu of the sound preview plays the members one after another (never
+mixed together) and stops after the last. To list them one per row, turn off **View > Group
+Numbered Sounds**; picture sequences stay grouped.
 
 ### Playing a sequence
 
