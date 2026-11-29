@@ -173,6 +173,17 @@ pub(super) fn checked(path: &Path, kind: Kind) -> Kind {
 pub(super) struct ShaderShown {
     pub info: crate::shader::Info,
     blocks: Vec<crate::help::doc::Block>,
+    /// Checked and planned for drawing (never run until asked).
+    pub ready: Option<Arc<crate::shaderrun::Ready>>,
+    /// The drawn picture last looked for: its view, the drawing count it was looked for at,
+    /// and the picture if there was one.
+    drawn: std::sync::Mutex<Option<ShaderPicture>>,
+}
+
+struct ShaderPicture {
+    view: crate::shaderrun::View,
+    generation: u64,
+    picture: Option<(egui::TextureHandle, crate::shaderhelper::Answer)>,
 }
 
 /// A PDF being shown, with its pages as they're drawn.
@@ -997,7 +1008,16 @@ fn coloured(path: &Path, text: String, truncated: bool) -> Content {
         // Shading languages syntect has no grammar for (HLSL, Metal, OSL…) borrow C++'s.
         crate::highlight::colour(&name, &text).or_else(|| info.as_ref().and_then(|i| i.lang.grammar()).and_then(|g| crate::highlight::colour_lang(g, &text))).map(Arc::new)
     };
-    let shader = info.map(|info| Arc::new(ShaderShown { blocks: crate::help::doc::parse(&info.markdown()), info }));
+    let shader = info.map(|info| {
+        // Checked and planned now, in the background; drawn only when asked.
+        let ready = crate::shaderrun::prepare(path, Some(&text)).map(Arc::new);
+        let mut md = info.markdown();
+        if let Some(r) = &ready {
+            md.push_str("\n");
+            md.push_str(&r.markdown());
+        }
+        Arc::new(ShaderShown { blocks: crate::help::doc::parse(&md), info, ready, drawn: std::sync::Mutex::new(None) })
+    });
     Content::Text { text, truncated, colours, shader }
 }
 
@@ -2431,25 +2451,80 @@ fn hex_view(ui: &mut egui::Ui, path: &Path, h: &HexDump, mut size: Vec2) {
     });
 }
 
-/// A shader: its overview (what it is, whether it runs on its own, parameters, what it depends
-/// on) or its source, a click apart.
+/// A shader: its drawn picture (only once asked for), its overview (what it is, whether it
+/// runs on its own, parameters, what it depends on, diagnostics) or its source, a click apart.
 fn shader_view(ui: &mut egui::Ui, path: &Path, text: &str, truncated: bool, size: Vec2, colours: Option<&crate::highlight::Colours>, sh: &ShaderShown) {
+    use crate::shaderrun::{Job, View};
     let pal = style::pal(ui);
-    let source_id = egui::Id::new("preview-shader-source");
-    let mut source = ui.data_mut(|d| *d.get_persisted_mut_or_default::<bool>(source_id));
+    // 0 drawn, 1 overview, 2 source; source until a picture is asked for.
+    let tab_id = egui::Id::new("preview-shader-tab");
+    let mut tab = ui.data_mut(|d| *d.get_persisted_mut_or_insert_with::<u8>(tab_id, || 2));
+    let views: Vec<View> = sh.ready.as_ref().map(|r| r.views().to_vec()).unwrap_or_default();
+    let drawable = !views.is_empty();
+    let job = crate::shaderrun::job(path);
+    let running = job == Some(Job::Running);
+    // The view picked last, kept from file to file.
+    let view_id = egui::Id::new("preview-shader-view");
+    let mut view = ui.data_mut(|d| d.get_persisted::<u8>(view_id)).map(|v| match v {
+        1 => View::Filter,
+        2 => View::Object,
+        _ => View::Flat,
+    });
+    if !view.is_some_and(|v| views.contains(&v)) {
+        view = views.first().copied();
+    }
+    let mut render = false;
     egui::Frame::new().fill(pal.well).corner_radius(style::RADIUS).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
         ui.set_min_size(size - vec2(16.0, 16.0));
         ui.set_max_size(size - vec2(16.0, 16.0));
+        let mut narrow = false;
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut source, false, "Shader");
-            ui.selectable_value(&mut source, true, "Source");
-            ui.add_space(8.0);
-            ui.weak(sh.info.badge());
+            if drawable {
+                ui.selectable_value(&mut tab, 0, "Rendered");
+            }
+            ui.selectable_value(&mut tab, 1, "Overview");
+            ui.selectable_value(&mut tab, 2, "Source");
+            // The language and stage where there's room beside the button.
+            if ui.available_width() > 260.0 {
+                ui.add_space(8.0);
+                ui.weak(sh.info.badge());
+            }
+            narrow = ui.available_width() < 110.0;
+            if drawable && !narrow {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| render_button(ui, running, &mut render));
+            }
         });
+        // A narrow pane: the button on a line of its own.
+        if drawable && narrow {
+            ui.horizontal(|ui| render_button(ui, running, &mut render));
+        }
+        if tab == 0 && !drawable {
+            tab = 2;
+        }
         ui.separator();
-        egui::ScrollArea::vertical().id_salt(("look-shader", path, source)).auto_shrink(false).show(ui, |ui| {
+        if tab == 0 {
+            let view = view.unwrap_or(View::Flat);
+            if views.len() > 1 {
+                ui.horizontal(|ui| {
+                    let mut v = view;
+                    for &x in &views {
+                        ui.selectable_value(&mut v, x, x.label());
+                    }
+                    if v != view {
+                        ui.data_mut(|d| d.insert_persisted(view_id, match v {
+                            View::Flat => 0u8,
+                            View::Filter => 1,
+                            View::Object => 2,
+                        }));
+                    }
+                });
+            }
+            shader_picture(ui, path, sh, view, job.as_ref(), &mut render);
+            return;
+        }
+        egui::ScrollArea::vertical().id_salt(("look-shader", path, tab)).auto_shrink(false).show(ui, |ui| {
             ui.set_max_width(ui.available_width());
-            if source {
+            if tab == 2 {
                 let ink = ui.visuals().text_color();
                 let job = match colours {
                     Some(c) => coloured_job(text, if ui.visuals().dark_mode { &c.dark } else { &c.light }, ink),
@@ -2464,7 +2539,106 @@ fn shader_view(ui: &mut egui::Ui, path: &Path, text: &str, truncated: bool, size
             }
         });
     });
-    ui.data_mut(|d| d.insert_persisted(source_id, source));
+    if render && !running {
+        crate::shaderrun::start(path, Vec::new());
+        tab = 0;
+    }
+    if running || render {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(150));
+    }
+    ui.data_mut(|d| d.insert_persisted(tab_id, tab));
+}
+
+/// The pane's Render Shader button, or that it's drawing.
+fn render_button(ui: &mut egui::Ui, running: bool, render: &mut bool) {
+    if running {
+        ui.add(egui::Spinner::new().size(14.0));
+        ui.weak("Drawing…");
+    } else if ui.button("Render Shader").on_hover_text("Run this shader on the graphics chip, in a separate helper, and show what it draws").clicked() {
+        *render = true;
+    }
+}
+
+/// The drawn picture of a shader in `view`, or a button to draw it, or what went wrong.
+fn shader_picture(ui: &mut egui::Ui, path: &Path, sh: &ShaderShown, view: crate::shaderrun::View, job: Option<&crate::shaderrun::Job>, render: &mut bool) {
+    use crate::shaderrun::Job;
+    let generation = crate::shaderrun::generation();
+    let mut slot = sh.drawn.lock().unwrap_or_else(|e| e.into_inner());
+    if !slot.as_ref().is_some_and(|s| s.view == view && s.generation == generation) {
+        let picture = crate::shaderrun::cached_view(path, &sh.info, view).map(|(img, a)| {
+            let px = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
+            (ui.ctx().load_texture(format!("shader:{}:{view:?}", path.display()), px, egui::TextureOptions::LINEAR), a)
+        });
+        *slot = Some(ShaderPicture { view, generation, picture });
+    }
+    let picture = slot.as_ref().and_then(|s| s.picture.as_ref());
+    let notes = sh.ready.as_ref().map(|r| r.adapted_notes.clone()).unwrap_or_default();
+    match (picture, job) {
+        (Some((tex, a)), _) => {
+            // The picture, as large as fits with room for what was made up under it.
+            let avail = ui.available_size();
+            let room = vec2(avail.x, (avail.y - 58.0).max(avail.y * 0.6));
+            let ts = tex.size_vec2();
+            let k = (room.x / ts.x).min(room.y / ts.y).max(0.05);
+            ui.vertical_centered(|ui| {
+                ui.add(egui::Image::new((tex.id(), ts * k)).corner_radius(4.0));
+            });
+            let adapted = !a.reference.is_empty() || !notes.is_empty() || !a.notes.is_empty();
+            let mut lines = Vec::new();
+            if !a.reference.is_empty() {
+                lines.push(format!("Reference values for {}", a.reference.join(", ")));
+            }
+            lines.extend(notes.iter().cloned());
+            lines.extend(a.notes.iter().cloned());
+            ui.horizontal_wrapped(|ui| {
+                if adapted {
+                    ui.label(egui::RichText::new("Adapted preview").strong()).on_hover_text("Drawn with Filescape's reference inputs, not the app this shader was written for, so it may not look exactly as it does there");
+                } else {
+                    ui.label(egui::RichText::new("Preview").strong());
+                }
+                ui.weak(format!("{} at {:.1} s", view.label(), 2.0));
+                if matches!(job, Some(Job::Running)) {
+                    ui.add(egui::Spinner::new().size(12.0));
+                } else if ui.small_button("Render again").clicked() {
+                    *render = true;
+                }
+            });
+            if !lines.is_empty() {
+                ui.add(egui::Label::new(egui::RichText::new(lines.join(". ")).small().weak()).wrap());
+            }
+        }
+        (None, Some(Job::Running)) => {
+            ui.add_space(ui.available_height() / 2.0 - 24.0);
+            ui.vertical_centered(|ui| {
+                ui.add(egui::Spinner::new().size(24.0));
+                ui.weak("Drawing in the shader helper…");
+            });
+        }
+        (None, Some(Job::Failed(e))) => {
+            ui.add_space(16.0);
+            ui.vertical_centered(|ui| {
+                ui.label(egui::RichText::new("It couldn't be drawn").strong());
+                ui.add(egui::Label::new(egui::RichText::new(e).monospace().small()).wrap());
+                ui.add_space(6.0);
+                if ui.button("Try again").clicked() {
+                    *render = true;
+                }
+                ui.weak("The Overview tab has what the checker found.");
+            });
+        }
+        (None, _) => {
+            ui.add_space(ui.available_height() / 2.0 - 48.0);
+            ui.vertical_centered(|ui| {
+                ui.weak("Not drawn yet. Shaders only run when you ask.");
+                ui.add_space(6.0);
+                if ui.add(egui::Button::new(egui::RichText::new("Render Shader").size(15.0)).min_size(vec2(140.0, 30.0))).clicked() {
+                    *render = true;
+                }
+                ui.add_space(6.0);
+                ui.weak(format!("Drawn {} with reference inputs, in a separate helper with a time limit.", view.label().to_lowercase().replace("2d", "in 2D").replace("3d", "on the shader ball")));
+            });
+        }
+    }
 }
 
 /// Text laid out with its line numbers in a gutter at the left: the number on the first row of

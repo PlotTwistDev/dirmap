@@ -39,6 +39,9 @@ mod elevate;
 mod fontview;
 mod formats;
 mod shader;
+mod shaderrun;
+mod shaderhelper;
+mod shadergeom;
 mod fsys;
 mod help;
 mod highlight;
@@ -126,6 +129,8 @@ fn main() -> eframe::Result {
     // A copy started only to convert one DWG drawing (see cadview): does that and nothing else.
     // A copy started only to shrink a model (see quantize): the same.
     quantize::serve_if_asked();
+    // A copy started only to draw shaders (see shaderhelper): the same.
+    shaderhelper::serve_if_asked();
     if let Some(code) = craft_dwg::serve_if_asked() {
         std::process::exit(code);
     }

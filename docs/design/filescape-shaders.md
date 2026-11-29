@@ -30,7 +30,36 @@ models), `.fs` (F#), `.ps` (PostScript), `.metal` files that are SceneKit surfac
   Ask AI with `Info::summary()` sent along (`askabout::add_shaders`).
 - HLSL, Metal, OSL and similar borrow the C++ grammar for syntax colours.
 
+## Phase A: decode and draw on request
+
+- `src/shaderrun.rs`: adapts WebGL, glslCanvas and ShaderToy GLSL to what naga reads (`#version
+  450`, bindings, separate textures and samplers), joining includes and a folder's
+  `preamble.glsl`, with a line map so naga's errors point at the user's file and line. Checks GLSL,
+  WGSL and SPIR-V with naga, plans the views (2D, filter, 3D) from the entry point's inputs and
+  texture use, and keeps the drawn pictures (PNG and a JSON note) in the cache keyed by the
+  renderer version, the view, and the size and date of the shader and every file it uses.
+- `src/shaderhelper.rs`: `filescape --shader-worker`, a child process that talks length-prefixed
+  JSON on stdin/stdout. One draw at a time, killed after 6 s (20 s to start). Source ≤ 256 KB,
+  pictures ≤ 1024². A 64² probe measures GPU time; a draw estimated over 1.5 s is made smaller
+  (for 3D, the wrapped picture), and a shader whose probe alone is over budget is refused.
+  Uniforms are filled by name with reference values and reported; textures get a reference
+  picture, sky cube or noise volume.
+- `src/shadergeom.rs`, `src/shaderscene.wgsl`: the shader ball, ground, reference pictures and a
+  studio scene (key, fill and rim light, ambient, Fresnel reflection, a ground fading into the
+  background), made in code.
+- UI: Rendered / Overview / Source tabs (Source until something is drawn), the view switch, an
+  **Adapted preview** note, and **Render Shader** on hovered or selected map tiles. Tiles show
+  the cached picture; finished draws invalidate tiles through a generation count.
+- A separate process stops a runaway shader from taking the app down and lets us kill it, but
+  can't stop a GPU hang: the driver's own watchdog (TDR on Windows, Metal's on macOS) does that.
+
 ## Later phases (not built)
+
+B: rotate, zoom and pan, more objects (sphere, bevelled cube, torus, plane, cylinder, a head),
+lighting presets, animation with play and scrub, and the same view kept across Previous/Next.
+C: parameters, vertex displacement on a subdivided mesh, wireframe.
+
+The earlier list, for reference:
 
 2. Parse with naga (`glsl-in`, `spv-in`) for exact diagnostics, through a text adapter (naga needs
    GLSL 440+ and separate textures and samplers; a spike parsed 84 of 100 real files).

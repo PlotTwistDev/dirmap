@@ -2574,6 +2574,7 @@ impl App {
                         let open = self.tile_prev.pages.menu.as_ref().is_some_and(|m| m.0 == c.path);
                         self.tile_prev.pages.menu = if open { None } else { Some((c.path.clone(), c.abs.clone(), c.rect)) };
                     }
+                    tilepages::Act::RenderShader => crate::shaderrun::start(&c.path, Vec::new()),
                     act => {
                         self.tile_prev.pages.act(&c.path, act);
                     }
