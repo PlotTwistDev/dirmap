@@ -225,3 +225,4 @@ GPX, KML outlines); DICOM and FITS; disk images read-only; email (eml, mbox, vcf
 | Files known by contents, text tiles for unknown names, bytes view | #189 | In review |
 | ICC colour profiles and palettes (format audit step 3) | #189 | In review |
 | Property list, JSON and XML trees; strings tables (step 4) | #189 | In review |
+| Colour LUTs: .cube, .3dl, .3dlut, .zcube, .spi1d/.spi3d, .csp (step 2) | #189 | In review |
