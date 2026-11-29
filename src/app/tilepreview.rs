@@ -49,6 +49,18 @@ pub(super) struct TilePreviews {
     hover_wait: Option<(PathBuf, Instant)>,
     /// Pages turned on document tiles (see `tilepages.rs`).
     pub(super) pages: super::tilepages::TilePages,
+    /// Play buttons and seek bars on sound and video tiles, being drawn this frame and as drawn
+    /// last frame (for the map's clicks).
+    pub(super) media: Vec<super::tilemedia::MCtl>,
+    pub(super) media_last: Vec<super::tilemedia::MCtl>,
+}
+
+impl TilePreviews {
+    /// Stop the silent video under the pointer (the preview player takes over).
+    pub(super) fn drop_hover_video(&mut self) {
+        self.hover_video = None;
+        self.hover_wait = None;
+    }
 }
 
 struct HoverVideo {
@@ -72,6 +84,8 @@ impl Default for TilePreviews {
             hover_video: None,
             hover_wait: None,
             pages: Default::default(),
+            media: Vec::new(),
+            media_last: Vec::new(),
         }
     }
 }
@@ -108,6 +122,7 @@ impl App {
         self.tile_prev.small.poll(&ctx);
         self.tile_prev.sharp.poll(&ctx);
         self.tile_prev.pages.poll(&ctx);
+        self.tile_prev.media_last = std::mem::take(&mut self.tile_prev.media);
         if !self.settings.tile_previews || self.map.in_transition() {
             self.tile_prev.hover_video = None;
             self.tile_prev.hover_wait = None;
@@ -223,7 +238,13 @@ impl App {
             // The video under the pointer plays on its tile, silently, round and round.
             let mut got = got;
             let is_picture = matches!(got, Got::Tex(..));
-            if hover == Some(&rel[..]) && alpha > 0.9 && crate::media::media_of(&n.name) == Some(crate::media::Media::Video) && crate::video::supported() {
+            let media = crate::media::media_of(&n.name);
+            let is_video = media == Some(crate::media::Media::Video);
+            // A video started from its tile (or the preview) plays here, with its sound.
+            let preview_video = if is_video { self.tile_video_frame(&ctx, &path) } else { None };
+            if let Some((id, size)) = preview_video {
+                got = Got::Tex(id, size);
+            } else if hover == Some(&rel[..]) && alpha > 0.9 && is_video && crate::video::supported() {
                 hover_seen = true;
                 if let Some(frame) = self.hover_video_frame(&ctx, &path, now) {
                     got = frame;
@@ -303,6 +324,10 @@ impl App {
                 p.rect_filled(strip, 0.0, Color32::from_black_alpha((165.0 * alpha) as u8));
                 let text = format!("{}  ·  {}", n.name, scan::human(n.size));
                 p.text(pos2(strip.left() + 6.0, strip.center().y), Align2::LEFT_CENTER, text, font, Color32::from_white_alpha(240).gamma_multiply(alpha));
+            }
+            // Sounds and videos: play / pause, and where it's at.
+            if media == Some(crate::media::Media::Audio) || is_video {
+                self.draw_tile_media(&p, inner, strip_top, &abs, &path, is_video, alpha);
             }
             // A document of more than one page: its counter, and arrows while it's looked at.
             let known = doc.or_else(|| self.tile_prev.pages.count(&path).filter(|_| pageable));

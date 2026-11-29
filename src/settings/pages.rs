@@ -874,6 +874,7 @@ pub fn previews(ui: &mut egui::Ui, cx: &mut PageCx) {
         });
         kit::divider(ui);
         kit::toggle_row(ui, "Wrap around at the ends", Some("After the last file, Next goes back to the first, and Previous from the first goes to the last."), &mut d.browse_wrap);
+        kit::toggle_row(ui, "Follow Selection", Some("On the map, when Previous and Next (or ↑ and ↓) go to a file off screen, pan to it once you stop. The map is never laid out again and the folder on show stays."), &mut d.follow_selection);
     });
 
     kit::section(ui, Icon::Wave, "Playback", f.of("playback"), |ui| {
