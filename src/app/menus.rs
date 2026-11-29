@@ -1320,6 +1320,7 @@ impl App {
         self.drop_filtered_view();
         // Tree positions change when sizes do, so remember things by their paths on disk.
         let selected = self.selected.as_ref().map(|p| self.full_path(p));
+        let lock = self.focus_lock.as_ref().map(|p| self.full_path(p));
         let zoom = self.full_path(&self.zoom);
         let expanded: Vec<PathBuf> = self.expanded.iter().map(|p| self.full_path(p)).collect();
 
@@ -1336,6 +1337,7 @@ impl App {
         // Back to tree positions; anything gone falls back to its nearest surviving folder.
         let nearest = |app: &Self, p: &Path| p.ancestors().find_map(|a| app.tree_path_of(a)).unwrap_or_default();
         self.selected = selected.map(|p| nearest(self, &p));
+        self.focus_lock = lock.map(|p| nearest(self, &p)).filter(|p| !p.is_empty());
         self.zoom = nearest(self, &zoom);
         self.expanded = expanded.iter().filter_map(|p| self.tree_path_of(p)).map(Into::into).collect();
         self.expanded.insert(Box::new([]));

@@ -40,6 +40,7 @@ const FILEOPS: &str = "src/app/fileops.rs";
 const PREVIEW: &str = "src/app/preview.rs";
 const VIEWS: &str = "src/app/views.rs";
 const PLAYER: &str = "src/app/seqplayer.rs";
+const MARQUEE: &str = "src/app/marquee.rs";
 
 const fn b(keys: &'static str, mac: &'static str, action: &'static str, source: &'static [(&'static str, &'static str)]) -> Binding {
     Binding { keys, mac, action, source }
@@ -222,6 +223,8 @@ pub const MOUSE: &[Group] = &[
             b("Ctrl+click (⌘-click on a Mac)", "", "Add the item to the selection, or take it out.", &[(FILES, "if m.command {")]),
             b("Shift+click", "", "Select everything from the last item clicked to this one.", &[(FILES, "} else if m.shift && t.anchor.is_some() {")]),
             b("Double-click", "", "Open a folder, or a file with its usual app.", &[(FILES, "picks.open = Some(i);")]),
+            b("Drag a box from empty space", "", "Select the items the box touches (marquee selection). In Details, start beside the names (the Size, Type and Date columns, or below the rows); in Icons, between the icons; in Columns, below the rows. Hold the pointer past the top or bottom edge to scroll. Escape puts the old selection back.", &[(FILES, "picks.marquee = Some(p);"), (MARQUEE, "m.scroll = edge_speed(d, dt);")]),
+            b("Shift+drag a box (Ctrl+drag: ⌘-drag on a Mac)", "", "Add what the box touches to the selection; with Ctrl, flip those items in or out of it.", &[(MARQUEE, "Mode::Toggle")]),
             b("Middle-click a folder, place or tab", "", "Open the folder or place in a new tab; close the tab.", &[(FILES, "if resp.middle_clicked() && e.is_dir {"), (FILES, "picks.close_tab = Some(i);")]),
             b("Right-click", "", "The item's menu: Open, Open With, Copy, Cut, Paste, Rename (several items: Batch Rename), Move to Trash, Colour, Tags and Note, Copy Path, Add to Favourites, Show in Explorer or Finder, Properties, Analyse This Folder and, with two panes, Copy or Move to the other pane. On Windows, Show More Options opens Windows' own menu. On empty space: New, Paste, Undo, Redo, Refresh and more.", &[(FILES, "if let Some(a) = item_menu(ui, &ctx_menu, c.apps, c.open, &paths, e.ext()) {"), (FILES, "empty.context_menu(|ui| {")]),
             b("Shift+right-click", "", "Windows: straight to Windows' own menu for the item, with the extra commands Explorer shows with Shift.", &[(FILES, "if cfg!(windows) && !read_only && !server && resp.secondary_clicked() && ui.input(|i| i.modifiers.shift) {")]),
@@ -273,7 +276,7 @@ pub const MOUSE: &[Group] = &[
         note: "",
         bindings: &[
             b("Hover", "", "Show the file's path, size and date in the status bar; a faint outline marks its folder.", &[(APP, "self.hover_status = Some(self.hover_text(&abs));")]),
-            b("Wheel forward / back", "", "Zoom in / out towards the pointer. The spot under the pointer stays put.", &[(APP, "self.map.zoom_wheel(amount, p, bounds, &feel);")]),
+            b("Wheel forward / back", "", "Zoom in / out towards the pointer. The spot under the pointer stays put.", &[(APP, "self.map.zoom_wheel(&tree, amount, p, bounds, &feel);")]),
             b("Ctrl+wheel (⌘+scroll on a Mac), or pinch", "", "Zoom too.", &[(APP, "i.zoom_delta()")]),
             b("Drag (left or middle button)", "", "Pan when zoomed in. Let go while moving to coast.", &[(APP, "resp.dragged_by(egui::PointerButton::Primary) || resp.dragged_by(egui::PointerButton::Middle)")]),
             b("Click", "", "Select the file (the folder list opens to show it).", &[(APP, "select = Some(abs);")]),

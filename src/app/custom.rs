@@ -147,6 +147,8 @@ impl App {
             let (p, exact) = to_view(to_full(&s));
             exact.then_some(p)
         });
+        // A locked item filtered out keeps the lock on the nearest folder still shown.
+        self.focus_lock = self.focus_lock.take().map(|s| to_view(to_full(&s)).0).filter(|p| !p.is_empty());
         let mut expanded: HashSet<Box<[u32]>> = self
             .expanded
             .iter()

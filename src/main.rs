@@ -51,6 +51,7 @@ mod lightcraft;
 mod geoview;
 mod gguf;
 mod fit;
+mod focus;
 mod health;
 mod weights;
 mod vocab;
