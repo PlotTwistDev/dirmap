@@ -56,6 +56,22 @@ impl Icons {
 }
 
 impl Icons {
+    /// [`Self::paint`] with any painter (the drag card draws on a layer of its own).
+    pub fn paint_on(&mut self, painter: &egui::Painter, rect: Rect, is_dir: bool, ext: &str, tint: Color32) {
+        let key = if is_dir { DIR_KEY.to_string() } else { ext.to_ascii_lowercase() };
+        let ctx = painter.ctx().clone();
+        let tex = self.cache.entry(key).or_insert_with_key(|k| load(&ctx, k));
+        match tex {
+            Some(t) if rect.height() <= 48.0 => {
+                let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+                painter.image(t.id(), rect, uv, Color32::WHITE);
+            }
+            _ => paint_glyph(painter, rect, is_dir, ext, tint),
+        }
+    }
+}
+
+impl Icons {
     /// Draw an application's own icon (`path`: the bundle; `stamp`: its modified time). Until it
     /// has loaded, or when it has none, or the setting is off, a drawn application glyph.
     pub fn paint_app(&mut self, ui: &egui::Ui, rect: Rect, path: &Path, stamp: i64) {

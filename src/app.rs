@@ -34,6 +34,7 @@ mod browser;
 mod files;
 mod dock;
 mod dnd;
+mod drag;
 mod favs;
 mod fileops;
 mod addr;
@@ -246,6 +247,8 @@ pub struct App {
     pub(crate) licence: crate::licence::Licensing,
     dialog: settings::Dialog,
     icons: Icons,
+    /// The drag card and drop highlight (see `drag.rs`).
+    drag: drag::Drag,
     /// `--all-fs` on the command line overrides the "stay on drive" setting for this run.
     force_all_fs: bool,
     applied_theme: Option<settings::Theme>,
@@ -431,6 +434,7 @@ impl App {
             licence: crate::licence::Licensing::load(),
             dialog: Default::default(),
             icons: Icons::default(),
+            drag: Default::default(),
             force_all_fs,
             applied_theme: None,
             applied_scale: None,
@@ -2932,6 +2936,7 @@ impl eframe::App for App {
         scan::set_shown_metric(self.metric);
 
         self.drag_out(&ctx);
+        self.drag_frame(&ctx);
         self.help_keys(&ctx);
         let about = help::AboutInfo { renderer: self.renderer, elevated: elevate::is_elevated() };
         if let Some(help::Action::ApplyFilter(p)) = self.help.ui(&ctx, &about) {

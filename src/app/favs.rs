@@ -6,6 +6,7 @@
 
 use crate::fsys::PathShow;
 use super::dnd::{self, DragFav, DragItems};
+use super::drag;
 use super::files::FPicks;
 use super::*;
 use crate::fsys::history::Location;
@@ -255,10 +256,12 @@ impl App {
                 (Slot::Into(i), Some(items), _) => {
                     let dest = group.items[i].path.clone();
                     let op = dnd::op_for(&items.0, &dest, mods, &self.drives);
-                    let (text, bad) = dnd::drop_text(&items.0, &dest, op);
-                    ui.painter().rect_stroke(rects[i].shrink(1.0), style::RADIUS as f32, Stroke::new(1.5, if bad { pal.weak } else { pal.accent }), egui::StrokeKind::Inside);
-                    dnd::pointer_label(ui.ctx(), &text, bad);
-                    if released && !bad {
+                    let v = drag::judge(&items.0, &dest, op, self.drag.writable(&dest, ui.ctx()));
+                    let (look, title, hint) = drag::wording(&items.0, &items.1, &dest, v);
+                    self.drag.offer(ui, rects[i], look, title, hint);
+                    if released
+                        && let drag::Verdict::Go(op) = v
+                    {
                         egui::DragAndDrop::clear_payload(ui.ctx());
                         picks.drop = Some((items.0.clone(), dest, op));
                     }
@@ -269,12 +272,13 @@ impl App {
                     let (text, bad) = if folders.is_empty() {
                         ("Only folders can be favourites".to_string(), true)
                     } else {
-                        (format!("Add {} to {}  (a bookmark: nothing is moved)", dnd::what(&folders), group.name), false)
+                        (format!("Add {} to {}", dnd::what(&folders), group.name), false)
                     };
                     if !bad {
                         insertion_line(ui, x, y, pal.accent);
                     }
-                    dnd::pointer_label(ui.ctx(), &text, bad);
+                    // No highlight: the insertion line shows where it goes.
+                    self.drag.offer(ui, Rect::NOTHING, if bad { drag::Look::No } else { drag::Look::Other }, text, if bad { "Drag folders here to bookmark them".into() } else { "A bookmark: nothing is moved".into() });
                     if released && !bad {
                         egui::DragAndDrop::clear_payload(ui.ctx());
                         let n = add(&mut self.files.prefs.favourites, g, Some(at), folders);

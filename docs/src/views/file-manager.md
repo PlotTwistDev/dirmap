@@ -57,7 +57,7 @@ without opening anything.
 ## Favourites
 
 Drag a folder from the list, a tab or the path onto **Favourites** to bookmark it. A line shows
-where it will go, and the label by the pointer says *a bookmark: nothing is moved*. The folder
+where it will go, and the card by the pointer says *a bookmark: nothing is moved*. The folder
 stays where it is. You can drop several folders at once. **Add to Favourites** on any folder's
 right-click menu does the same.
 
@@ -744,8 +744,14 @@ workspace opens with the item selected in its folder.
   pane, a drive or a favourite. Hold the items over a tab for a moment to switch to it. Within the
   same drive a drop moves the items, and onto another drive it copies them, as in Explorer and
   Finder. Hold **Ctrl** or **Alt** while you let go to copy, or **Shift** to move (on a Mac,
-  **⌥** copies and **⌘** moves). The label by the pointer always says which will happen, and a
-  folder can't be dropped inside itself.
+  **⌥** copies and **⌘** moves). A card by the pointer shows what you're dragging (a thumbnail or
+  icon of up to three items, how many, and their size when it's known) and what a drop will do:
+  **Move 5 items to Documents** in blue, **Copy** in green, **Upload** or **Download** in violet
+  for a server. The folder under the pointer is outlined in the same colour. Where a drop can't
+  go, the card says why in red (**Already in this folder**, **Cannot move a folder into itself**,
+  **Destination is read-only**), or in amber for a folder you don't have permission to change, and
+  nothing is outlined. Press **Escape** to cancel a drag. **Settings > General > Appearance > Drag
+  and drop** switches to a one-line label or the system's own pointer shapes.
 - **Drag out of Filescape** (macOS and Windows). Drag items past the edge of the window and drop
   them on Finder or Explorer, the Desktop, another app (Mail, a chat, an editor) or the Trash in
   the Dock (the Recycle Bin on Windows). The other app treats them exactly as if they came from

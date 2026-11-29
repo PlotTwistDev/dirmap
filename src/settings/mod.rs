@@ -87,6 +87,18 @@ impl BrowseScope {
     }
 }
 
+/// How dragging files looks (Settings → General → Appearance).
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, Debug)]
+pub enum DragLook {
+    /// A card with thumbnails or icons, a count, the size and what a drop will do.
+    #[default]
+    Enhanced,
+    /// A small icon and one line of text.
+    Minimal,
+    /// The system's pointer shapes, with the destination in a plain tooltip.
+    System,
+}
+
 /// What happens when a sound in the preview ends.
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, Debug)]
 pub enum PlayAfter {
@@ -147,6 +159,8 @@ pub struct Settings {
     pub theme: Theme,
     pub units: SizeUnits,
     pub stripes: bool,
+    /// How dragging files looks.
+    pub drag_look: DragLook,
     pub live_tree: bool,
     /// Keep Storage Analysis up to date as files are added, changed or removed after the scan
     /// (downloads, deletes in other apps), without scanning again.
@@ -279,6 +293,7 @@ impl Default for Settings {
             theme: Theme::System,
             units: SizeUnits::Binary,
             stripes: true,
+            drag_look: DragLook::Enhanced,
             live_tree: true,
             watch_changes: true,
             size_metric: crate::scan::Metric::Disk,
@@ -393,8 +408,8 @@ impl Settings {
         let def = Settings::default();
         match page {
             Tab::General => {
-                (self.theme, self.units, self.stripes, self.live_tree, self.watch_changes, self.check_updates, self.ui_scale, self.system_notes, self.backup_reminder) =
-                    (def.theme, def.units, def.stripes, def.live_tree, def.watch_changes, def.check_updates, def.ui_scale, def.system_notes, def.backup_reminder);
+                (self.theme, self.units, self.stripes, self.live_tree, self.watch_changes, self.check_updates, self.ui_scale, self.system_notes, self.backup_reminder, self.drag_look) =
+                    (def.theme, def.units, def.stripes, def.live_tree, def.watch_changes, def.check_updates, def.ui_scale, def.system_notes, def.backup_reminder, def.drag_look);
             }
             Tab::Files => {
                 (self.app_recognise, self.app_icons, self.app_hide_ext, self.app_double_click, self.app_as_folders, self.ask_in_files, self.ask_text) =

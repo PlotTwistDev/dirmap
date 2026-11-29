@@ -56,6 +56,11 @@ pub(super) struct TilePreviews {
 }
 
 impl TilePreviews {
+    /// A picture of a file one of the tile caches already holds (sharp first).
+    pub(super) fn any_tex(&self, path: &std::path::Path) -> Option<egui::TextureHandle> {
+        self.sharp.any_tex(path).or_else(|| self.small.any_tex(path))
+    }
+
     /// Stop the silent video under the pointer (the preview player takes over).
     pub(super) fn drop_hover_video(&mut self) {
         self.hover_video = None;
