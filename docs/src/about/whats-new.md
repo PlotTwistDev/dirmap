@@ -37,6 +37,17 @@ Not released yet.
   sidebar place. Items dragged from the file manager can be dropped onto the treemap and
   sunburst too: the folder under the pointer gets the outline. Dragging anything that isn't
   selected still pans the map.
+- Drop files from Finder, Explorer or another app onto Filescape to copy them into the folder
+  shown: the focused pane in Files and Remote (a server folder gets an upload), the file manager
+  in Storage Analysis. While you hold them over the window, the folder is outlined and a card
+  says what will happen. The system doesn't say where the pointer is until you let go, so it's
+  the folder shown rather than the one under the pointer.
+- Make links by dragging: **Alt** on Windows makes shortcuts, **⌥⌘** on a Mac makes aliases and
+  **Ctrl+Shift** on Linux makes symbolic links, named as each system does (**report.pdf -
+  Shortcut**, **report.pdf alias**, **Link to report.pdf**) when the name is taken. Alt no longer
+  copies on Windows; Ctrl does.
+- Keys let go at the same moment as the mouse button no longer change what a drop does.
+- Dragging pictures out of Filescape on a Mac shows the pictures themselves, not their icons.
 - **Settings > General > Appearance > Drag and drop**: Enhanced (the card), Minimal (one line) or
   System (the system's pointer shapes).
 

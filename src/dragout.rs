@@ -86,6 +86,13 @@ mod mac {
     }
 
     #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct Size {
+        w: f64,
+        h: f64,
+    }
+
+    #[repr(C)]
     #[derive(Clone, Copy)]
     struct Rect {
         x: f64,
@@ -220,6 +227,13 @@ mod mac {
         (!s.is_null()).then_some(s)
     }
 
+    /// A picture small enough to show itself while dragged (it's read when the drag starts).
+    fn picture(p: &std::path::Path) -> bool {
+        let ext = p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+        matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "gif" | "heic" | "tif" | "tiff" | "webp" | "bmp")
+            && std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() <= 8 << 20)
+    }
+
     pub fn start(view: isize, paths: Vec<PathBuf>) -> Result<(), String> {
         if LIVE.lock().map(|l| l.is_some()).unwrap_or(true) {
             return Ok(());
@@ -250,11 +264,30 @@ mod mac {
                     if item.is_null() {
                         continue;
                     }
-                    // The items' icons, fanned out a little under the pointer.
-                    let icon = send!(Id; ws, "iconForFile:", s => Id);
+                    // The items fanned out a little under the pointer: the picture itself for the
+                    // first few small images, the icon otherwise.
                     let off = (i.min(4) as f64) * 6.0;
-                    let frame = Rect { x: at.x - 24.0 + off, y: at.y - 24.0 - off, w: 48.0, h: 48.0 };
-                    send!((); item, "setDraggingFrame:contents:", frame => Rect, icon => Id);
+                    let mut frame = Rect { x: at.x - 24.0 + off, y: at.y - 24.0 - off, w: 48.0, h: 48.0 };
+                    let mut contents = std::ptr::null_mut();
+                    if i < 3 && picture(p) {
+                        let img = send!(Id; class("NSImage"), "alloc");
+                        let img = send!(Id; img, "initByReferencingFile:", s => Id);
+                        if !img.is_null() {
+                            let sz = send!(Size; img, "size");
+                            if sz.w >= 1.0 && sz.h >= 1.0 {
+                                let k = 72.0 / sz.w.max(sz.h);
+                                let (w, h) = (sz.w * k, sz.h * k);
+                                frame = Rect { x: at.x - w / 2.0 + off, y: at.y - h / 2.0 - off, w, h };
+                                contents = send!(Id; img, "autorelease");
+                            } else {
+                                send!((); img, "release");
+                            }
+                        }
+                    }
+                    if contents.is_null() {
+                        contents = send!(Id; ws, "iconForFile:", s => Id);
+                    }
+                    send!((); item, "setDraggingFrame:contents:", frame => Rect, contents => Id);
                     send!((); items, "addObject:", item => Id);
                     send!((); item, "release");
                 }

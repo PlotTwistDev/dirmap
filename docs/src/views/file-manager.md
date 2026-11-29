@@ -743,8 +743,10 @@ workspace opens with the item selected in its folder.
 - **Drag and drop.** Drag items onto a folder in the list, a tab, a part of the path, the other
   pane, a drive or a favourite. Hold the items over a tab for a moment to switch to it. Within the
   same drive a drop moves the items, and onto another drive it copies them, as in Explorer and
-  Finder. Hold **Ctrl** or **Alt** while you let go to copy, or **Shift** to move (on a Mac,
-  **⌥** copies and **⌘** moves). A card by the pointer shows what you're dragging (a thumbnail or
+  Finder. Hold **Ctrl** while you let go to copy (**Alt** copies too on Linux), or **Shift** to
+  move (on a Mac, **⌥** copies and **⌘** moves). To make links to the items instead, hold **Alt**
+  on Windows (shortcuts), **⌥⌘** on a Mac (aliases) or **Ctrl+Shift** on Linux (symbolic links);
+  the card turns teal, and Undo removes the links again. A card by the pointer shows what you're dragging (a thumbnail or
   icon of up to three items, how many, and their size when it's known) and what a drop will do:
   **Move 5 items to Documents** in blue, **Copy** in green, **Upload** or **Download** in violet
   for a server. The folder under the pointer is outlined in the same colour. Where a drop can't
@@ -761,7 +763,14 @@ workspace opens with the item selected in its folder.
   the Dock (the Recycle Bin on Windows). The other app treats them exactly as if they came from
   Finder or Explorer: Finder moves them on the same drive and copies them to another, and the
   Trash keeps **Put Back**. Items on servers or inside archives can't be dragged out. On Linux,
-  dragging stops at the window's edge for now.
+  dragging stops at the window's edge for now. On a Mac, pictures show themselves as you drag
+  them out.
+- **Drop in from other apps.** Drop files or folders from Finder, Explorer, the Desktop or another
+  app anywhere on the window to copy them into the folder shown (in Storage Analysis, the file
+  manager's folder; on a server, they're uploaded). While you hold them over the window the
+  folder is outlined and a card says what will happen; the system doesn't say where the pointer
+  is until you let go, so they go to the folder shown rather than the one under the pointer. In
+  AI Models, dropped files go to Ask AI instead.
 - **Rename** with **F2**, and **Delete** to send items to the Recycle Bin or Trash. Filescape asks
   first. **Ctrl+Z** undoes any of these.
 

@@ -3,7 +3,8 @@
 //!
 //! As in Explorer and Finder: on the same drive a drop moves, onto another drive (or a
 //! network location) it copies. Ctrl (⌥ on macOS) forces a copy, Shift (⌘ on macOS) a move.
-//! Alt still copies on Windows and Linux, as it did in dirmap before.
+//! A link (an alias, a shortcut) is made with ⌥⌘ on macOS, Alt on Windows and Ctrl+Shift on
+//! Linux, as in Finder, Explorer and GNOME Files; Alt still copies on Linux.
 
 use crate::fsys::PathShow;
 use super::*;
@@ -22,6 +23,8 @@ pub(super) struct DragFav(pub usize, pub usize);
 pub(super) enum DropOp {
     Move,
     Copy,
+    /// A link to each item: an alias on macOS, a shortcut on Windows, a symbolic link on Linux.
+    Link,
 }
 
 /// The root of the drive or volume a path is on: the drive letter or `\\server\share` on
@@ -55,7 +58,23 @@ pub(super) fn volume_of(path: &Path, drives: &[Drive]) -> PathBuf {
 
 /// Move or copy, for dropping `sources` into `dest` with these keys held.
 pub(super) fn op_for(sources: &[PathBuf], dest: &Path, m: egui::Modifiers, drives: &[Drive]) -> DropOp {
-    let (copy_key, move_key) = if cfg!(target_os = "macos") { (m.alt, m.mac_cmd) } else { (m.ctrl || m.alt, m.shift) };
+    let link_key = if cfg!(target_os = "macos") {
+        m.alt && m.mac_cmd
+    } else if cfg!(windows) {
+        m.alt && !m.ctrl && !m.shift
+    } else {
+        m.ctrl && m.shift
+    };
+    if link_key {
+        return DropOp::Link;
+    }
+    let (copy_key, move_key) = if cfg!(target_os = "macos") {
+        (m.alt, m.mac_cmd)
+    } else if cfg!(windows) {
+        (m.ctrl, m.shift)
+    } else {
+        (m.ctrl || m.alt, m.shift)
+    };
     if copy_key {
         return DropOp::Copy;
     }
@@ -91,6 +110,9 @@ pub(super) fn keys_hint(op: DropOp) -> &'static str {
         (DropOp::Move, false) => "hold Ctrl to copy",
         (DropOp::Copy, true) => "hold ⌘ to move",
         (DropOp::Copy, false) => "hold Shift to move",
+        (DropOp::Link, true) => "⌥⌘ makes an alias",
+        (DropOp::Link, false) if cfg!(windows) => "Alt makes a shortcut",
+        (DropOp::Link, false) => "Ctrl+Shift makes a link",
     }
 }
 
@@ -138,7 +160,15 @@ mod tests {
         let src = if cfg!(windows) { PathBuf::from(r"C:\a") } else { PathBuf::from("/a") };
         let other = if cfg!(windows) { PathBuf::from(r"D:\b") } else { PathBuf::from("/b") };
         assert_eq!(op_for(std::slice::from_ref(&src), &other, copy, &d), DropOp::Copy);
-        assert_eq!(op_for(&[src], &other, mv, &d), DropOp::Move);
+        assert_eq!(op_for(std::slice::from_ref(&src), &other, mv, &d), DropOp::Move);
+        let link = if cfg!(target_os = "macos") {
+            egui::Modifiers { alt: true, mac_cmd: true, ..Default::default() }
+        } else if cfg!(windows) {
+            egui::Modifiers { alt: true, ..Default::default() }
+        } else {
+            egui::Modifiers { ctrl: true, shift: true, ..Default::default() }
+        };
+        assert_eq!(op_for(&[src], &other, link, &d), DropOp::Link);
     }
 
     #[test]
