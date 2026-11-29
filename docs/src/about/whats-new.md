@@ -11,6 +11,17 @@ Not released yet.
   and **Export as .cube** saves one as a standard LUT for video and photo apps. See
   [Quick Look and the preview pane](../views/file-manager.md#quick-look-and-the-preview-pane).
 
+### Charts of numbers
+
+- NumPy arrays (`.npy`, `.npz`), MATLAB files (`.mat`), netCDF files (`.nc`) and Weka tables
+  (`.arff`) preview as a chart: a line for a series, a heat map for a grid, with the range, mean
+  and missing values in the details. Point at the chart to read the values. **Contents** lists
+  an archive's arrays or a file's variables with their types and sizes. Arrays of Python objects
+  are never unpickled, and MATLAB 7.3 and netCDF-4 files (which are HDF5) are named but not read.
+- CSV files and spreadsheets with columns of numbers get a **Chart** beside the table, one line
+  per column, and plain text files that are tables of numbers open on a chart. See
+  [Quick Look and the preview pane](../views/file-manager.md#quick-look-and-the-preview-pane).
+
 ## Version 0.3.0
 
 Released 28 November 2026.

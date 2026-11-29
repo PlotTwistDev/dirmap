@@ -62,6 +62,8 @@ pub enum Category {
     ColourLut,
     /// Disk images: a disc's files listed, a virtual disk's size and partitions (read-only).
     DiskImage,
+    /// Arrays and tables of numbers (NumPy, MATLAB, netCDF, ARFF): drawn as a line or heat map.
+    Numbers,
 }
 
 /// One format.
@@ -138,6 +140,7 @@ impl Format {
                 Category::DiskImage => ("A disc's files and folders with sizes (ISO 9660 and UDF); a Mac disk image's files (DMG); a virtual disk's size, type and partitions; a Windows image's editions", "Filescape; DMG files through the system on a Mac, or 7-Zip"),
                 Category::Science => ("The picture, with the scan's or telescope's details", "Filescape"),
                 Category::ColourLut => ("A test picture before and after the colour change, slices through the cube, its format, size and precision, and Export as .cube", "Filescape"),
+                Category::Numbers => ("A chart of the numbers (a line for a series, a heat map for a grid) with their range and mean, and a list of the file's arrays or variables. Python objects are never unpickled", "Filescape"),
                 Category::Map => ("The shapes, tracks and places drawn (no map behind them), with distance, climb and times for tracks", "Filescape"),
                 Category::Text | Category::Spreadsheet | Category::Document => ("A preview", "Filescape"),
             },
@@ -160,6 +163,8 @@ impl Format {
             "hdr" => head.starts_with(b"#?"),
             // Colour profiles carry "acsp" at byte 36.
             "icc" => head.len() < 40 || head.get(36..40) == Some(b"acsp"),
+            // .mat is also a 3D material or an Access shortcut, .nc also CNC G-code.
+            "numbers" => crate::numbers::signed(head),
             // Netpbm pictures can be plain text (P1, P2, P3).
             "pnm" => true,
             // Text and code: not if there are NUL bytes (UTF-16 with a byte-order mark is fine).
@@ -325,6 +330,7 @@ pub static FORMATS: &[Format] = &[
     Format { id: "lut", name: "Colour LUT (.cube, .3dl, .3dlut, .zcube, .spi1d, .spi3d, .csp)", category: Category::ColourLut, exts: &["cube", "3dl", "3dlut", "zcube", "spi1d", "spi3d", "csp"] },
     Format { id: "fits", name: "FITS astronomy image", category: Category::Science, exts: &["fits", "fit", "fts"] },
     Format { id: "map", name: "Map data (GeoJSON, GPX, KML)", category: Category::Map, exts: &["geojson", "gpx", "kml", "kmz"] },
+    Format { id: "numbers", name: "Arrays of numbers (NumPy .npy/.npz, MATLAB .mat, netCDF .nc, Weka .arff)", category: Category::Numbers, exts: &["npy", "npz", "mat", "nc", "cdf", "nc3", "nc4", "netcdf", "arff"] },
     Format { id: "icc", name: "ICC colour profile", category: Category::Colour, exts: &["icc", "icm"] },
     Format { id: "palette", name: "Colour palette (Mac colour list, Adobe ASE, Photoshop ACO/ACT, GIMP, Xcode theme)", category: Category::Colour, exts: &["clr", "ase", "aco", "act", "gpl", "xccolortheme"] },
     Format { id: "midi", name: "MIDI music", category: Category::Midi, exts: &["mid", "midi", "kar"] },
@@ -385,6 +391,8 @@ pub fn sniff(head: &[u8]) -> Option<&'static Format> {
         "hdr"
     } else if at(0, b"\0\x01\0\0") || at(0, b"OTTO") || at(0, b"ttcf") || at(0, b"true") || at(0, b"wOFF") || at(0, b"wOF2") {
         "font"
+    } else if at(0, b"\x93NUMPY") || at(0, b"MATLAB 5.0 MAT-file") || at(0, b"CDF\x01") || at(0, b"CDF\x02") {
+        "numbers"
     } else if at(36, b"acsp") {
         "icc"
     } else if at(0, b"ASEF") {

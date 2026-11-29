@@ -73,6 +73,8 @@ pub(super) enum Content {
     Tree { tree: Arc<crate::structview::Tree>, text: Option<(String, bool, Option<Arc<crate::highlight::Colours>>)> },
     /// A colour palette: its swatches with names and values.
     Palette(Arc<crate::palette::Palette>),
+    /// Numbers: a chart, with the file's arrays or rows as a table.
+    Data(Arc<crate::numbers::Data>),
     Binary,
     /// A file no reader claims: its first bytes, and the readable text found in them.
     Hex(Arc<HexDump>),
@@ -93,6 +95,7 @@ impl Content {
             Content::Splat { scene, .. } => &scene.facts,
             Content::Palette(p) => &p.facts,
             Content::Tree { tree, .. } => &tree.facts,
+            Content::Data(d) => &d.facts,
             _ => &[],
         }
     }
@@ -327,6 +330,8 @@ pub(super) enum Kind {
     Science,
     /// A colour cube (.scube): a test picture before and after.
     Lut,
+    /// Arrays and tables of numbers: a chart.
+    Numbers,
     DiskImage,
     /// Video, sound or PDF: a picture or sound from the system.
     Media(crate::media::Media),
@@ -362,6 +367,7 @@ pub(super) fn kind_for(f: &crate::formats::Format) -> Kind {
         C::Saved => Kind::Saved,
         C::Science => Kind::Science,
         C::ColourLut => Kind::Lut,
+        C::Numbers => Kind::Numbers,
         C::DiskImage => Kind::DiskImage,
         C::Database => Kind::Database,
         C::Model => Kind::Model,
@@ -453,8 +459,12 @@ fn load(path: &Path, kind: Kind, size: u64) -> Content {
     }
     match kind {
         Kind::Image | Kind::LinearImage => load_image(path, kind == Kind::LinearImage, size),
+        Kind::Numbers => match crate::numbers::read(path) {
+            Ok(d) => Content::Data(Arc::new(d)),
+            Err(e) => Content::Error(e),
+        },
         Kind::Text => match load_text(path) {
-            Content::Text { text, truncated, .. } => as_tree(path, size, coloured(path, text, truncated)),
+            Content::Text { text, truncated, .. } => numeric(as_tree(path, size, coloured(path, text, truncated))),
             Content::Binary => hex(path, size),
             c => c,
         },
@@ -770,7 +780,7 @@ fn load(path: &Path, kind: Kind, size: u64) -> Content {
             }
             // Otherwise show it as text if it looks like text.
             match load_text(path) {
-                Content::Text { text, truncated, .. } if size <= TEXT_MAX as u64 * 4 => coloured(path, text, truncated),
+                Content::Text { text, truncated, .. } if size <= TEXT_MAX as u64 * 4 => numeric(coloured(path, text, truncated)),
                 Content::Error(e) => Content::Error(e),
                 // Neither: its bytes, and the readable text in them.
                 _ => hex(path, size),
@@ -2034,7 +2044,11 @@ impl App {
             }
             Content::Sheet(book) => {
                 let book = book.clone();
-                sheet_view(ui, path, &book, size);
+                sheet_or_chart(ui, path, &book, size);
+            }
+            Content::Data(d) => {
+                let d = d.clone();
+                data_view(ui, path, &d, size);
             }
             Content::Pdf(shown) => {
                 let shown = shown.clone();
@@ -2512,6 +2526,121 @@ fn set_pane_page(ctx: &egui::Context, path: &Path, page: usize) {
 
 /// A workbook: a switch between its sheets, and the cells of the one picked, drawn only where
 /// they're on screen.
+/// Plain text that's a table of numbers: a chart, with the table and the text a click away.
+fn numeric(c: Content) -> Content {
+    match c {
+        Content::Text { text, truncated, colours, shader: None } => {
+            if crate::numbers::numeric_text(&text).is_none() {
+                return Content::Text { text, truncated, colours, shader: None };
+            }
+            match crate::numbers::from_text(text.clone(), truncated) {
+                Some(d) => Content::Data(Arc::new(d)),
+                None => Content::Text { text, truncated, colours, shader: None },
+            }
+        }
+        c => c,
+    }
+}
+
+/// A row of view tabs; returns the height it took.
+fn view_tabs(ui: &mut egui::Ui, id: egui::Id, tabs: &[(crate::numbers::Tab, &str)], first: crate::numbers::Tab) -> crate::numbers::Tab {
+    let mut pick = ui.data(|d| d.get_temp::<crate::numbers::Tab>(id)).filter(|t| tabs.iter().any(|(k, _)| k == t)).unwrap_or(first);
+    if tabs.len() > 1 {
+        ui.horizontal(|ui| {
+            for (k, label) in tabs {
+                ui.selectable_value(&mut pick, *k, *label);
+            }
+        });
+        ui.add_space(2.0);
+    }
+    ui.data_mut(|d| d.insert_temp(id, pick));
+    pick
+}
+
+/// A spreadsheet or CSV file: its cells, or a chart of its number columns when it has some.
+fn sheet_or_chart(ui: &mut egui::Ui, path: &Path, book: &Arc<crate::sheets::Book>, size: Vec2) {
+    use crate::numbers::Tab;
+    let pick = ui.data(|d| d.get_temp::<usize>(egui::Id::new(("preview-sheet", path)))).unwrap_or(0).min(book.sheets.len() - 1);
+    let key = egui::Id::new(("sheet-chart", path, pick, Arc::as_ptr(book) as usize));
+    let plot = match ui.data(|d| d.get_temp::<Arc<Option<crate::numbers::Plot>>>(key)) {
+        Some(p) => p,
+        None => {
+            let p = Arc::new(crate::numbers::chart(&book.sheets[pick]));
+            ui.data_mut(|d| d.insert_temp(key, p.clone()));
+            p
+        }
+    };
+    let Some(plot) = plot.as_ref() else {
+        return sheet_view(ui, path, book, size);
+    };
+    let top = ui.cursor().min.y;
+    let tab = view_tabs(ui, egui::Id::new(("sheet-view", path)), &[(Tab::Table, "Table"), (Tab::Chart, "Chart")], Tab::Table);
+    let size = vec2(size.x, (size.y - (ui.cursor().min.y - top)).max(60.0));
+    match tab {
+        Tab::Chart => chart_frame(ui, path, plot, size),
+        _ => sheet_view(ui, path, book, size),
+    }
+}
+
+fn chart_frame(ui: &mut egui::Ui, path: &Path, plot: &crate::numbers::Plot, size: Vec2) {
+    let pal = style::pal(ui);
+    egui::Frame::new().fill(pal.well).corner_radius(style::RADIUS).inner_margin(egui::Margin::same(6)).show(ui, |ui| {
+        super::plotview::chart(ui, path, plot, size - vec2(12.0, 12.0));
+    });
+}
+
+/// Numbers: the chart, the arrays or rows as a table, and the text, a click apart.
+fn data_view(ui: &mut egui::Ui, path: &Path, d: &Arc<crate::numbers::Data>, size: Vec2) {
+    use crate::numbers::Tab;
+    let mut tabs = Vec::new();
+    if d.plot.is_some() || d.note.is_some() {
+        tabs.push((Tab::Chart, "Chart"));
+    }
+    if d.book.is_some() {
+        tabs.push((Tab::Table, if d.text.is_some() { "Table" } else { "Contents" }));
+    }
+    if d.text.is_some() {
+        tabs.push((Tab::Text, "Text"));
+    }
+    let top = ui.cursor().min.y;
+    let first = if tabs.iter().any(|(t, _)| *t == d.first) { d.first } else { tabs.first().map_or(Tab::Chart, |t| t.0) };
+    let tab = view_tabs(ui, egui::Id::new(("data-view", path)), &tabs, first);
+    let size = vec2(size.x, (size.y - (ui.cursor().min.y - top)).max(60.0));
+    let pal = style::pal(ui);
+    match tab {
+        Tab::Chart => match &d.plot {
+            Some(p) => chart_frame(ui, path, p, size),
+            None => {
+                egui::Frame::new().fill(pal.well).corner_radius(style::RADIUS).inner_margin(egui::Margin::same(12)).show(ui, |ui| {
+                    ui.set_min_size(size - vec2(24.0, 24.0));
+                    ui.set_max_size(size - vec2(24.0, 24.0));
+                    ui.weak(d.note.as_deref().unwrap_or("Nothing to draw."));
+                });
+            }
+        },
+        Tab::Table => {
+            if let Some(b) = &d.book {
+                sheet_view(ui, path, b, size);
+            }
+        }
+        Tab::Text => {
+            if let Some((text, truncated)) = &d.text {
+                egui::Frame::new().fill(pal.well).corner_radius(style::RADIUS).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
+                    ui.set_min_size(size - vec2(16.0, 16.0));
+                    ui.set_max_size(size - vec2(16.0, 16.0));
+                    egui::ScrollArea::both().id_salt(("look-numtext", path)).auto_shrink(false).show(ui, |ui| {
+                        let job = egui::text::LayoutJob::simple(text.clone(), FontId::monospace(12.0), ui.visuals().text_color(), f32::INFINITY);
+                        numbered(ui, text, job);
+                        if *truncated {
+                            ui.weak("… (only the start of the file is shown)");
+                        }
+                    });
+                });
+            }
+        }
+    }
+}
+
 fn sheet_view(ui: &mut egui::Ui, path: &Path, book: &crate::sheets::Book, size: Vec2) {
     let pal = style::pal(ui);
     let pick_id = egui::Id::new(("preview-sheet", path));

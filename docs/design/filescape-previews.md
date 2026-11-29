@@ -228,3 +228,4 @@ GPX, KML outlines); DICOM and FITS; disk images read-only; email (eml, mbox, vcf
 | Property list, JSON and XML trees; strings tables (step 4) | #189 | Merged |
 | Colour LUTs: .cube, .3dl, .3dlut, .zcube, .spi1d/.spi3d, .csp (step 2) | #189 | Merged |
 | WOFF and WOFF2 web fonts (step 5) | #194 | In review |
+| Numbers: NumPy, MATLAB, netCDF, ARFF charts; CSV and text charts (step 6) | next PR | In review |
