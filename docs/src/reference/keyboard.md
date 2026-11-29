@@ -98,6 +98,7 @@ In Storage Analysis, when the treemap is showing (not the sunburst), the cursor 
 | **+ or =** | **+ or =** | Zoom in, around the pointer (or the middle of the map). |
 | **−** | **−** | Zoom out, around the pointer (or the middle of the map). |
 | **Home** | **Home** | Whole map: back to the complete scan. |
+| **Backspace** | **Backspace** | Up one level: to the folder around the view, then to the parent folder (as a right-click does). |
 | **Alt+←** | **⌥←** | Back to the previous place. |
 | **Alt+→** | **⌥→** | Forward again. |
 

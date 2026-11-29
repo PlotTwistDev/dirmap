@@ -2197,7 +2197,10 @@ impl App {
                 zoom_to = Some(self.zoom[..zl - 1].to_vec());
             }
         }
-        if resp.secondary_clicked() && !self.zoom.is_empty() {
+        // Backspace (the map clicked last, or under the pointer) goes up a level too.
+        let keys = !ui.ctx().egui_wants_keyboard_input() && !self.dialog.open && if self.map_in_dock { !self.files.focused } else { !self.browser_has_keys() };
+        let up_key = keys && ui.input(|i| i.modifiers.is_none() && i.key_pressed(egui::Key::Backspace));
+        if (resp.secondary_clicked() || up_key) && !self.zoom.is_empty() {
             zoom_to = Some(self.zoom[..zl - 1].to_vec());
         }
         if zoom_to.is_some() || select.is_some() || self.hover_status != prev_status {
@@ -2430,7 +2433,10 @@ impl App {
         let help_hovered = self.help.hovered;
         // The keys go to the map unless the file manager was clicked last; the side buttons go to
         // whichever is under the pointer.
-        let keys = !typing && !self.dialog.open && if self.map_in_dock { resp.hovered() } else { !self.browser_has_keys() };
+        let keys = !typing && !self.dialog.open && if self.map_in_dock { resp.hovered() || !self.files.focused } else { !self.browser_has_keys() };
+        // Backspace goes up a level, as it does in the list. In the dock only once the map was
+        // clicked last: until then the list has it.
+        let up_key = keys && (!self.map_in_dock || !self.files.focused) && ui.input(|i| i.modifiers.is_none() && i.key_pressed(egui::Key::Backspace));
         let fm = if self.map_in_dock { None } else { self.browser.rect };
         let (wheel, pinch, back, forward, home, plus, minus) = ui.input(|i| {
             let side = !help_hovered && !self.dialog.open && !i.pointer.hover_pos().is_some_and(|p| fm.is_some_and(|r| r.contains(p)));
@@ -2527,7 +2533,7 @@ impl App {
             }
         }
         if first_pass {
-            if resp.secondary_clicked() && !self.map_in_dock {
+            if (resp.secondary_clicked() && !self.map_in_dock) || up_key {
                 self.map.zoom_out(&tree, &feel);
             }
             if back {
