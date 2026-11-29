@@ -20,6 +20,10 @@ Not released yet.
 - Hold dragged items over a folder, a part of the path or a sidebar place and it opens after a
   moment, with a ring filling on the card while you wait, so you can reach a folder deep down
   without letting go. Tabs show the same ring before they switch.
+- The card lifts into place as you pick items up, its stack fans out, it glides into the folder
+  you drop on and fades away if you cancel. The highlight slides from one folder to the next.
+  None of this happens when your system is set to reduce motion (Reduce motion on macOS, Show
+  animations off on Windows, animations off in GNOME).
 - Lists, the Icons view, columns and the sidebar scroll when you drag items near their top or
   bottom edge.
 - **Settings > General > Appearance > Drag and drop**: Enhanced (the card), Minimal (one line) or

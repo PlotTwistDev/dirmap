@@ -17,6 +17,10 @@
 //! sign meanwhile), so they can go deeper without being let go; tabs switch the same way. Near
 //! the edge of a list, [`edge_scroll`] scrolls it.
 //!
+//! The card lifts in when items are picked up ([`LIFT`], [`FAN`]), settles into the target on a
+//! drop and fades on a cancel; none of that when the system asks for less motion
+//! (`crate::motion`).
+//!
 //! Settings → General → Appearance → Drag and drop picks Enhanced (the card), Minimal (a small
 //! label) or System (the system's pointer shapes and a plain tooltip).
 
@@ -195,6 +199,18 @@ struct Session {
     what: String,
     size: Option<u64>,
     faces: Vec<Face>,
+    /// When the items were picked up, for the lift.
+    born: f64,
+}
+
+/// The card after the drag has ended, fading out: dropped (gliding into the target) or
+/// cancelled (fading where it is).
+struct Leaving {
+    session: Session,
+    offer: Option<Offer>,
+    pointer: Pos2,
+    since: f64,
+    into: Option<Pos2>,
 }
 
 /// What a drop target offered this frame.
@@ -222,7 +238,17 @@ pub(super) struct Drag {
     spring: Option<(PathBuf, f64, bool)>,
     /// A folder that opened by itself, for the view it's in to go to (see [`Drag::take_open`]).
     open: Option<PathBuf>,
+    /// What was drawn last frame: the offer and where the pointer was, for the card's exit.
+    last: Option<(Option<Offer>, Pos2)>,
+    leaving: Option<Leaving>,
 }
+
+/// How long the card takes to lift, fan its stack out, settle into a target and fade when a
+/// drag is cancelled, in seconds. All 0 when the system asks for less motion.
+const LIFT: f64 = 0.12;
+const FAN: f64 = 0.2;
+const SETTLE: f64 = 0.18;
+const FADE: f64 = 0.12;
 
 /// How long the highlight takes to move to a new target, in seconds.
 const GLIDE: f64 = 0.09;
@@ -288,8 +314,20 @@ impl Drag {
         }
     }
 
+    /// The drag has ended: the card settles into the target it was let go over, or fades out.
+    fn end(&mut self, now: f64, cancelled: bool) {
+        if let (Some(session), Some((offer, pointer))) = (self.session.take(), self.last.take())
+            && !crate::motion::reduced()
+        {
+            let into = offer.as_ref().filter(|o| !cancelled && o.look.accepts()).map(|o| if o.rect.is_positive() { o.rect.center() } else { pointer });
+            self.leaving = Some(Leaving { session, offer, pointer, since: now, into });
+        }
+        self.forget();
+    }
+
     /// Clear the offer without a target (the pointer is over something that takes no drop).
     fn forget(&mut self) {
+        self.last = None;
         self.session = None;
         self.offer = None;
         self.glide = None;
@@ -351,31 +389,34 @@ impl App {
     /// Once a frame: keep the card's session in step with the drag, cancel it on Escape, and draw
     /// the highlight and the card (from what was offered last frame).
     pub(super) fn drag_frame(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|i| i.time);
+        let dark = ctx.global_style().visuals.dark_mode;
+        let look = self.view().drag_look;
+        self.draw_leaving(ctx, now, dark, look);
         let Some(items) = egui::DragAndDrop::payload::<DragItems>(ctx) else {
             if self.drag.session.is_some() {
-                self.drag.forget();
+                self.drag.end(now, false);
             }
             return;
         };
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             egui::DragAndDrop::clear_payload(ctx);
-            self.drag.forget();
+            self.drag.end(now, true);
             return;
         }
         let key = Arc::as_ptr(&items) as usize;
         if self.drag.session.as_ref().is_none_or(|s| s.key != key) {
             let faces = items.0.iter().zip(&items.1).take(3).map(|(p, &d)| self.face_of(p, d)).collect();
-            self.drag.session = Some(Session { key, count: items.0.len(), folder: items.1 == [true], what: noun(&items.0, &items.1), size: items.2, faces });
+            self.drag.session = Some(Session { key, count: items.0.len(), folder: items.1 == [true], what: noun(&items.0, &items.1), size: items.2, faces, born: now });
             self.drag.glide = None;
+            self.drag.leaving = None;
         }
         let offer = self.drag.offer.take();
         // Off the folder that was opening: start again next time.
         if offer.as_ref().is_none_or(|o| o.ring.is_none()) && self.drag.spring.as_ref().is_some_and(|s| !s.2) {
             self.drag.spring = None;
         }
-        let dark = ctx.global_style().visuals.dark_mode;
-        let look = self.view().drag_look;
-        let now = ctx.input(|i| i.time);
+        let reduced = crate::motion::reduced();
         let Some(pointer) = ctx.pointer_latest_pos() else { return };
         // Over a target that takes the drop: the highlight, gliding from the last one.
         match &offer {
@@ -391,6 +432,7 @@ impl App {
                     }
                     None => (target, target, now - GLIDE),
                 };
+                let since = if reduced { now - GLIDE } else { since };
                 self.drag.glide = Some((from, to, since));
                 let t = (((now - since) / GLIDE).clamp(0.0, 1.0)) as f32;
                 if t < 1.0 {
@@ -406,17 +448,34 @@ impl App {
         }
         ctx.set_cursor_icon(offer.as_ref().map_or(egui::CursorIcon::Grabbing, |o| o.look.cursor()));
         let Some(s) = &self.drag.session else { return };
-        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("drag-card")));
-        let screen = ctx.content_rect();
-        match look {
-            DragLook::Enhanced => draw_card(&painter, &mut self.icons, s, offer.as_ref(), pointer, screen, dark),
-            DragLook::Minimal => draw_pill(&painter, &mut self.icons, s, offer.as_ref(), pointer, screen, dark),
-            DragLook::System => {
-                if let Some(o) = &offer {
-                    draw_plain(&painter, &o.title, pointer, screen, dark);
-                }
-            }
+        // Picked up: the card rises into place and its stack fans out.
+        let age = now - s.born;
+        let (lift, fan) = if reduced { (1.0, 1.0) } else { (ease((age / LIFT).min(1.0) as f32), ease((age / FAN).min(1.0) as f32)) };
+        let mut painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("drag-card")));
+        painter.set_opacity(lift);
+        draw_any(&painter, &mut self.icons, look, s, offer.as_ref(), pointer + vec2(0.0, 6.0 * (1.0 - lift)), fan, ctx.content_rect(), dark);
+        self.drag.last = Some((offer, pointer));
+        ctx.request_repaint();
+    }
+
+    /// The card of a drag that has just ended: gliding into the folder it was dropped on and
+    /// shrinking away, or fading where it was let go.
+    fn draw_leaving(&mut self, ctx: &egui::Context, now: f64, dark: bool, look: DragLook) {
+        let Some(l) = &self.drag.leaving else { return };
+        let span = if l.into.is_some() { SETTLE } else { FADE };
+        let t = ((now - l.since) / span) as f32;
+        if t >= 1.0 {
+            self.drag.leaving = None;
+            return;
         }
+        let e = ease(t);
+        let at = match l.into {
+            Some(c) => l.pointer.lerp(c, e * 0.85),
+            None => l.pointer + vec2(0.0, 4.0 * e),
+        };
+        let mut painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("drag-card")));
+        painter.set_opacity(1.0 - e);
+        draw_any(&painter, &mut self.icons, look, &l.session, l.offer.as_ref(), at, 1.0 - 0.6 * e, ctx.content_rect(), dark);
         ctx.request_repaint();
     }
 
@@ -558,11 +617,27 @@ fn draw_sign(painter: &egui::Painter, centre: Pos2, rad: f32, look: Look, dark: 
     }
 }
 
+/// The card in the chosen look.
+#[allow(clippy::too_many_arguments)]
+fn draw_any(painter: &egui::Painter, icons: &mut crate::icons::Icons, look: DragLook, s: &Session, offer: Option<&Offer>, pointer: Pos2, fan: f32, screen: Rect, dark: bool) {
+    match look {
+        DragLook::Enhanced => draw_card(painter, icons, s, offer, pointer, fan, screen, dark),
+        DragLook::Minimal => draw_pill(painter, icons, s, offer, pointer, screen, dark),
+        DragLook::System => {
+            if let Some(o) = offer {
+                draw_plain(painter, &o.title, pointer, screen, dark);
+            }
+        }
+    }
+}
+
 /// The Enhanced card: a stack of up to three items, a count badge, and what a drop will do.
-fn draw_card(painter: &egui::Painter, icons: &mut crate::icons::Icons, s: &Session, offer: Option<&Offer>, pointer: Pos2, screen: Rect, dark: bool) {
+#[allow(clippy::too_many_arguments)]
+fn draw_card(painter: &egui::Painter, icons: &mut crate::icons::Icons, s: &Session, offer: Option<&Offer>, pointer: Pos2, fan_t: f32, screen: Rect, dark: bool) {
     let pal = if dark { style::DARK } else { style::LIGHT };
     let face = 42.0;
     let fan = 7.0;
+    let spread = fan * fan_t;
     let layers = s.faces.len().max(1);
     let stack_w = face + fan * (layers - 1) as f32;
     let what = s.what.clone();
@@ -597,7 +672,7 @@ fn draw_card(painter: &egui::Painter, icons: &mut crate::icons::Icons, s: &Sessi
     // The stack: the first item in front, the others fanned behind it, up and to the right.
     let base = pos2(r.left() + pad + 3.0, r.center().y - face / 2.0 + fan * (layers - 1) as f32 / 2.0);
     for (k, f) in s.faces.iter().enumerate().rev() {
-        let fr = Rect::from_min_size(base + vec2(fan * k as f32, -fan * k as f32), Vec2::splat(face));
+        let fr = Rect::from_min_size(base + vec2(spread * k as f32, -spread * k as f32), Vec2::splat(face));
         if k > 0 {
             shadow(painter, fr, 6.0, dark);
         }
@@ -608,7 +683,7 @@ fn draw_card(painter: &egui::Painter, icons: &mut crate::icons::Icons, s: &Sessi
         let g = painter.layout_no_wrap(n, FontId::proportional(10.5), Color32::WHITE);
         let w = (g.size().x + 10.0).max(18.0);
         let front = Rect::from_min_size(base, Vec2::splat(face));
-        let br = Rect::from_center_size(pos2(front.right() + fan * (layers - 1) as f32 - 2.0, base.y - fan * (layers - 1) as f32 + 1.0), vec2(w, 18.0));
+        let br = Rect::from_center_size(pos2(front.right() + spread * (layers - 1) as f32 - 2.0, base.y - spread * (layers - 1) as f32 + 1.0), vec2(w, 18.0));
         painter.rect_filled(br, 9.0, look.unwrap_or(Look::Move).colour(dark));
         painter.rect_stroke(br, 9.0, Stroke::new(1.5, card_fill(dark)), egui::StrokeKind::Outside);
         painter.galley(br.center() - g.size() / 2.0, g, Color32::WHITE);
