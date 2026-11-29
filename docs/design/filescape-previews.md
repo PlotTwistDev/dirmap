@@ -222,3 +222,5 @@ GPX, KML outlines); DICOM and FITS; disk images read-only; email (eml, mbox, vcf
 | Logic Pro projects (.logicx packages) | #87 | In review |
 | **Phase 4 (format audit)** | | |
 | Files known by contents, text tiles for unknown names, bytes view | #189 | In review |
+| ICC colour profiles and palettes (format audit step 3) | #189 | In review |
+| Property list, JSON and XML trees; strings tables (step 4) | #189 | In review |
