@@ -65,6 +65,8 @@ pub(super) enum Content {
     Model { mesh: Arc<crate::model3d::Mesh>, tex: Option<egui::TextureHandle>, drawn: Option<(crate::model3d::Angle, [usize; 2], usize)> },
     /// A Gaussian splat scene or point cloud, drawn as points from the angle it's turned to.
     Splat { scene: Arc<crate::splat::Scene>, tex: Option<egui::TextureHandle>, drawn: SplatDrawn },
+    /// A property list, JSON or XML file as a tree to fold open, with its text when it has some.
+    Tree { tree: Arc<crate::structview::Tree>, text: Option<(String, bool, Option<Arc<crate::highlight::Colours>>)> },
     /// A colour palette: its swatches with names and values.
     Palette(Arc<crate::palette::Palette>),
     Binary,
@@ -85,6 +87,7 @@ impl Content {
             Content::Model { mesh, .. } => &mesh.facts,
             Content::Splat { scene, .. } => &scene.facts,
             Content::Palette(p) => &p.facts,
+            Content::Tree { tree, .. } => &tree.facts,
             _ => &[],
         }
     }
@@ -418,7 +421,7 @@ fn load(path: &Path, kind: Kind, size: u64) -> Content {
     match kind {
         Kind::Image | Kind::LinearImage => load_image(path, kind == Kind::LinearImage, size),
         Kind::Text => match load_text(path) {
-            Content::Text { text, truncated, .. } => coloured(path, text, truncated),
+            Content::Text { text, truncated, .. } => as_tree(path, size, coloured(path, text, truncated)),
             Content::Binary => hex(path, size),
             c => c,
         },
@@ -697,6 +700,15 @@ fn load(path: &Path, kind: Kind, size: u64) -> Content {
                 }
                 _ => "No picture of this video: the system has no thumbnailer for it".into(),
             }),
+        },
+        Kind::Other if crate::structview::is_strings_table(&path.to_string_lossy()) => match crate::structview::read_strings(path) {
+            Ok(b) => Content::Sheet(Arc::new(b)),
+            Err(_) => load(path, Kind::Text, size),
+        },
+        Kind::Other if is_binary_plist(path) => as_tree(path, size, Content::Binary),
+        Kind::Other if crate::structview::wants_tree(&path.to_string_lossy(), b"") => match load_text(path) {
+            Content::Text { text, truncated, .. } => as_tree(path, size, coloured(path, text, truncated)),
+            _ => hex(path, size),
         },
         Kind::Other => {
             // Unknown or missing extension: its first bytes may say what it is.
@@ -1802,6 +1814,25 @@ impl App {
                 return;
             }
         }
+        // A structured file: the tree, or its text.
+        if let Content::Tree { text, .. } = c {
+            let has_text = text.is_some();
+            if has_text {
+                let pick = egui::Id::new("preview-tree-text");
+                let mut show_text = ui.data_mut(|d| *d.get_persisted_mut_or_default::<bool>(pick));
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut show_text, false, "Tree");
+                    ui.selectable_value(&mut show_text, true, "Text");
+                });
+                ui.data_mut(|d| d.insert_persisted(pick, show_text));
+                size.y -= ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
+                if show_text && let Some((t, truncated, colours)) = text {
+                    let (t, truncated, colours) = (t.clone(), *truncated, colours.clone());
+                    text_view(ui, path, &t, truncated, size, colours.as_deref());
+                    return;
+                }
+            }
+        }
         // A picture: its layers, channels and exposure.
         if let Content::Image { look: Some(lk), pixels, .. } = c {
             let p = &lk.planes;
@@ -1987,6 +2018,10 @@ impl App {
                 let h = h.clone();
                 hex_view(ui, path, &h, size);
             }
+            Content::Tree { tree, .. } => {
+                let tree = tree.clone();
+                tree_view(ui, path, &tree, size);
+            }
             Content::Palette(p) => {
                 let p = p.clone();
                 palette_view(ui, path, &p, size);
@@ -2144,6 +2179,87 @@ fn text_view(ui: &mut egui::Ui, path: &Path, text: &str, truncated: bool, size: 
 
 /// The bytes view: offsets, bytes in hex and as characters, with a switch to the readable text
 /// found in them. Only the rows on screen are laid out.
+fn is_binary_plist(path: &Path) -> bool {
+    let mut head = [0u8; 8];
+    std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut head)).is_ok() && &head == b"bplist00"
+}
+
+/// A structured file (property list, JSON, XML) as a tree, keeping its text for the Text view.
+/// Files too large, truncated or that don't parse stay as they were loaded.
+fn as_tree(path: &Path, size: u64, loaded: Content) -> Content {
+    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let binary = matches!(loaded, Content::Binary);
+    if size > crate::structview::MAX_FILE || !(binary || crate::structview::wants_tree(&name, b"")) || matches!(loaded, Content::Text { truncated: true, .. }) {
+        return loaded;
+    }
+    match crate::structview::read(path) {
+        Ok(tree) => Content::Tree {
+            tree: Arc::new(tree),
+            text: match loaded {
+                Content::Text { text, truncated, colours } => Some((text, truncated, colours)),
+                _ => None,
+            },
+        },
+        Err(_) if binary => hex(path, size),
+        Err(_) => loaded,
+    }
+}
+
+/// A tree of keys and values, folded open a level at a time.
+fn tree_view(ui: &mut egui::Ui, path: &Path, tree: &crate::structview::Tree, size: Vec2) {
+    use crate::structview::{Node, Shape};
+    const MAX_SHOWN: usize = 2000;
+    let pal = style::pal(ui);
+    fn colour(shape: Shape, pal: &style::Pal) -> Color32 {
+        match shape {
+            Shape::Text => Color32::from_rgb(214, 157, 133),
+            Shape::Number => Color32::from_rgb(181, 206, 168),
+            Shape::Bool | Shape::Null => Color32::from_rgb(86, 156, 214),
+            Shape::Date => Color32::from_rgb(197, 134, 192),
+            Shape::Data => Color32::from_rgb(220, 220, 170),
+            Shape::Dict | Shape::List | Shape::Element => pal.weak,
+        }
+    }
+    fn row(ui: &mut egui::Ui, n: &Node, pal: &style::Pal) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.label(egui::RichText::new(&n.key).strong());
+            let first_line = n.value.lines().next().unwrap_or("");
+            let more = n.value.contains('\n');
+            ui.add(egui::Label::new(egui::RichText::new(if more { format!("{first_line} …") } else { first_line.to_string() }).color(colour(n.shape, pal))).truncate())
+                .on_hover_text(if n.value.len() > 80 || more { n.value.as_str() } else { "" });
+        });
+    }
+    fn node(ui: &mut egui::Ui, n: &Node, id: egui::Id, depth: usize, open: usize, pal: &style::Pal) {
+        if n.children.is_empty() {
+            row(ui, n, pal);
+            return;
+        }
+        let st = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, depth < open);
+        st.show_header(ui, |ui| row(ui, n, pal)).body(|ui| {
+            for (i, c) in n.children.iter().take(MAX_SHOWN).enumerate() {
+                node(ui, c, id.with(i), depth + 1, open, pal);
+            }
+            if n.children.len() > MAX_SHOWN {
+                ui.weak(format!("{} more not shown", n.children.len() - MAX_SHOWN));
+            }
+        });
+    }
+    egui::Frame::new().fill(pal.well).corner_radius(style::RADIUS).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
+        ui.set_min_size(size - vec2(16.0, 16.0));
+        ui.set_max_size(size - vec2(16.0, 16.0));
+        egui::ScrollArea::both().id_salt(("look-tree", path)).auto_shrink(false).show(ui, |ui| {
+            let id = egui::Id::new(("look-tree", path));
+            // A small file opens fully; a large one a level at a time.
+            let open = if tree.entries <= 300 { usize::MAX } else { 1 };
+            node(ui, &tree.root, id, 0, open, &pal);
+            if tree.dropped > 0 {
+                ui.weak(format!("{} more entries not read", tree.dropped));
+            }
+        });
+    });
+}
+
 /// A palette's swatches, one to a row with its name and value; a click copies the value.
 fn palette_view(ui: &mut egui::Ui, path: &Path, p: &crate::palette::Palette, size: Vec2) {
     let pal = style::pal(ui);

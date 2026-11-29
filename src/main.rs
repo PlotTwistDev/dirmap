@@ -75,6 +75,7 @@ mod modelkind;
 mod mapview;
 mod model3d;
 mod splat;
+mod structview;
 mod netdrives;
 mod officedoc;
 mod openapps;

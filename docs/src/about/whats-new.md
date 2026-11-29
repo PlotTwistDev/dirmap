@@ -16,6 +16,14 @@ Released 28 November 2026.
   offsets, hexadecimal and characters, with **Text inside** listing the readable text found in them.
   See [Quick Look and the preview pane](../views/file-manager.md#quick-look-and-the-preview-pane).
 
+### Property lists, JSON and strings tables
+
+- Property lists (XML and binary), `.stringsdict` files, JSON and XML now open as a **Tree** of keys
+  and values to fold open, with **Text** a click away. Binary property lists, which showed nothing
+  before, also show their keys and values on map tiles.
+- Apple strings tables (`.strings`) show as a table of keys and translations, and `.loctable` files,
+  which hold every language at once, as a table per language.
+
 ### Colour profiles and palettes
 
 - ICC colour profiles (`.icc`, `.icm`) show their gamut: the profile's primaries drawn over the

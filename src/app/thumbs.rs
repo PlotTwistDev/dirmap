@@ -541,6 +541,13 @@ fn unnamed_snippet(path: &Path) -> Option<String> {
     let mut head = [0u8; 4096];
     let n = std::fs::File::open(path).ok()?.read(&mut head).ok()?;
     let head = &head[..n];
+    // A binary property list: its keys and values, indented.
+    if head.starts_with(b"bplist00") {
+        if std::fs::metadata(path).ok()?.len() > 2 << 20 {
+            return None;
+        }
+        return crate::structview::read(path).ok().map(|t| t.outline(80)).filter(|s| !s.is_empty());
+    }
     let bom = head.starts_with(&[0xff, 0xfe]) || head.starts_with(&[0xfe, 0xff]);
     if !bom && !crate::formats::is_plain_text(head) {
         return None;
