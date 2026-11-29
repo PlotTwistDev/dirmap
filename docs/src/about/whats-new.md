@@ -15,6 +15,9 @@ Released 28 November 2026.
 - Pages turn on the tiles of multi-page TIFFs and comic books (`.cbz`, which now show their
   first page on tiles and in Icons view too), and sheets and slides turn on spreadsheet and
   presentation tiles, shown as text.
+- A document tile's **⋯** menu shows its page in the preview pane, keeps the tile and the pane
+  in step if you like (off by default, so they can show different pages), goes back to the first
+  page, opens the file or Quick Looks it at that page.
 
 ### Ask AI in Files
 

@@ -283,6 +283,7 @@ pub const MOUSE: &[Group] = &[
             b("Back / forward mouse buttons", "", "Back and Forward through places you've looked at.", &[(APP, "egui::PointerButton::Extra1"), (APP, "egui::PointerButton::Extra2")]),
             b("Click ‹ or › on a document's tile", "", "Previous or next page, on that tile only.", &[(APP, "self.tile_prev.pages.act(&c.path, act);")]),
             b("Click a document tile's page counter", "", "Type a page number to go to.", &[(APP, "tilepages::Act::Jump => self.tile_prev.pages.start_jump(&c.path, c.rect),")]),
+            b("Click ⋯ on a big document tile", "", "Show this page in the preview pane, keep the two in step, go back to the first page, open it or Quick Look it.", &[(APP, "tilepages::Act::Menu => {")]),
             b("Shift+wheel over a document's tile", "", "Turn its pages.", &[(APP, "&& page_hover.is_some() {")]),
         ],
     },
