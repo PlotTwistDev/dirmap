@@ -164,6 +164,18 @@ impl Thumbs {
         }
     }
 
+    /// A ready picture of any version of a file, without asking for one (the drag card shows
+    /// only what's already made).
+    pub(super) fn any_tex(&self, path: &Path) -> Option<TextureHandle> {
+        match self.cache.get(path) {
+            Some(Slot::Ready { pic: Pic::Tex(t), .. }) => Some(t.clone()),
+            _ => match self.stale.get(path) {
+                Some((Pic::Tex(t), _)) => Some(t.clone()),
+                _ => None,
+            },
+        }
+    }
+
     /// Whether a ready thumbnail is of a shader that can be drawn when asked.
     pub(super) fn renders(&self, path: &Path) -> bool {
         matches!(self.cache.get(path), Some(Slot::Ready { renders: true, .. })) || self.stale.contains_key(path)

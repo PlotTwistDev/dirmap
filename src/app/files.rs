@@ -2925,7 +2925,7 @@ impl App {
         let here = dir.to_path_buf();
         // A drop on the empty part of the list goes into this folder; a favourite opens here.
         if !self.files.drop_claimed
-            && let Some(d) = self.folder_drop(ui, &empty, &here)
+            && let Some(d) = self.folder_drop_as(ui, &empty, &here, true)
         {
             picks.drop = Some(d);
         }
@@ -4212,7 +4212,17 @@ pub(super) fn item_actions(ui: &egui::Ui, resp: egui::Response, i: u32, c: &Item
     } else if resp.drag_started() {
         let rows: Vec<u32> = if selected { order.iter().copied().filter(|&k| t.selected.contains(&l.entries[k as usize].name)).collect() } else { vec![i] };
         let (items, dirs): (Vec<PathBuf>, Vec<bool>) = rows.iter().flat_map(|&k| t.row_paths(dir, l, k).into_iter().map(move |p| (p, l.entries[k as usize].is_dir))).unzip();
-        egui::DragAndDrop::set_payload(ui.ctx(), dnd::DragItems(items, dirs));
+        // The total, when every part of it is known (folders only after a scan).
+        let size = rows.iter().try_fold(0u64, |sum, &k| {
+            let e = &l.entries[k as usize];
+            let b = match t.seqs.get(&k) {
+                Some(s) => Some(s.members.iter().map(|&m| l.entries[m as usize].size).sum()),
+                None if e.is_dir => sizes.and_then(|s| s.get(&e.name)).map(|s| s.0),
+                None => Some(e.size),
+            };
+            b.map(|b| sum + b)
+        });
+        egui::DragAndDrop::set_payload(ui.ctx(), dnd::DragItems(items, dirs, size));
     }
     if is_dir {
         drops.push((resp.clone(), path.clone()));

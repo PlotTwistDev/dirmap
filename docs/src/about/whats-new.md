@@ -1,5 +1,25 @@
 # What's new
 
+## Next version
+
+Not released yet.
+
+### Drag and drop
+
+- Dragging files shows a card by the pointer: thumbnails or icons of up to three of the items in
+  a stack, how many there are, their total size when it's known, and what a drop will do, such as
+  **Move 5 items to Documents** or **Upload 8 files to nas**. Move is blue, Copy green, server
+  transfers violet. The card changes as soon as you press or let go of the keys that switch
+  between moving and copying.
+- The folder, tab or path part under the pointer gets an outline and tint in the same colour,
+  gliding from one to the next, without moving anything in the list.
+- When a drop can't go somewhere, the card says why: **Already in this folder**, **Cannot move a
+  folder into itself**, **Destination is read-only** (archives, or folders you can't change).
+- Storage Analysis' file manager uses the same card and rules as Files.
+- **Escape** cancels a drag.
+- **Settings > General > Appearance > Drag and drop**: Enhanced (the card), Minimal (one line) or
+  System (the system's pointer shapes).
+
 ## Version 0.4.0
 
 Released 29 November 2026.

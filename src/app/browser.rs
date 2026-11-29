@@ -125,7 +125,7 @@ pub(super) struct Clip {
 
 /// What's being dragged.
 /// What's being dragged: the paths, and which of them are folders.
-pub(super) struct DragItems(pub Vec<PathBuf>, pub Vec<bool>);
+pub(super) struct DragItems(pub Vec<PathBuf>, pub Vec<bool>, pub Option<u64>);
 
 pub(super) struct Browser {
     tabs: Vec<Tab>,
@@ -957,6 +957,7 @@ impl App {
 
     /// The file manager: tabs, the path bar and the chosen layout.
     pub(super) fn file_manager(&mut self, ui: &mut egui::Ui) {
+        self.files.drop_claimed = false;
         let Some(tree) = self.shown_tree() else { return };
         self.browser_sync(&tree);
         let rect = ui.max_rect();
@@ -1022,11 +1023,10 @@ impl App {
             if empty.clicked() {
                 self.browser.picked.clear();
             }
-            if picks.drop.is_none() {
-                if let Some(p) = empty.dnd_release_payload::<DragItems>() {
-                    let dest = self.full_path(&folder);
-                    let copy = dnd::op_for(&p.0, &dest, ui.input(|i| i.modifiers), &self.drives) == dnd::DropOp::Copy;
-                    picks.drop = Some((p.0.clone(), dest, copy));
+            if picks.drop.is_none() && !self.files.drop_claimed {
+                let dest = self.full_path(&folder);
+                if let Some((items, dest, op)) = self.folder_drop_as(ui, &empty, &dest, true) {
+                    picks.drop = Some((items, dest, op == dnd::DropOp::Copy));
                 }
             }
             let footer = Rect::from_min_max(pos2(rect.left(), body.bottom()), pos2(rect.right(), body.bottom() + footer_h));
@@ -1034,7 +1034,6 @@ impl App {
             ui.allocate_rect(Rect::from_min_max(body.min, footer.max), Sense::hover());
         }
         self.browser.scroll_to_sel = false;
-        self.drag_preview(ui.ctx());
         self.apply_picks(picks, &order);
         if self.hover_status != prev_status {
             ui.ctx().request_repaint();
@@ -1106,14 +1105,6 @@ impl App {
         }
     }
 
-    /// While dragging: what will happen, next to the pointer (when it's over a drop target).
-    fn drag_preview(&self, ctx: &egui::Context) {
-        let Some(items) = egui::DragAndDrop::payload::<DragItems>(ctx) else { return };
-        let what = dnd::what(&items.0);
-        let keys = if cfg!(target_os = "macos") { "⌥ copies, ⌘ moves" } else { "Ctrl copies, Shift moves" };
-        dnd::pointer_label(ctx, &format!("{what}: drop on a folder  ({keys})"), false);
-    }
-
     /// Tabs above the path bar; each can take a drop.
     fn tabs_row(&mut self, ui: &mut egui::Ui, picks: &mut Picks) {
         let ctx = ui.ctx().clone();
@@ -1139,13 +1130,9 @@ impl App {
                         picks.copy = Some(if on { self.full_path(&self.browser.folder) } else { self.browser.tabs[i].folder.clone() });
                     }
                 });
-                if resp.dnd_hover_payload::<DragItems>().is_some() {
-                    ui.painter().rect_stroke(resp.rect, 3.0, Stroke::new(2.0, ui.visuals().selection.stroke.color), egui::StrokeKind::Inside);
-                }
-                if let Some(p) = resp.dnd_release_payload::<DragItems>() {
-                    let dest = if on { self.full_path(&self.browser.folder) } else { self.browser.tabs[i].folder.clone() };
-                    let copy = dnd::op_for(&p.0, &dest, ui.input(|i| i.modifiers), &self.drives) == dnd::DropOp::Copy;
-                    picks.drop = Some((p.0.clone(), dest, copy));
+                let dest = if on { self.full_path(&self.browser.folder) } else { self.browser.tabs[i].folder.clone() };
+                if let Some((items, dest, op)) = self.folder_drop(ui, &resp, &dest) {
+                    picks.drop = Some((items, dest, op == dnd::DropOp::Copy));
                 }
                 if n > 1 {
                     let x = ui.add(egui::Button::new(egui::RichText::new("✖").small()).frame(false)).on_hover_text(format!("Close tab ({})", k(egui::Modifiers::COMMAND, egui::Key::W)));
@@ -1324,13 +1311,9 @@ impl App {
                     picks.copy = Some(self.full_path(&self.browser.folder[..depth]));
                 }
             });
-            if resp.dnd_hover_payload::<DragItems>().is_some() {
-                ui.painter().rect_stroke(resp.rect, 3.0, Stroke::new(2.0, ui.visuals().selection.stroke.color), egui::StrokeKind::Inside);
-            }
-            if let Some(p) = resp.dnd_release_payload::<DragItems>() {
-                let dest = self.full_path(&self.browser.folder[..depth]);
-                let copy = dnd::op_for(&p.0, &dest, ui.input(|i| i.modifiers), &self.drives) == dnd::DropOp::Copy;
-                picks.drop = Some((p.0.clone(), dest, copy));
+            let dest = self.full_path(&self.browser.folder[..depth]);
+            if let Some((items, dest, op)) = self.folder_drop(ui, &resp, &dest) {
+                picks.drop = Some((items, dest, op == dnd::DropOp::Copy));
             }
         }
     }
@@ -1777,7 +1760,7 @@ impl App {
 
     /// Clicks, double-clicks, hover, dragging, dropping and the right-click menu, the same in
     /// every layout.
-    fn item_input(&self, ui: &egui::Ui, resp: &egui::Response, path: &[u32], n: &Node, picks: &mut Picks) {
+    fn item_input(&mut self, ui: &egui::Ui, resp: &egui::Response, path: &[u32], n: &Node, picks: &mut Picks) {
         if resp.double_clicked() {
             picks.open = Some(path.to_vec());
         } else if resp.clicked() {
@@ -1798,18 +1781,13 @@ impl App {
             let tree = self.shown_tree();
             let dirs = picked.iter().map(|c| tree.as_ref().and_then(|t| t.at(c)).is_some_and(|n| n.is_dir)).collect();
             let items: Vec<PathBuf> = picked.iter().map(|c| self.full_path(c)).collect();
-            resp.dnd_set_drag_payload(DragItems(items, dirs));
+            let size = picked.iter().map(|c| tree.as_ref().and_then(|t| t.at(c)).map(|n| n.size)).sum();
+            resp.dnd_set_drag_payload(DragItems(items, dirs, size));
         }
         if n.is_dir {
-            if resp.dnd_hover_payload::<DragItems>().is_some() {
-                ui.painter().rect_stroke(resp.rect, 3.0, Stroke::new(2.0, ui.visuals().selection.stroke.color), egui::StrokeKind::Inside);
-            }
-            if let Some(p) = resp.dnd_release_payload::<DragItems>() {
-                let dest = self.full_path(path);
-                let copy = dnd::op_for(&p.0, &dest, ui.input(|i| i.modifiers), &self.drives) == dnd::DropOp::Copy;
-                if !p.0.contains(&dest) {
-                    picks.drop = Some((p.0.clone(), dest, copy));
-                }
+            let dest = self.full_path(path);
+            if let Some((items, dest, op)) = self.folder_drop(ui, &resp, &dest) {
+                picks.drop = Some((items, dest, op == dnd::DropOp::Copy));
             }
         }
         let count = if self.chosen().iter().any(|c| c == path) { self.chosen().len() } else { 1 };
@@ -1951,13 +1929,9 @@ impl App {
                     let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(col_rect).layout(egui::Layout::top_down(egui::Align::Min)));
                     cui.set_clip_rect(col_rect.intersect(ui.clip_rect()));
                     ui.painter().vline(col_rect.right(), col_rect.y_range(), ui.visuals().widgets.noninteractive.bg_stroke);
-                    if col_resp.dnd_hover_payload::<DragItems>().is_some() {
-                        ui.painter().rect_stroke(col_rect, 0.0, Stroke::new(1.0, ui.visuals().selection.stroke.color), egui::StrokeKind::Inside);
-                    }
-                    if let Some(p) = col_resp.dnd_release_payload::<DragItems>() {
-                        let dest = self.full_path(folder_path);
-                        let copy = dnd::op_for(&p.0, &dest, ui.input(|i| i.modifiers), &self.drives) == dnd::DropOp::Copy;
-                        picks.drop = Some((p.0.clone(), dest, copy));
+                    let dest = self.full_path(folder_path);
+                    if let Some((items, dest, op)) = self.folder_drop_as(ui, &col_resp, &dest, true) {
+                        picks.drop = Some((items, dest, op == dnd::DropOp::Copy));
                     }
                     if order.is_empty() {
                         Self::empty_note(&mut cui, self.shown.is_some());

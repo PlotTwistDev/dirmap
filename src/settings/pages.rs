@@ -1,7 +1,7 @@
 //! The pages of the Settings window. Each is a list of sections built from [`crate::kit`];
 //! nothing here draws its own widgets, so every page looks and behaves the same way.
 
-use super::{LightLevel, PageCx, Settings, SizeUnits, Theme, TileStyle};
+use super::{DragLook, LightLevel, PageCx, Settings, SizeUnits, Theme, TileStyle};
 use crate::elevate::{self, AdminMode};
 use crate::kit::{self, Icon, Kind, SliderRow, Tone};
 use eframe::egui::{self, Id, RichText, vec2};
@@ -43,6 +43,10 @@ pub fn general(ui: &mut egui::Ui, cx: &mut PageCx, licence: &mut crate::licence:
         });
         kit::divider(ui);
         kit::toggle_row(ui, "Striped rows", Some("Shade every other row so long lists are easier to follow."), &mut d.stripes);
+        kit::divider(ui);
+        kit::stacked(ui, "Drag and drop", Some("Enhanced shows what you're dragging, how many items, and what a drop will do. Minimal is one short line. System uses the system's own pointer shapes."), |ui| {
+            kit::segmented(ui, &mut d.drag_look, &[(DragLook::Enhanced, "Enhanced"), (DragLook::Minimal, "Minimal"), (DragLook::System, "System")], false);
+        });
         kit::divider(ui);
         kit::toggle_row(ui, "Explain system files", Some("Show an info icon after system files and folders that aren't obvious, like pagefile.sys, WinSxS, .Spotlight-V100 or /proc. Hover it to see what the item is and whether it's safe to delete. The preview pane and the right-click menu's What Is This? explain them too."), &mut d.system_notes);
         kit::divider(ui);
