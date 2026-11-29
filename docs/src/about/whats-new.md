@@ -11,6 +11,64 @@ Not released yet.
   and **Export as .cube** saves one as a standard LUT for video and photo apps. See
   [Quick Look and the preview pane](../views/file-manager.md#quick-look-and-the-preview-pane).
 
+### Charts of numbers
+
+- NumPy arrays (`.npy`, `.npz`), MATLAB files (`.mat`), netCDF files (`.nc`) and Weka tables
+  (`.arff`) preview as a chart: a line for a series, a heat map for a grid, with the range, mean
+  and missing values in the details. Point at the chart to read the values. **Contents** lists
+  an archive's arrays or a file's variables with their types and sizes. Arrays of Python objects
+  are never unpickled, and MATLAB 7.3 and netCDF-4 files (which are HDF5) are named but not read.
+- CSV files and spreadsheets with columns of numbers get a **Chart** beside the table, one line
+  per column, and plain text files that are tables of numbers open on a chart. See
+  [Quick Look and the preview pane](../views/file-manager.md#quick-look-and-the-preview-pane).
+
+### Textures, icons and asset catalogs
+
+- GPU textures preview as pictures: DDS, KTX, KTX2, ASTC and PVR files, compressed with BC1 to
+  BC7, ETC1, ETC2, EAC, ASTC or PVRTC, or uncompressed. The largest picture is shown (the
+  first mipmap level, face and layer), and the details give the compression, mipmaps and faces.
+- Apple icon files (`.icns`) show their largest picture, with every size they hold, and Xcode
+  asset catalogs (`.xcassets` folders) show a grid of their images, app icons and colours.
+
+### Instruments, tunings and haptics
+
+- SFZ sampler instruments show a key map: which sample plays on which keys and velocities, on a
+  keyboard, with samples that aren't next to the file outlined in red.
+- Scala tunings (`.scl`) chart how far each note is from equal steps, with a table of degrees.
+- Apple haptic patterns (`.ahap`) draw their intensity and sharpness over time.
+- Audio Unit presets (`.aupreset`) open as a tree and say which plug-in they're for.
+- Core Audio (`.caf`), ringtone (`.m4r`), AIFF-C (`.aifc`) and Sun/NeXT (`.au`, `.snd`) sound files
+  join the sound preview.
+
+### Programs and AI models
+
+- Programs and libraries show what they're built for and what they use, read from the file
+  without running it: Mac programs and libraries (including universal ones, with each
+  architecture), Linux programs, libraries and kernel modules, and Windows DLLs and drivers. The
+  details give the processor, the oldest system it runs on, the libraries it needs and whether
+  it's signed; the preview lists the libraries, sections and, for a DLL, what it exports. Files
+  with no extension are recognised by their first bytes.
+- WebAssembly modules (`.wasm`) list their imports and exports, with the language they were
+  written in where the module says. Electron app archives (`.asar`) show their files as a tree.
+- AI model files open in the preview pane as well as AI Models: GGUF and safetensors show their
+  details and metadata, what their weights are stored as, and every tensor in a tree by name.
+  ONNX and Core ML models (`.onnx`, `.mlmodel`, `.mlpackage`) show their inputs and outputs and
+  count the operations they use. The weights are never loaded.
+
+### Scenes and materials
+
+- USD scenes (`.usda`, and text `.usd`) open as a **Tree** of their prims, from the top of the
+  scene down, with each prim's type and properties, variant sets, and the files the scene uses
+  (marked when missing). The details give the default prim, up axis, units, frames, how many
+  prims of each type and how many materials. The text is a click away.
+- USDZ packages list their files, and show their scene when it's stored as text. Binary USD
+  files are named with their version but not read yet.
+- MaterialX documents (`.mtlx`) show each material traced back through its shader to the nodes
+  and textures that feed it, with node graphs and node definitions, and the textures it uses
+  marked when missing. Includes aren't followed and nothing is compiled.
+- RealityKit materials (`.rematerial`) open as a tree, and the details say which definition they
+  build on and how many constants, colours and textures they set.
+
 ### Drawing shaders
 
 - A shader's preview has a **Rendered** tab and a **Render Shader** button: GLSL (including
@@ -40,6 +98,12 @@ Released 28 November 2026.
 - Files nothing can read show their **Bytes** in the preview pane and Quick Look: the first 64 KB as
   offsets, hexadecimal and characters, with **Text inside** listing the readable text found in them.
   See [Quick Look and the preview pane](../views/file-manager.md#quick-look-and-the-preview-pane).
+
+### Web fonts
+
+- WOFF and WOFF2 web fonts (`.woff`, `.woff2`) now show a specimen like any other font, in the
+  preview, Icons view and on map tiles. The details say how small the web font is packed compared
+  with the font inside it.
 
 ### Colour LUTs
 

@@ -47,6 +47,9 @@ pub struct Tree {
     pub entries: usize,
     pub dropped: usize,
     pub facts: Vec<(&'static str, String)>,
+    /// Made by another reader (a program or model): its groups start folded, except short
+    /// lists, rather than opening everything in a small file.
+    pub compact: bool,
 }
 
 struct Budget {
@@ -88,7 +91,7 @@ pub fn wants_tree(name: &str, head: &[u8]) -> bool {
         return true;
     }
     let ext = n.rsplit('.').next().unwrap_or("");
-    matches!(ext, "plist" | "stringsdict" | "json" | "xml" | "entitlements" | "xcprivacy" | "mobileconfig" | "geojson" | "jsonc" | "webmanifest")
+    matches!(ext, "plist" | "stringsdict" | "json" | "xml" | "entitlements" | "xcprivacy" | "mobileconfig" | "geojson" | "jsonc" | "webmanifest" | "aupreset" | "rematerial" | "rematerialdefinition")
 }
 
 /// Whether a file of this name is an Apple strings table, shown as a table.
@@ -145,10 +148,39 @@ pub fn parse(name: &str, b: &[u8]) -> Result<Tree, String> {
     facts.push(("Entries", if budget.dropped > 0 { format!("{} ({} more not shown)", budget.used, budget.dropped) } else { budget.used.to_string() }));
     let depth = depth_of(&root);
     facts.push(("Deepest nesting", depth.to_string()));
-    Ok(Tree { root, entries: budget.used, dropped: budget.dropped, facts })
+    preset_facts(&root, &mut facts);
+    if name.to_ascii_lowercase().contains(".rematerial") {
+        rematerial_facts(&root, &mut facts);
+    }
+    Ok(Tree { root, entries: budget.used, dropped: budget.dropped, facts, compact: false })
+}
+
+impl Node {
+    /// A leaf: a key and its value.
+    pub fn leaf(key: impl Into<String>, value: impl Into<String>, shape: Shape) -> Node {
+        Node { key: key.into(), value: value.into(), shape, children: Vec::new() }
+    }
+
+    /// A group of nodes, its value saying how many there are ("12 items"), or `value` when given.
+    pub fn group(key: impl Into<String>, value: Option<String>, children: Vec<Node>) -> Node {
+        let value = value.unwrap_or_else(|| count(children.len(), "item", "items"));
+        Node { key: key.into(), value, shape: Shape::Dict, children }
+    }
+
+    /// How many nodes it holds, itself included.
+    pub fn size(&self) -> usize {
+        1 + self.children.iter().map(Node::size).sum::<usize>()
+    }
 }
 
 impl Tree {
+    /// A tree made by another reader (a program's or model's parts), with its facts.
+    pub fn made(name: &str, children: Vec<Node>, facts: Vec<(&'static str, String)>) -> Tree {
+        let root = Node::group(name, None, children);
+        let entries = root.size() - 1;
+        Tree { root, entries, dropped: 0, facts, compact: true }
+    }
+
     /// The tree as indented "key: value" lines, for map tiles.
     pub fn outline(&self, max_lines: usize) -> String {
         fn walk(n: &Node, depth: usize, out: &mut Vec<String>, max: usize) {
@@ -164,6 +196,64 @@ impl Tree {
         let mut out = Vec::new();
         walk(&self.root, 0, &mut out, max_lines);
         out.join("\n")
+    }
+}
+
+/// An Audio Unit preset (.aupreset): which plug-in it's for, from its four-letter codes.
+/// A RealityKit material (.rematerial, .rematerialdefinition): its name, the definition it
+/// builds on, and how many constants, textures and buffers it sets.
+fn rematerial_facts(root: &Node, facts: &mut Vec<(&'static str, String)>) {
+    let get = |n: &Node, k: &str| n.children.iter().find(|c| c.key == k).cloned();
+    if let Some(n) = get(root, "Name") {
+        facts.push(("Material", n.value.clone()));
+    }
+    if let Some(d) = get(root, "MaterialDefinition").or_else(|| get(root, "OverrideMaterial")) {
+        facts.push(("Built on", d.value.clone()));
+    }
+    if let Some(p) = get(root, "Parameters") {
+        for (k, label) in [("Constants", "Constants"), ("Textures", "Textures"), ("Buffers", "Buffers")] {
+            if let Some(g) = get(&p, k) {
+                facts.push((label, g.children.len().to_string()));
+            }
+        }
+        let colours = get(&p, "Constants").map_or(0, |c| c.children.iter().filter(|v| v.key.to_ascii_lowercase().contains("color") || v.key.to_ascii_lowercase().contains("tint")).count());
+        if colours > 0 {
+            facts.push(("Colours", colours.to_string()));
+        }
+    }
+    if let Some(t) = get(root, "Techniques") {
+        facts.push(("Techniques", t.children.len().to_string()));
+    }
+}
+
+fn preset_facts(root: &Node, facts: &mut Vec<(&'static str, String)>) {
+    let get = |k: &str| root.children.iter().find(|c| c.key == k);
+    let code = |k: &str| {
+        let v: i64 = get(k)?.value.trim().parse().ok()?;
+        let b = (v as u32).to_be_bytes();
+        b.iter().all(|c| c.is_ascii_graphic() || *c == b' ').then(|| String::from_utf8_lossy(&b).into_owned())
+    };
+    let (Some(ty), Some(sub), Some(maker)) = (code("type"), code("subtype"), code("manufacturer")) else { return };
+    let kind = match ty.as_str() {
+        "aufx" => "Effect",
+        "aumu" => "Instrument",
+        "aumf" => "Effect with MIDI",
+        "aumi" => "MIDI processor",
+        "augn" => "Generator",
+        "aufc" => "Format converter",
+        "aumx" => "Mixer",
+        "aupn" => "Panner",
+        _ => "Audio Unit",
+    };
+    facts.insert(0, ("Audio Unit", format!("{kind} ({ty}), subtype {sub}, by {}", if maker == "appl" { "Apple (appl)".to_string() } else { maker })));
+    if let Some(n) = get("name").filter(|n| n.shape == Shape::Text) {
+        facts.insert(0, ("Preset", n.value.clone()));
+    }
+    for (k, label) in [("jucePluginState", "Plug-in state"), ("vstdata", "Plug-in state"), ("data", "Plug-in state")] {
+        if let Some(n) = get(k).filter(|n| n.shape == Shape::Data) {
+            facts.push((label, n.value.clone()));
+            break;
+        }
     }
 }
 
@@ -545,5 +635,25 @@ mod tests {
         let book = parse_strings(&b).unwrap();
         assert_eq!(book.sheets.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), vec!["en", "fr"]);
         assert_eq!(book.sheets[1].rows[0][1], "Bonjour");
+    }
+
+    #[test]
+    fn realitykit_materials_say_what_they_set() {
+        let j = br#"{"Name": "throttleGhosted", "MaterialDefinition": "engine:pbr.rematerialdefinition", "Parameters": {"Constants": {"baseColorTint": "[0.5, 0.5, 0.5, 1.0, displayp3]", "roughnessScale": "1.0"}, "Textures": {"t0": "a"}}}"#;
+        let t = parse("throttleGhosted.rematerial", j).unwrap();
+        let f = |k: &str| t.facts.iter().find(|f| f.0 == k).map(|f| f.1.clone());
+        assert_eq!(f("Built on").as_deref(), Some("engine:pbr.rematerialdefinition"));
+        assert_eq!(f("Constants").as_deref(), Some("2"));
+        assert_eq!(f("Textures").as_deref(), Some("1"));
+        assert_eq!(f("Colours").as_deref(), Some("1"));
+    }
+
+    #[test]
+    fn audio_unit_presets_name_their_plug_in() {
+        let x = br#"<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>manufacturer</key><integer>1634758764</integer><key>name</key><string>Big Hall</string><key>subtype</key><integer>1836213622</integer><key>type</key><integer>1635083896</integer><key>version</key><integer>0</integer></dict></plist>"#;
+        let t = parse("Big Hall.aupreset", x).unwrap();
+        assert_eq!(t.facts[0], ("Preset", "Big Hall".to_string()));
+        assert_eq!(t.facts[1].1, "Effect (aufx), subtype mrev, by Apple (appl)");
+        assert!(wants_tree("Big Hall.aupreset", b""));
     }
 }

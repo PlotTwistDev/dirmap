@@ -227,3 +227,9 @@ GPX, KML outlines); DICOM and FITS; disk images read-only; email (eml, mbox, vcf
 | ICC colour profiles and palettes (format audit step 3) | #189 | Merged |
 | Property list, JSON and XML trees; strings tables (step 4) | #189 | Merged |
 | Colour LUTs: .cube, .3dl, .3dlut, .zcube, .spi1d/.spi3d, .csp (step 2) | #189 | Merged |
+| WOFF and WOFF2 web fonts (step 5) | #194 | In review |
+| Numbers: NumPy, MATLAB, netCDF, ARFF charts; CSV and text charts (step 6) | next PR | In review |
+| Textures (DDS, KTX, KTX2, ASTC, PVR), .icns, asset catalogs (step 7) | next PR | In review |
+| SFZ key maps, Scala tunings, AHAP haptics, .aupreset, more sound types (step 8) | next PR | In review |
+| Programs (Mach-O, ELF, PE, WebAssembly, .asar) and AI model files (GGUF, safetensors, ONNX, Core ML) (step 9) | next PR | In review |
+| USD scenes (.usda, .usdz), MaterialX graphs, RealityKit .rematerial facts (step 10) | next PR | In review |

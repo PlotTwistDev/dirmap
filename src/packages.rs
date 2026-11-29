@@ -14,6 +14,10 @@ pub fn kind(name: &str) -> Option<&'static str> {
         Some("LightCraft library")
     } else if name.to_ascii_lowercase().ends_with(".swiftmodule") {
         Some("Swift module")
+    } else if crate::texture::is_catalog(name) {
+        Some("Asset catalog")
+    } else if name.to_ascii_lowercase().ends_with(".mlpackage") {
+        Some("Core ML model")
     } else {
         None
     }
