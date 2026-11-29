@@ -136,6 +136,16 @@ pub(super) struct Look {
     /// next time.
     win_home: Option<(egui::Pos2, Vec2)>,
     win_last: Option<(egui::Pos2, Vec2)>,
+    /// Play this sound or video as soon as the preview has it (Space, K, Auto-Audition, a
+    /// tile's play button).
+    pub want_play: Option<PathBuf>,
+    /// Auto-Audition: the file waiting out the delay, and since when (egui time).
+    pub audition: Option<(PathBuf, f64)>,
+    /// The file Auto-Audition last started, so it isn't started again while it stays selected
+    /// (after Stop or Pause, say). Cleared when the preview moves on.
+    pub auditioned: Option<PathBuf>,
+    /// Play the sound over and over.
+    pub loop_file: bool,
 }
 
 impl Look {
@@ -976,7 +986,7 @@ impl App {
             return;
         };
         let typing = ctx.egui_wants_keyboard_input();
-        let close = !typing && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape) || i.consume_key(egui::Modifiers::NONE, egui::Key::Space));
+        let close = !typing && self.look_keys(ctx, &path);
         if close {
             self.files.look.close();
             return;
@@ -1034,8 +1044,9 @@ impl App {
                 let mut avail = ui.available_size();
                 avail.y -= HINTS_H;
                 let hints = Rect::from_min_max(pos2(ui.max_rect().left(), ui.max_rect().bottom() - HINTS_H), ui.max_rect().right_bottom());
+                self.browse.src = Some(src);
                 self.preview_body(ui, &path, &e, avail);
-                look_hints(ui, hints, &e);
+                look_hints(ui, hints, &e, self.settings.space_mode);
             });
         if ask_here {
             // Ask AI sits in the preview pane: Quick Look closes so the answer can be read beside
@@ -1076,8 +1087,8 @@ impl App {
             }
             if !ctx.egui_wants_keyboard_input() {
                 use egui::{Key, Modifiers as M};
+                close |= self.look_keys(ctx, &path);
                 ctx.input_mut(|i| {
-                    close |= i.consume_key(M::NONE, Key::Escape) || i.consume_key(M::NONE, Key::Space);
                     toggle |= i.consume_key(M::NONE, Key::F);
                 });
                 // Keys pressed in this window step through the folder as they do over the app.
@@ -1106,8 +1117,9 @@ impl App {
                 let mut avail = ui.available_size();
                 avail.y -= HINTS_H;
                 let hints = Rect::from_min_max(pos2(ui.max_rect().left(), ui.max_rect().bottom() - HINTS_H), ui.max_rect().right_bottom());
+                self.browse.src = Some(src);
                 self.preview_body(ui, &path, &e, avail);
-                look_hints(ui, hints, &e);
+                look_hints(ui, hints, &e, self.settings.space_mode);
             });
         });
         if toggle {
@@ -1272,6 +1284,7 @@ impl App {
             let facts = ui.data(|d| d.get_temp::<f32>(egui::Id::new("files-preview-facts"))).unwrap_or(150.0);
             let above = ui.cursor().top() - ui.max_rect().top();
             let h = (tall - above - facts - 10.0).max(tall * 0.45).max(120.0);
+            self.browse.src = Some(super::browse::Src::Files);
             self.preview_body(ui, &path, &e, vec2(w, h));
         }
         let facts_top = ui.cursor().top();
@@ -1695,7 +1708,12 @@ impl App {
             }
             return;
         }
-        let mut start_video = false;
+        self.audition_tick(&ctx, path, e);
+        // A video asked to play (Space, K, Auto-Audition) starts once its picture is shown.
+        let mut start_video = self.files.look.want_play.as_deref() == Some(path) && matches!(kind_of(&e.name), Kind::Media(crate::media::Media::Video));
+        if start_video {
+            self.files.look.want_play = None;
+        }
         let Some(c) = self.files.look.get(&ctx, path, e) else {
             let (r, _) = ui.allocate_exact_size(size, Sense::hover());
             ui.put(Rect::from_center_size(r.center(), vec2(24.0, 24.0)), egui::Spinner::new());
@@ -1830,36 +1848,19 @@ impl App {
                 text_view(ui, path, &text, truncated, size, colours.as_deref());
             }
             Content::Sound { play, info, peaks, cover } => {
-                let play = play.clone();
-                let peaks = peaks.clone();
-                let secs = info.secs;
                 if cover.is_none() && let Some((w, h, rgba)) = info.cover.take() {
                     *cover = Some(ctx.load_texture(format!("cover:{}", path.display()), egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba), egui::TextureOptions::LINEAR));
                 }
-                let cover = cover.clone();
-                let (r, _) = ui.allocate_exact_size(size, Sense::hover());
-                // Cover (or the icon), then the waveform, then the controls, as a block in the middle.
-                let wide = (r.width() - 24.0).min(480.0);
-                let wave_h = if peaks.is_some() { 52.0 } else { 0.0 };
-                let art = (r.height() - 62.0 - wave_h - 36.0).clamp(80.0, wide.min(260.0));
-                let block = art + 12.0 + wave_h + 8.0 + 62.0;
-                let top = r.center().y - block / 2.0;
-                let art_rect = Rect::from_center_size(pos2(r.center().x, top + art / 2.0), vec2(art, art));
-                match &cover {
-                    Some(t) => {
-                        let ts = t.size_vec2();
-                        let f = (art / ts.x).min(art / ts.y);
-                        ui.painter().image(t.id(), Rect::from_center_size(art_rect.center(), ts * f), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-                    }
-                    None => self.icons.paint_big(ui, Rect::from_center_size(art_rect.center(), vec2(80.0, 80.0)), false, e.ext(), tint),
-                }
-                let mut y = art_rect.bottom() + 12.0;
-                if let Some(w) = &peaks {
-                    let wr = Rect::from_center_size(pos2(r.center().x, y + wave_h / 2.0), vec2(wide, wave_h));
-                    waveform(ui, &mut self.files.look.player, w, path, wr, secs);
-                    y += wave_h + 8.0;
-                }
-                sound_controls(ui, &mut self.files.look.player, &play, path, Rect::from_center_size(pos2(r.center().x, y + 31.0), vec2(wide.min(360.0), 62.0)));
+                let snd = super::soundview::Sound {
+                    play: play.clone(),
+                    peaks: peaks.clone(),
+                    cover: cover.clone(),
+                    secs: info.secs,
+                    summary: info.summary.clone(),
+                    loops: info.loops.clone(),
+                    cues: info.cues.clone(),
+                };
+                self.sound_view(ui, path, e, size, snd);
             }
             Content::Sheet(book) => {
                 let book = book.clone();
@@ -3024,88 +3025,39 @@ fn markdown_view(ui: &mut egui::Ui, path: &Path, text: &str, truncated: bool, si
     ui.data_mut(|d| d.insert_persisted(raw_id, raw));
 }
 
-/// Play or pause on its own line (a fixed width, so it stays put as its label changes), and
-/// under it how far through, with a bar to jump about where the player can.
 /// Bars in the waveform shown in the preview.
-const WAVE_BARS: usize = 240;
+const WAVE_BARS: usize = 320;
 
-/// A sound's waveform: what has played in the accent colour, and a click jumps there.
-fn waveform(ui: &mut egui::Ui, player: &mut Option<crate::media::Player>, w: &[f32], path: &Path, r: Rect, secs: Option<f64>) {
-    let pal = style::pal(ui);
-    let st = player.as_ref().filter(|p| p.path == path).map(|p| p.state()).unwrap_or_default();
-    // The player's length, or the file's own when the player doesn't say (ffplay).
-    let done = match st.length.or(secs).filter(|l| *l > 0.0) {
-        Some(l) => (st.position / l).clamp(0.0, 1.0) as f32,
-        None => 0.0,
-    };
-    let seekable = player.as_ref().is_some_and(|p| p.path == path && p.can_seek()) && st.length.is_some_and(|l| l > 0.0);
-    let resp = ui.interact(r, ui.id().with(("wave", path)), if seekable { Sense::click() } else { Sense::hover() });
-    let p = ui.painter().with_clip_rect(r);
-    let bars = w.len().max(1);
-    let bw = r.width() / bars as f32;
-    let mid = r.center().y;
-    for (i, v) in w.iter().enumerate() {
-        let x = r.left() + i as f32 * bw;
-        let h = (v * r.height() * 0.5).max(0.75);
-        let c = if (i as f32 + 0.5) / bars as f32 <= done { pal.accent } else { pal.weak.gamma_multiply(0.6) };
-        p.rect_filled(Rect::from_min_max(pos2(x + bw * 0.15, mid - h), pos2(x + bw * 0.85, mid + h)), 0.5, c);
-    }
-    if seekable {
-        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Click to jump there");
-        if resp.clicked() && let (Some(pos), Some(l), Some(pl)) = (resp.interact_pointer_pos(), st.length, player.as_ref()) {
-            pl.seek(((pos.x - r.left()) / r.width()).clamp(0.0, 1.0) as f64 * l);
-        }
-    }
+/// A sound or a video: Space and K play and pause it in Quick Look.
+fn is_media(name: &str) -> bool {
+    matches!(kind_of(name), Kind::Media(crate::media::Media::Audio | crate::media::Media::Video))
 }
 
-fn sound_controls(ui: &mut egui::Ui, player: &mut Option<crate::media::Player>, play: &Path, path: &Path, r: Rect) {
-    let pal = style::pal(ui);
-    let st = player.as_ref().map(|p| p.state()).unwrap_or_default();
-    let top = Rect::from_min_size(r.min, vec2(r.width(), 28.0));
-    let bottom = Rect::from_min_max(pos2(r.min.x, r.min.y + 34.0), r.max);
-    let label = if st.playing { "⏸ Pause" } else { "▶ Play" };
-    let button = egui::Button::new(label).min_size(vec2(96.0, 26.0));
-    if ui.put(Rect::from_center_size(top.center(), vec2(96.0, 26.0)), button).on_hover_text("Play the sound here").clicked() {
-        match player {
-            Some(p) if st.playing => p.pause(),
-            Some(p) => p.play(),
-            None => {
-                let mut p = crate::media::Player::start(play);
-                // Known by the file shown, even when a fetched copy plays.
-                p.path = path.to_path_buf();
-                *player = Some(p);
-            }
+impl App {
+    /// Quick Look's own keys, besides stepping: Escape closes; Space plays or pauses a sound or
+    /// video (Media-aware) or closes; K plays or pauses; Shift+← / → seek five seconds. True
+    /// when Quick Look should close.
+    pub(super) fn look_keys(&mut self, ctx: &egui::Context, path: &Path) -> bool {
+        use egui::{Key, Modifiers as M};
+        let media = path.file_name().is_some_and(|n| is_media(&n.to_string_lossy()));
+        let aware = self.settings.space_mode == crate::settings::SpaceMode::MediaAware;
+        let (esc, space, k, back, fwd) = ctx.input_mut(|i| {
+            (
+                i.consume_key(M::NONE, Key::Escape),
+                i.consume_key(M::NONE, Key::Space),
+                media && i.consume_key(M::NONE, Key::K),
+                media && i.consume_key(M::SHIFT, Key::ArrowLeft),
+                media && i.consume_key(M::SHIFT, Key::ArrowRight),
+            )
+        });
+        if back || fwd {
+            self.seek_media(path, if fwd { 5.0 } else { -5.0 });
         }
-    }
-    let line = |ui: &mut egui::Ui, text: egui::RichText| {
-        ui.put(bottom, egui::Label::new(text).wrap());
-    };
-    if let Some(e) = &st.error {
-        line(ui, egui::RichText::new(e).color(pal.weak).size(12.0));
-        return;
-    }
-    let time = match st.length {
-        Some(l) => format!("{} / {}", crate::media::clock(st.position), crate::media::clock(l)),
-        None => crate::media::clock(st.position),
-    };
-    let time = egui::RichText::new(time).monospace().size(12.0).color(pal.weak);
-    match (st.length.filter(|l| *l > 0.0), player.as_ref().filter(|p| p.can_seek())) {
-        (Some(l), Some(p)) => {
-            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(bottom).layout(egui::Layout::left_to_right(egui::Align::Center)));
-            let ui = &mut child;
-            let mut at = st.position.min(l);
-            ui.spacing_mut().slider_width = (ui.available_width() - 90.0).max(40.0);
-            let s = ui.add(egui::Slider::new(&mut at, 0.0..=l).show_value(false));
-            if s.drag_stopped() || (s.clicked() && !s.dragged()) {
-                p.seek(at);
-            }
-            ui.label(time);
+        if k || (space && media && aware) {
+            self.toggle_media(path);
+            return esc;
         }
-        // No bar to show: just the time, centred under the button.
-        _ => line(ui, time),
-    }
-    if st.playing {
-        ui.ctx().request_repaint_after(Duration::from_millis(200));
+        esc || space
     }
 }
 
@@ -3113,9 +3065,20 @@ fn sound_controls(ui: &mut egui::Ui, player: &mut Option<crate::media::Player>, 
 const HINTS_H: f32 = 30.0;
 
 /// Quick Look's keyboard hints, along its bottom: the keys that do something for this file.
-fn look_hints(ui: &mut egui::Ui, r: Rect, _e: &Entry) {
+fn look_hints(ui: &mut egui::Ui, r: Rect, e: &Entry, space: crate::settings::SpaceMode) {
     let pal = style::pal(ui);
-    let hints: Vec<(Vec<&str>, &str)> = vec![(vec!["←", "→"], "Browse"), (vec!["Home", "End"], "First / last"), (vec!["Esc"], "Close")];
+    let media = is_media(&e.name);
+    let mut hints: Vec<(Vec<&str>, &str)> = Vec::new();
+    if media {
+        hints.push((vec![if space == crate::settings::SpaceMode::MediaAware { "Space" } else { "K" }], "Play / pause"));
+    }
+    hints.push((vec!["←", "→"], "Browse"));
+    if media {
+        hints.push((vec!["Shift", "←", "→"], "Seek"));
+    } else {
+        hints.push((vec!["Home", "End"], "First / last"));
+    }
+    hints.push((vec!["Esc"], "Close"));
     let font = egui::FontId::proportional(11.5);
     // Lay the row out first, to centre it: (x, key cap width or None for a label, text).
     let mut parts: Vec<(f32, Option<f32>, std::sync::Arc<egui::Galley>)> = Vec::new();

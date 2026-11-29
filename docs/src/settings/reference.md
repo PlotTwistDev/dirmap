@@ -178,6 +178,11 @@ your own.
 | **Thumbnail cache size** <!-- setting:thumb_cache_mb --> | 512 MB | The most the kept thumbnails may take. When it's full, the least recently seen go first. |
 | **Previous and next go through** <!-- setting:browse_scope --> | All files | Which files the arrows in the preview pane and Quick Look (and ↑ / ↓ on the map) step through, in the file list's order: all files, files with a preview, files of the same kind as the one on show (sound files, pictures…), the same extension, or only the selected files. Also chosen from the counter beside the arrows. |
 | **Wrap around at the ends** <!-- setting:browse_wrap --> | Off | After the last file, Next goes back to the first. |
+| **Auto-Audition sounds** <!-- setting:audition_sound --> | Off | A sound starts playing as soon as it's selected (in the list, on the map or with Previous and Next), so a folder of samples can be heard one after another with the arrow keys. The sound before stops first; sounds never overlap. Also the **Auto-Audition** switch in the sound preview. |
+| **Auto-Audition videos** <!-- setting:audition_video --> | Off | The same for videos. |
+| **Auto-Audition delay** <!-- setting:audition_delay_ms --> | 150 ms | How long a file must stay selected before it plays, so holding an arrow key down plays only the file you stop on. |
+| **Preview volume** <!-- setting:preview_volume --> | Full | The volume of sounds in the preview pane, Quick Look and on map tiles, set with the volume control in the sound preview and kept from file to file and between runs. |
+| **Quick Look Spacebar Behaviour** <!-- setting:space_mode --> | Media-aware | **Media-aware**: in Quick Look, Space plays and pauses sounds and videos and closes Quick Look for other files; Escape always closes it. **Classic**: Space always closes Quick Look, and K plays and pauses. |
 | **Filmstrip** <!-- setting:video_strip --> | On | Frames from across a video under its preview; click one to play from there. |
 | **Better video pictures** <!-- setting:video_better_poster --> | On | When a video's first frame is black or a fade, shows the most telling of a few frames from across it instead. |
 | **3D and MIDI pictures** <!-- setting:rich_thumbs --> | On | Draws 3D models and MIDI files for Icons view and map tiles. The preview pane always shows them. |

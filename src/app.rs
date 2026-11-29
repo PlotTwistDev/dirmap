@@ -55,6 +55,7 @@ mod thumbs;
 mod tilepreview;
 mod tilepages;
 mod browse;
+mod soundview;
 mod dialogs;
 mod views;
 mod marquee;

@@ -71,12 +71,15 @@ After you've clicked in the list or the sidebar, unless the cursor is in a text 
 
 While Quick Look is open, from Files or from the map. The hints along its bottom show the keys for the file on show.
 
-| Input | Action |
-|---|---|
-| **← / → or ↑ / ↓** | Previous or next file, in the file list's order, without closing Quick Look. Which files they go through is chosen from the counter at the top (all files, files of the same kind, the same extension, or the selected files). |
-| **Home / End** | The first or last of those files. |
-| **F** | Fill the window (or the screen) with it, and back. |
-| **Escape** | Close Quick Look. Space closes it too. |
+| Windows and Linux | macOS | Action |
+|---|---|---|
+| **← / → or ↑ / ↓** | **← / → or ↑ / ↓** | Previous or next file, in the file list's order, without closing Quick Look. Which files they go through is chosen from the counter at the top (all files, files of the same kind, the same extension, or the selected files). |
+| **Home / End** | **Home / End** | The first or last of those files. |
+| **F** | **F** | Fill the window (or the screen) with it, and back. |
+| **Space** | **Space** | A sound or video: play or pause it. Any other file: close Quick Look. With Quick Look Spacebar Behaviour set to Classic (Settings › Previews › Playback), Space always closes it. |
+| **K** | **K** | Play or pause a sound or video (whatever Space is set to do). |
+| **Shift+← / Shift+→** | **⇧← / ⇧→** | Jump five seconds back or on in a sound or video. |
+| **Escape** | **Escape** | Close Quick Look. |
 
 ### Remote workspace
 
