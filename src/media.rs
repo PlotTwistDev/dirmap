@@ -91,6 +91,8 @@ pub(crate) enum Cmd {
     Pause,
     /// Seconds from the start (where the player can).
     Seek(f64),
+    /// Loudness, 0 (silent) to 1 (as recorded).
+    Volume(f32),
 }
 
 /// A sound playing on a thread of its own. Dropping it stops the sound.
@@ -103,12 +105,29 @@ pub struct Player {
 impl Player {
     /// Start playing a file.
     pub fn start(path: &Path) -> Player {
+        Player::start_at(path, 1.0)
+    }
+
+    /// Start playing a file at a volume (0 to 1).
+    pub fn start_at(path: &Path, volume: f32) -> Player {
         let (tx, rx) = mpsc::channel();
         let state = Arc::new(Mutex::new(PlayState::default()));
         let (p, s) = (path.to_path_buf(), state.clone());
         let _ = std::thread::Builder::new().name("dirmap-play".into()).spawn(move || imp::play(&p, &rx, &s));
+        // The volume first, so the sound never starts loud.
+        let _ = tx.send(Cmd::Volume(volume));
         let _ = tx.send(Cmd::Play);
         Player { tx, state, path: path.to_path_buf() }
+    }
+
+    pub fn set_volume(&self, volume: f32) {
+        let _ = self.tx.send(Cmd::Volume(volume.clamp(0.0, 1.0)));
+    }
+
+    /// Stop: back to the start, paused.
+    pub fn stop(&self) {
+        let _ = self.tx.send(Cmd::Pause);
+        let _ = self.tx.send(Cmd::Seek(0.0));
     }
 
     pub fn state(&self) -> PlayState {
@@ -295,6 +314,9 @@ mod imp {
                     let ms = (t * 1000.0) as u64;
                     let _ = if playing { mci(&format!("play {alias} from {ms}")) } else { mci(&format!("seek {alias} to {ms}")) };
                 }
+                Ok(Cmd::Volume(v)) => {
+                    let _ = mci(&format!("setaudio {alias} volume to {}", (v.clamp(0.0, 1.0) * 1000.0) as u32));
+                }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
@@ -427,16 +449,23 @@ mod imp {
     }
 
     /// A player program, and its arguments before the file (starting `at` seconds in where it can).
-    fn player(at: f64) -> Option<(PathBuf, Vec<String>, bool)> {
+    /// A player program, and its arguments before the file (starting `at` seconds in where it
+    /// can, at `volume` from 0 to 1 where it can).
+    fn player(at: f64, volume: f32) -> Option<(PathBuf, Vec<String>, bool)> {
         if cfg!(target_os = "macos") {
-            return Some((PathBuf::from("/usr/bin/afplay"), Vec::new(), false));
+            return Some((PathBuf::from("/usr/bin/afplay"), vec!["-v".into(), format!("{volume:.2}")], false));
         }
         if let Some(p) = find("ffplay") {
-            return Some((p, vec!["-nodisp".into(), "-autoexit".into(), "-loglevel".into(), "quiet".into(), "-ss".into(), format!("{at:.2}")], true));
+            let vol = (volume.clamp(0.0, 1.0) * 100.0).round() as u32;
+            return Some((p, vec!["-nodisp".into(), "-autoexit".into(), "-loglevel".into(), "quiet".into(), "-volume".into(), vol.to_string(), "-ss".into(), format!("{at:.2}")], true));
         }
         for prog in ["gst-play-1.0", "paplay", "aplay"] {
             if let Some(p) = find(prog) {
-                let args = if prog == "gst-play-1.0" { vec!["--quiet".into(), "--no-interactive".into()] } else { Vec::new() };
+                let args = match prog {
+                    "gst-play-1.0" => vec!["--quiet".into(), "--no-interactive".into(), format!("--volume={volume:.2}")],
+                    "paplay" => vec![format!("--volume={}", (volume.clamp(0.0, 1.0) * 65536.0) as u32)],
+                    _ => Vec::new(),
+                };
                 return Some((p, args, false));
             }
         }
@@ -463,13 +492,14 @@ mod imp {
         // Position: where the current run started, plus time spent playing.
         let mut base = 0.0;
         let mut since: Option<Instant> = None;
-        let start_at = |at: f64, child: &mut Option<Child>| -> Result<bool, String> {
+        let mut volume = 1.0f32;
+        let start_at = |at: f64, volume: f32, child: &mut Option<Child>| -> Result<bool, String> {
             if let Some(mut c) = child.take() {
                 signal(&c, libc::SIGCONT);
                 let _ = c.kill();
                 let _ = c.wait();
             }
-            let Some((prog, args, seeks)) = player(at) else {
+            let Some((prog, args, seeks)) = player(at, volume) else {
                 return Err("No sound player is installed (ffplay, gst-play-1.0, paplay or aplay).".into());
             };
             let mut cmd = Command::new(prog);
@@ -487,7 +517,7 @@ mod imp {
                         since = Some(Instant::now());
                     } else if child.is_none() {
                         base = 0.0;
-                        match start_at(0.0, &mut child) {
+                        match start_at(0.0, volume, &mut child) {
                             Ok(s) => {
                                 can_seek = s;
                                 since = Some(Instant::now());
@@ -504,9 +534,29 @@ mod imp {
                         base += since.take().map_or(0.0, |t| t.elapsed().as_secs_f64());
                     }
                 }
+                // The player is started again where it is, at the new volume (players are
+                // given their volume when they start).
+                Ok(Cmd::Volume(v)) => {
+                    let changed = (v - volume).abs() > 0.005;
+                    volume = v;
+                    if changed && can_seek && child.is_some() {
+                        let at = base + since.map_or(0.0, |t| t.elapsed().as_secs_f64());
+                        let was_paused = paused;
+                        if start_at(at, volume, &mut child).is_ok() {
+                            base = at;
+                            since = Some(Instant::now());
+                            paused = false;
+                            if was_paused && let Some(c) = &child {
+                                signal(c, libc::SIGSTOP);
+                                paused = true;
+                                since = None;
+                            }
+                        }
+                    }
+                }
                 Ok(Cmd::Seek(t)) if can_seek => {
                     let was_paused = paused || child.is_none();
-                    if start_at(t, &mut child).is_ok() {
+                    if start_at(t, volume, &mut child).is_ok() {
                         base = t;
                         since = Some(Instant::now());
                         paused = false;

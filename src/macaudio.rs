@@ -147,6 +147,9 @@ pub fn play(path: &Path, rx: &mpsc::Receiver<crate::media::Cmd>, state: &Mutex<c
                     Ok(Cmd::Seek(t)) => {
                         send!(Id; player, "setCurrentTime:", t.max(0.0) => f64);
                     }
+                    Ok(Cmd::Volume(v)) => {
+                        send!(Id; player, "setVolume:", v.clamp(0.0, 1.0) => f32);
+                    }
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }

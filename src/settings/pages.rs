@@ -876,6 +876,29 @@ pub fn previews(ui: &mut egui::Ui, cx: &mut PageCx) {
         kit::toggle_row(ui, "Wrap around at the ends", Some("After the last file, Next goes back to the first, and Previous from the first goes to the last."), &mut d.browse_wrap);
     });
 
+    kit::section(ui, Icon::Wave, "Playback", f.of("playback"), |ui| {
+        kit::toggle_row(ui, "Auto-Audition sounds", Some("A sound starts playing as soon as you select it, so you can go through a folder of samples with the arrow keys and hear each one. The one before stops first; sounds never play over each other. Also on the switch in the sound preview."), &mut d.audition_sound);
+        kit::toggle_row(ui, "Auto-Audition videos", Some("The same for videos: a video plays as soon as you select it."), &mut d.audition_video);
+        ui.add_enabled_ui(d.audition_sound || d.audition_video, |ui| {
+            SliderRow {
+                label: "Auto-Audition delay",
+                desc: Some("How long a file must stay selected before it plays, so holding an arrow key down only plays the file you stop on."),
+                value: &mut d.audition_delay_ms,
+                range: 0.0..=1000.0,
+                default: def.audition_delay_ms,
+                scale: (|v| v as f64, |v| v as f32),
+                suffix: " ms",
+                decimals: 0,
+                logarithmic: false,
+            }
+            .show(ui);
+        });
+        kit::divider(ui);
+        kit::row(ui, "Quick Look Spacebar Behaviour", Some("Media-aware: in Quick Look, Space plays and pauses sounds and videos, and closes Quick Look for other files; Escape always closes it. Classic file browser: Space always closes Quick Look, and K plays and pauses."), |ui| {
+            kit::segmented(ui, &mut d.space_mode, &[(super::SpaceMode::MediaAware, "Media-aware"), (super::SpaceMode::Classic, "Classic")], false);
+        });
+    });
+
     kit::section(ui, Icon::File, "Videos", f.of("videos"), |ui| {
         kit::toggle_row(ui, "Filmstrip", Some("Under a video's preview, frames from across it; click one to play from there. Needs a system that can play videos here (on Linux, ffmpeg)."), &mut d.video_strip);
         kit::toggle_row(ui, "Better video pictures", Some("When a video's first frame is black or a fade, look at a few frames from across it and show the most telling one instead, in the preview and in Icons view."), &mut d.video_better_poster);
