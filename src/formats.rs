@@ -74,6 +74,8 @@ pub enum Category {
     /// AI model files (GGUF, safetensors, ONNX, Core ML): details, metadata and tensors, without
     /// loading the weights.
     AiModel,
+    /// USD scenes in a package or binary (.usdz, .usdc): the package's files and its scene tree.
+    Scene,
 }
 
 /// One format.
@@ -154,6 +156,7 @@ impl Format {
                 Category::Music => ("SFZ: a key map of which samples play on which keys and velocities, marking missing samples. Scala: each degree against equal steps. AHAP: intensity and sharpness over time. Each with a table and its text", "Filescape"),
                 Category::Program => ("What it's built for (processor, system and minimum version), the libraries it uses, its sections and signature; for WebAssembly, its imports and exports; for an .asar archive, its files. Nothing in it is run", "Filescape"),
                 Category::AiModel => ("The model's details and metadata, the types its weights are stored as, and every tensor in a tree by name; for ONNX and Core ML, the inputs, outputs and operations used. The weights aren't loaded", "Filescape"),
+                Category::Scene => ("A USDZ package's files, and its scene as a tree of prims when its first layer is text; a binary USD file's version", "Filescape"),
                 Category::Texture => ("The largest picture (first mipmap level, face and layer), with its compression, size, mipmaps and faces", "Filescape (texture2ddecoder for compressed textures)"),
                 Category::Numbers => ("A chart of the numbers (a line for a series, a heat map for a grid) with their range and mean, and a list of the file's arrays or variables. Python objects are never unpickled", "Filescape"),
                 Category::Map => ("The shapes, tracks and places drawn (no map behind them), with distance, climb and times for tracks", "Filescape"),
@@ -300,7 +303,7 @@ pub static FORMATS: &[Format] = &[
             "txt", "rst", "log", "json", "jsonl", "xml", "yaml", "yml", "toml", "ini", "cfg", "conf", "rs", "py", "js", "mjs", "ts",
             "tsx", "jsx", "c", "h", "cpp", "hpp", "cc", "cs", "java", "kt", "go", "rb", "php", "swift", "m", "mm", "sh", "bash", "zsh", "fish", "ps1",
             "psm1", "bat", "cmd", "lua", "sql", "html", "htm", "css", "scss", "less", "vue", "svelte", "vex", "mel",
-            "nk", "usda", "mtl", "gitignore", "dockerfile", "makefile", "cmake", "gradle", "properties", "env", "srt", "vtt", "tex", "bib",
+            "nk", "usda", "mtlx", "rematerial", "rematerialdefinition", "mtl", "gitignore", "dockerfile", "makefile", "cmake", "gradle", "properties", "env", "srt", "vtt", "tex", "bib",
             "r", "jl", "dart", "zig", "nim", "ex", "exs", "erl", "hs", "ml", "clj", "scala", "pl", "pm", "tcl", "diff", "patch", "lock",
         ],
     },
@@ -360,6 +363,7 @@ pub static FORMATS: &[Format] = &[
     Format { id: "program", name: "Program or library (Mac, Linux, Windows DLL)", category: Category::Program, exts: &["dylib", "so", "dll", "sys", "ocx", "cpl", "drv", "efi", "ko", "node", "elf", "axf", "o"] },
     Format { id: "wasm", name: "WebAssembly module", category: Category::Program, exts: &["wasm"] },
     Format { id: "asar", name: "Electron app archive", category: Category::Program, exts: &["asar"] },
+    Format { id: "usd", name: "USD scene (package or binary)", category: Category::Scene, exts: &["usdz", "usdc", "usd"] },
     Format { id: "gguf", name: "GGUF model", category: Category::AiModel, exts: &["gguf"] },
     Format { id: "safetensors", name: "safetensors weights", category: Category::AiModel, exts: &["safetensors"] },
     Format { id: "onnx", name: "ONNX model", category: Category::AiModel, exts: &["onnx"] },

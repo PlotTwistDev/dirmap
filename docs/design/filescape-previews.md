@@ -232,3 +232,4 @@ GPX, KML outlines); DICOM and FITS; disk images read-only; email (eml, mbox, vcf
 | Textures (DDS, KTX, KTX2, ASTC, PVR), .icns, asset catalogs (step 7) | next PR | In review |
 | SFZ key maps, Scala tunings, AHAP haptics, .aupreset, more sound types (step 8) | next PR | In review |
 | Programs (Mach-O, ELF, PE, WebAssembly, .asar) and AI model files (GGUF, safetensors, ONNX, Core ML) (step 9) | next PR | In review |
+| USD scenes (.usda, .usdz), MaterialX graphs, RealityKit .rematerial facts (step 10) | next PR | In review |

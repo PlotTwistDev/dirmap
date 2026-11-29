@@ -101,6 +101,7 @@ mod lutfile;
 mod music;
 mod modelfile;
 mod program;
+mod scene;
 mod numbers;
 mod texture;
 mod sequences;

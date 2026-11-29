@@ -55,6 +55,20 @@ Not released yet.
   ONNX and Core ML models (`.onnx`, `.mlmodel`, `.mlpackage`) show their inputs and outputs and
   count the operations they use. The weights are never loaded.
 
+### Scenes and materials
+
+- USD scenes (`.usda`, and text `.usd`) open as a **Tree** of their prims, from the top of the
+  scene down, with each prim's type and properties, variant sets, and the files the scene uses
+  (marked when missing). The details give the default prim, up axis, units, frames, how many
+  prims of each type and how many materials. The text is a click away.
+- USDZ packages list their files, and show their scene when it's stored as text. Binary USD
+  files are named with their version but not read yet.
+- MaterialX documents (`.mtlx`) show each material traced back through its shader to the nodes
+  and textures that feed it, with node graphs and node definitions, and the textures it uses
+  marked when missing. Includes aren't followed and nothing is compiled.
+- RealityKit materials (`.rematerial`) open as a tree, and the details say which definition they
+  build on and how many constants, colours and textures they set.
+
 ## Version 0.3.0
 
 Released 28 November 2026.

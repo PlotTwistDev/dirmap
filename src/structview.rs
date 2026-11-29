@@ -91,7 +91,7 @@ pub fn wants_tree(name: &str, head: &[u8]) -> bool {
         return true;
     }
     let ext = n.rsplit('.').next().unwrap_or("");
-    matches!(ext, "plist" | "stringsdict" | "json" | "xml" | "entitlements" | "xcprivacy" | "mobileconfig" | "geojson" | "jsonc" | "webmanifest" | "aupreset")
+    matches!(ext, "plist" | "stringsdict" | "json" | "xml" | "entitlements" | "xcprivacy" | "mobileconfig" | "geojson" | "jsonc" | "webmanifest" | "aupreset" | "rematerial" | "rematerialdefinition")
 }
 
 /// Whether a file of this name is an Apple strings table, shown as a table.
@@ -149,6 +149,9 @@ pub fn parse(name: &str, b: &[u8]) -> Result<Tree, String> {
     let depth = depth_of(&root);
     facts.push(("Deepest nesting", depth.to_string()));
     preset_facts(&root, &mut facts);
+    if name.to_ascii_lowercase().contains(".rematerial") {
+        rematerial_facts(&root, &mut facts);
+    }
     Ok(Tree { root, entries: budget.used, dropped: budget.dropped, facts, compact: false })
 }
 
@@ -197,6 +200,32 @@ impl Tree {
 }
 
 /// An Audio Unit preset (.aupreset): which plug-in it's for, from its four-letter codes.
+/// A RealityKit material (.rematerial, .rematerialdefinition): its name, the definition it
+/// builds on, and how many constants, textures and buffers it sets.
+fn rematerial_facts(root: &Node, facts: &mut Vec<(&'static str, String)>) {
+    let get = |n: &Node, k: &str| n.children.iter().find(|c| c.key == k).cloned();
+    if let Some(n) = get(root, "Name") {
+        facts.push(("Material", n.value.clone()));
+    }
+    if let Some(d) = get(root, "MaterialDefinition").or_else(|| get(root, "OverrideMaterial")) {
+        facts.push(("Built on", d.value.clone()));
+    }
+    if let Some(p) = get(root, "Parameters") {
+        for (k, label) in [("Constants", "Constants"), ("Textures", "Textures"), ("Buffers", "Buffers")] {
+            if let Some(g) = get(&p, k) {
+                facts.push((label, g.children.len().to_string()));
+            }
+        }
+        let colours = get(&p, "Constants").map_or(0, |c| c.children.iter().filter(|v| v.key.to_ascii_lowercase().contains("color") || v.key.to_ascii_lowercase().contains("tint")).count());
+        if colours > 0 {
+            facts.push(("Colours", colours.to_string()));
+        }
+    }
+    if let Some(t) = get(root, "Techniques") {
+        facts.push(("Techniques", t.children.len().to_string()));
+    }
+}
+
 fn preset_facts(root: &Node, facts: &mut Vec<(&'static str, String)>) {
     let get = |k: &str| root.children.iter().find(|c| c.key == k);
     let code = |k: &str| {
@@ -606,6 +635,17 @@ mod tests {
         let book = parse_strings(&b).unwrap();
         assert_eq!(book.sheets.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), vec!["en", "fr"]);
         assert_eq!(book.sheets[1].rows[0][1], "Bonjour");
+    }
+
+    #[test]
+    fn realitykit_materials_say_what_they_set() {
+        let j = br#"{"Name": "throttleGhosted", "MaterialDefinition": "engine:pbr.rematerialdefinition", "Parameters": {"Constants": {"baseColorTint": "[0.5, 0.5, 0.5, 1.0, displayp3]", "roughnessScale": "1.0"}, "Textures": {"t0": "a"}}}"#;
+        let t = parse("throttleGhosted.rematerial", j).unwrap();
+        let f = |k: &str| t.facts.iter().find(|f| f.0 == k).map(|f| f.1.clone());
+        assert_eq!(f("Built on").as_deref(), Some("engine:pbr.rematerialdefinition"));
+        assert_eq!(f("Constants").as_deref(), Some("2"));
+        assert_eq!(f("Textures").as_deref(), Some("1"));
+        assert_eq!(f("Colours").as_deref(), Some("1"));
     }
 
     #[test]

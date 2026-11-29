@@ -339,7 +339,7 @@ pub(super) enum Kind {
     Texture,
     /// Instruments, tunings and haptics: a key map or chart.
     Music,
-    /// Programs, libraries and AI model files: their parts as a tree.
+    /// Programs, libraries, AI model files and USD packages: their parts as a tree.
     Program,
     DiskImage,
     /// Video, sound or PDF: a picture or sound from the system.
@@ -379,7 +379,7 @@ pub(super) fn kind_for(f: &crate::formats::Format) -> Kind {
         C::Numbers => Kind::Numbers,
         C::Texture => Kind::Texture,
         C::Music => Kind::Music,
-        C::Program | C::AiModel => Kind::Program,
+        C::Program | C::AiModel | C::Scene => Kind::Program,
         C::DiskImage => Kind::DiskImage,
         C::Database => Kind::Database,
         C::Model => Kind::Model,
@@ -839,6 +839,12 @@ fn load(path: &Path, kind: Kind, size: u64) -> Content {
 /// A program's, library's or model file's parts as a tree; an .asar archive's files as a listing.
 fn program_tree(path: &Path, size: u64) -> Content {
     let name = path.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    if [".usdz", ".usdc", ".usd"].iter().any(|x| name.ends_with(x)) {
+        return match crate::scene::read(path) {
+            Ok(t) => Content::Tree { tree: Arc::new(t), text: None },
+            Err(e) => Content::Error(e),
+        };
+    }
     let model = [".gguf", ".safetensors", ".onnx", ".mlmodel"].iter().any(|x| name.ends_with(x));
     if model {
         return match crate::modelfile::read(path) {
@@ -2341,6 +2347,16 @@ fn is_binary_plist(path: &Path) -> bool {
 fn as_tree(path: &Path, size: u64, loaded: Content) -> Content {
     let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let binary = matches!(loaded, Content::Binary);
+    // A USD scene or MaterialX document: its prims or materials as a tree, the text a click away.
+    if crate::scene::claims(&name) && !binary && !matches!(loaded, Content::Text { truncated: true, .. }) {
+        return match crate::scene::read(path) {
+            Ok(tree) => match loaded {
+                Content::Text { text, truncated, colours, .. } => Content::Tree { tree: Arc::new(tree), text: Some((text, truncated, colours)) },
+                c => c,
+            },
+            Err(_) => loaded,
+        };
+    }
     if size > crate::structview::MAX_FILE || !(binary || crate::structview::wants_tree(&name, b"")) || matches!(loaded, Content::Text { truncated: true, .. }) {
         return loaded;
     }
@@ -2382,17 +2398,20 @@ fn tree_view(ui: &mut egui::Ui, path: &Path, tree: &crate::structview::Tree, siz
                 .on_hover_text(if n.value.len() > 80 || more { n.value.as_str() } else { "" });
         });
     }
-    fn node(ui: &mut egui::Ui, n: &Node, id: egui::Id, depth: usize, open: usize, compact: bool, pal: &style::Pal) {
+    fn node(ui: &mut egui::Ui, n: &Node, id: egui::Id, depth: usize, open: usize, compact: bool, chain: bool, pal: &style::Pal) {
         if n.children.is_empty() {
             row(ui, n, pal);
             return;
         }
-        // A program's or model's short lists (its libraries, inputs) open; long ones stay folded.
+        // A program's, model's or scene's short lists (its libraries, inputs) open, and so does
+        // the first group at each level down (the scene's top prim, a material's shader and what
+        // feeds it); long ones stay folded.
         let short = compact && depth == 1 && n.children.len() <= 12 && n.children.iter().all(|c| c.children.is_empty());
-        let st = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, depth < open || short);
+        let st = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, depth < open || short || (compact && chain && depth <= 6));
+        let first = n.children.iter().position(|c| !c.children.is_empty());
         st.show_header(ui, |ui| row(ui, n, pal)).body(|ui| {
             for (i, c) in n.children.iter().take(MAX_SHOWN).enumerate() {
-                node(ui, c, id.with(i), depth + 1, open, compact, pal);
+                node(ui, c, id.with(i), depth + 1, open, compact, chain && first == Some(i), pal);
             }
             if n.children.len() > MAX_SHOWN {
                 ui.weak(format!("{} more not shown", n.children.len() - MAX_SHOWN));
@@ -2406,7 +2425,7 @@ fn tree_view(ui: &mut egui::Ui, path: &Path, tree: &crate::structview::Tree, siz
             let id = egui::Id::new(("look-tree", path));
             // A small file opens fully; a large one a level at a time.
             let open = if tree.entries <= 300 && !tree.compact { usize::MAX } else { 1 };
-            node(ui, &tree.root, id, 0, open, tree.compact, &pal);
+            node(ui, &tree.root, id, 0, open, tree.compact, true, &pal);
             if tree.dropped > 0 {
                 ui.weak(format!("{} more entries not read", tree.dropped));
             }
