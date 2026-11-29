@@ -85,6 +85,8 @@ impl Format {
         match self.id {
             "markdown" => ("Formatted text, with the source a click away", "Filescape"),
             "text" => ("The text, in syntax colours for code (about 200 languages)", "Filescape (syntect, two-face)"),
+            "shader" => ("The source in syntax colours, and what it is: language, stage, parameters, includes, what it needs to run and whether it runs on its own (never compiled or run)", "Filescape (syntect, two-face)"),
+            "shaderbin" => ("What its header says: kind, version, entry points and functions. Never run", "Filescape"),
             "aep" => ("The version that saved it, its compositions and the footage files it uses, marking any missing", "craft-aep"),
             "cad" => ("DWG: the drawing (lines, curves and blocks; text isn't drawn). STEP and IGES: the program that made it, units, author and parts (not drawn)", "Filescape (craft-dwg with acadrust for DWG)"),
             "paint" => ("The picture the app saved inside the file, with its size, colours and layers", "Filescape"),
@@ -198,11 +200,15 @@ pub static FORMATS: &[Format] = &[
         exts: &[
             "txt", "rst", "log", "json", "jsonl", "xml", "yaml", "yml", "toml", "ini", "cfg", "conf", "rs", "py", "js", "mjs", "ts",
             "tsx", "jsx", "c", "h", "cpp", "hpp", "cc", "cs", "java", "kt", "go", "rb", "php", "swift", "m", "mm", "sh", "bash", "zsh", "fish", "ps1",
-            "psm1", "bat", "cmd", "lua", "sql", "html", "htm", "css", "scss", "less", "vue", "svelte", "glsl", "hlsl", "wgsl", "osl", "vex", "mel",
+            "psm1", "bat", "cmd", "lua", "sql", "html", "htm", "css", "scss", "less", "vue", "svelte", "vex", "mel",
             "nk", "usda", "mtl", "gitignore", "dockerfile", "makefile", "cmake", "gradle", "properties", "env", "srt", "vtt", "tex", "bib",
             "r", "jl", "dart", "zig", "nim", "ex", "exs", "erl", "hs", "ml", "clj", "scala", "pl", "pm", "tcl", "diff", "patch", "lock",
         ],
     },
+    // Shader source: shown as text, with what Filescape reads from it (crate::shader).
+    Format { id: "shader", name: "Shader source (GLSL, WGSL, HLSL, Metal, OSL, MDL and more)", category: Category::Text, exts: crate::shader::TEXT_EXTS },
+    // Compiled shaders: described from their headers, never run.
+    Format { id: "shaderbin", name: "Compiled shader (SPIR-V, Metal library, DirectX bytecode)", category: Category::Document, exts: crate::shader::COMPILED_EXTS },
     Format {
         id: "video",
         name: "Video",

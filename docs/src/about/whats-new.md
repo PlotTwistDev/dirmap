@@ -4,6 +4,17 @@
 
 Released 28 November 2026.
 
+### Shaders
+
+- Shader files have their own preview: a **Shader** tab says which language and stage a shader is
+  (GLSL, WGSL, HLSL, Metal, OSL, MDL and more), whether it could run on its own or needs a mesh,
+  pictures, its app or missing files, the parameters it takes, what it includes and what it
+  probably does, marking guesses as guesses. **Source** shows it in syntax colours, now for HLSL,
+  Metal and OSL too. Compiled shaders (SPIR-V, Metal libraries, DirectX bytecode) show what their
+  header says. Nothing is compiled or run. See [Previews](../views/file-manager.md).
+- Map tiles of shaders show their language and stage, and Ask AI suggests shader questions
+  (**What does this shader do?**, **Is it self-contained?**) with what Filescape read from it.
+
 ### Page through documents on the map
 
 - A PDF's tile on the treemap now has its own page arrows and counter: point at it (or select it)
