@@ -1,8 +1,133 @@
 # What's new
 
-## Next version
+## Version 0.4.0
 
-Not released yet.
+Released 29 November 2026.
+
+### A Windows installer
+
+- Windows has an installer, `Filescape-windows-setup.exe`. It installs Filescape just for you, with
+  no administrator password, adds it to the Start menu and removes it from **Settings > Apps**;
+  running a newer setup replaces the old version in place. `/ALLUSERS` installs it for everyone.
+  The zip is still there as a portable copy that runs from any folder. See
+  [Installation and first launch](../getting-started/installation.md).
+
+### Previous and next file in every preview
+
+- Quick Look and the preview pane, in Files and Storage Analysis, have **◀** and **▶** with a
+  counter such as **24 of 430 files**, to go through a folder one file at a time. Click the counter
+  to go through all files, files with a preview, the same kind, the same extension or only the
+  selected files. A picture's zoom and a 3D model's angle carry over. Quick Look opened from the
+  map now steps through files too. See
+  [Previous and next file](../views/file-manager.md#previous-and-next-file).
+
+### Auditioning sounds
+
+- A new sound preview: the waveform with loop regions and cue points, elapsed and total time,
+  transport buttons and a volume that's remembered.
+- **Auto-Audition** (off until you turn it on) plays each sound as it's selected, so you can go
+  down a folder of samples with the arrow keys; videos can do the same. Only the file you stop on
+  plays, and sounds only in the cloud are never played.
+- **When a sound ends**: **Play All**, **Loop Folder** or **Shuffle**. Numbered sound sets can be
+  opened up and auditioned one by one.
+- In Quick Look, **Space** or **K** plays and pauses a sound or video, and **Shift+←**/**→** jump
+  five seconds. See [Auditioning sounds](../views/file-manager.md#auditioning-sounds).
+- Sounds and videos play on their own treemap tiles, and **Follow Selection** pans the map to the
+  file you step to. See
+  [Playing sounds and videos on a tile](../views/treemap.md#playing-sounds-and-videos-on-a-tile).
+
+### The map keeps your place
+
+- When the window or a pane changes size, the treemap keeps the item you were looking at in the
+  same place instead of showing an unrelated part of the new layout, and Back and Forward find
+  it again. **Lock Focus** pins an item so it stays in view whenever the map changes shape. See
+  [Lock Focus and the focus actions](../views/treemap-navigation.md#lock-focus-and-the-focus-actions).
+
+### Select with a box
+
+- Drag a box from empty space in the Files list, icon grid or columns to select the items it
+  touches. **Shift** adds to the selection, **Ctrl** (**⌘** on a Mac) flips items in or out, and
+  **Escape** puts the old selection back.
+
+### Swift modules
+
+- `.swiftmodule` folders and `.swiftinterface` files show their platform, deployment target,
+  architectures and Swift version, with the API as a searchable outline or as the interface in
+  Swift colours. A prebuilt module in Xcode's toolchain finds the SDK interface it came from.
+
+### Files known by what's inside
+
+- A file whose name says one thing and whose contents say another is now previewed as what it
+  really is. On a Mac, `.exs` files are often Logic sampler instruments rather than Elixir code,
+  `.mts` files TypeScript rather than video, `.hdr` files XML rather than HDR pictures and `.tex`
+  files RealityKit textures (TIFF pictures) rather than LaTeX.
+- Text files with names Filescape doesn't know (property lists, `.strings` tables, `.tbd` stubs,
+  `.pyi` and shader files) now show their first lines on map tiles too, not just in the preview pane.
+- Files nothing can read show their **Bytes** in the preview pane and Quick Look: the first 64 KB as
+  offsets, hexadecimal and characters, with **Text inside** listing the readable text found in them.
+  See [Quick Look and the preview pane](../views/file-manager.md#quick-look-and-the-preview-pane).
+
+### Web fonts
+
+- WOFF and WOFF2 web fonts (`.woff`, `.woff2`) now show a specimen like any other font, in the
+  preview, Icons view and on map tiles. The details say how small the web font is packed compared
+  with the font inside it.
+
+### Colour LUTs
+
+- Colour look-up tables now preview like Apple's `.scube` colour cubes: a test picture before and
+  after, slices through the cube, and **Export as .cube**. Read: Adobe and DaVinci Resolve `.cube`
+  (3D and 1D), Autodesk `.3dl`, Sony Imageworks `.spi1d` and `.spi3d`, Cinespace `.csp`, the
+  16-bit `.3dlut` cubes that camera makers' log-to-video conversions ship as, and Apple's
+  compressed `.zcube` cubes. The details give the format, size, precision and input and output
+  ranges. A 1D LUT is shown as the cube it makes.
+
+### Property lists, JSON and strings tables
+
+- Property lists (XML and binary), `.stringsdict` files, JSON and XML now open as a **Tree** of keys
+  and values to fold open, with **Text** a click away. Binary property lists, which showed nothing
+  before, also show their keys and values on map tiles.
+- Apple strings tables (`.strings`) show as a table of keys and translations, and `.loctable` files,
+  which hold every language at once, as a table per language.
+
+### Colour profiles and palettes
+
+- ICC colour profiles (`.icc`, `.icm`) show their gamut: the profile's primaries drawn over the
+  colours the eye can see, beside sRGB's for comparison, with its tone curves underneath. The
+  details give the profile's name, kind, white point, how much larger or smaller than sRGB it is,
+  its curve and version. Profiles built only from lookup tables (most printer profiles) show their
+  details and curves.
+- Colour palettes show their swatches, one to a row with the colour's name and value; click a row
+  to copy its hex value. Map tiles show the swatches as a grid. Read: Mac colour lists (`.clr`),
+  Adobe Swatch Exchange (`.ase`), Photoshop swatches (`.aco`) and colour tables (`.act`), GIMP
+  palettes (`.gpl`) and Xcode colour themes (`.xccolortheme`). CMYK and Lab swatches are shown
+  converted to screen colours, without a colour profile, so they are close rather than exact.
+
+### Shaders
+
+- Shader files have their own preview: a **Shader** tab says which language and stage a shader is
+  (GLSL, WGSL, HLSL, Metal, OSL, MDL and more), whether it could run on its own or needs a mesh,
+  pictures, its app or missing files, the parameters it takes, what it includes and what it
+  probably does, marking guesses as guesses. **Source** shows it in syntax colours, now for HLSL,
+  Metal and OSL too. Compiled shaders (SPIR-V, Metal libraries, DirectX bytecode) show what their
+  header says. Nothing is compiled or run. See [Previews](../views/file-manager.md).
+- Map tiles of shaders show their language and stage, and Ask AI suggests shader questions
+  (**What does this shader do?**, **Is it self-contained?**) with what Filescape read from it.
+
+### Page through documents on the map
+
+- A PDF's tile on the treemap now has its own page arrows and counter: point at it (or select it)
+  and click **‹** **›**, press **←** **→**, hold **Shift** and turn the wheel, or click the counter
+  to type a page. Each tile keeps its own page, so several documents can be compared side by side,
+  and the pages stay put while you zoom, pan, resize or switch between Files and Storage
+  Analysis. Pages are drawn at the size the tile is shown, sharp enough to read when you zoom in.
+  See [Turning pages on a tile](../views/treemap.md#turning-pages-on-a-tile).
+- Pages turn on the tiles of multi-page TIFFs and comic books (`.cbz`, which now show their
+  first page on tiles and in Icons view too), and sheets and slides turn on spreadsheet and
+  presentation tiles, shown as text.
+- A document tile's **⋯** menu shows its page in the preview pane, keeps the tile and the pane
+  in step if you like (off by default, so they can show different pages), goes back to the first
+  page, opens the file or Quick Looks it at that page.
 
 ### Colour cubes
 
@@ -103,80 +228,6 @@ Not released yet.
 ## Version 0.3.0
 
 Released 28 November 2026.
-
-### Files known by what's inside
-
-- A file whose name says one thing and whose contents say another is now previewed as what it
-  really is. On a Mac, `.exs` files are often Logic sampler instruments rather than Elixir code,
-  `.mts` files TypeScript rather than video, `.hdr` files XML rather than HDR pictures and `.tex`
-  files RealityKit textures (TIFF pictures) rather than LaTeX.
-- Text files with names Filescape doesn't know (property lists, `.strings` tables, `.tbd` stubs,
-  `.pyi` and shader files) now show their first lines on map tiles too, not just in the preview pane.
-- Files nothing can read show their **Bytes** in the preview pane and Quick Look: the first 64 KB as
-  offsets, hexadecimal and characters, with **Text inside** listing the readable text found in them.
-  See [Quick Look and the preview pane](../views/file-manager.md#quick-look-and-the-preview-pane).
-
-### Web fonts
-
-- WOFF and WOFF2 web fonts (`.woff`, `.woff2`) now show a specimen like any other font, in the
-  preview, Icons view and on map tiles. The details say how small the web font is packed compared
-  with the font inside it.
-
-### Colour LUTs
-
-- Colour look-up tables now preview like Apple's `.scube` colour cubes: a test picture before and
-  after, slices through the cube, and **Export as .cube**. Read: Adobe and DaVinci Resolve `.cube`
-  (3D and 1D), Autodesk `.3dl`, Sony Imageworks `.spi1d` and `.spi3d`, Cinespace `.csp`, the
-  16-bit `.3dlut` cubes that camera makers' log-to-video conversions ship as, and Apple's
-  compressed `.zcube` cubes. The details give the format, size, precision and input and output
-  ranges. A 1D LUT is shown as the cube it makes.
-
-### Property lists, JSON and strings tables
-
-- Property lists (XML and binary), `.stringsdict` files, JSON and XML now open as a **Tree** of keys
-  and values to fold open, with **Text** a click away. Binary property lists, which showed nothing
-  before, also show their keys and values on map tiles.
-- Apple strings tables (`.strings`) show as a table of keys and translations, and `.loctable` files,
-  which hold every language at once, as a table per language.
-
-### Colour profiles and palettes
-
-- ICC colour profiles (`.icc`, `.icm`) show their gamut: the profile's primaries drawn over the
-  colours the eye can see, beside sRGB's for comparison, with its tone curves underneath. The
-  details give the profile's name, kind, white point, how much larger or smaller than sRGB it is,
-  its curve and version. Profiles built only from lookup tables (most printer profiles) show their
-  details and curves.
-- Colour palettes show their swatches, one to a row with the colour's name and value; click a row
-  to copy its hex value. Map tiles show the swatches as a grid. Read: Mac colour lists (`.clr`),
-  Adobe Swatch Exchange (`.ase`), Photoshop swatches (`.aco`) and colour tables (`.act`), GIMP
-  palettes (`.gpl`) and Xcode colour themes (`.xccolortheme`). CMYK and Lab swatches are shown
-  converted to screen colours, without a colour profile, so they are close rather than exact.
-
-### Shaders
-
-- Shader files have their own preview: a **Shader** tab says which language and stage a shader is
-  (GLSL, WGSL, HLSL, Metal, OSL, MDL and more), whether it could run on its own or needs a mesh,
-  pictures, its app or missing files, the parameters it takes, what it includes and what it
-  probably does, marking guesses as guesses. **Source** shows it in syntax colours, now for HLSL,
-  Metal and OSL too. Compiled shaders (SPIR-V, Metal libraries, DirectX bytecode) show what their
-  header says. Nothing is compiled or run. See [Previews](../views/file-manager.md).
-- Map tiles of shaders show their language and stage, and Ask AI suggests shader questions
-  (**What does this shader do?**, **Is it self-contained?**) with what Filescape read from it.
-
-### Page through documents on the map
-
-- A PDF's tile on the treemap now has its own page arrows and counter: point at it (or select it)
-  and click **‹** **›**, press **←** **→**, hold **Shift** and turn the wheel, or click the counter
-  to type a page. Each tile keeps its own page, so several documents can be compared side by side,
-  and the pages stay put while you zoom, pan, resize or switch between Files and Storage
-  Analysis. Pages are drawn at the size the tile is shown, sharp enough to read when you zoom in.
-  See [Turning pages on a tile](../views/treemap.md#turning-pages-on-a-tile).
-- Pages turn on the tiles of multi-page TIFFs and comic books (`.cbz`, which now show their
-  first page on tiles and in Icons view too), and sheets and slides turn on spreadsheet and
-  presentation tiles, shown as text.
-- A document tile's **⋯** menu shows its page in the preview pane, keeps the tile and the pane
-  in step if you like (off by default, so they can show different pages), goes back to the first
-  page, opens the file or Quick Looks it at that page.
 
 ### Ask AI in Files
 
