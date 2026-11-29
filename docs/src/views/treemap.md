@@ -134,9 +134,20 @@ tiles** in Settings > Treemap.
 
 ### Turning pages on a tile
 
-A PDF's tile can show any of its pages, not just the first. Point at the tile (or select it)
-and, once it's big enough, arrows appear at its sides and a counter such as **3 / 16** along the
-bottom, above the name:
+A document's tile can show any of its pages, not just the first. This works for:
+
+- PDFs: every page, drawn.
+- Multi-page TIFFs (scans, faxes): each picture in the file.
+- Comic books (`.cbz`): each picture, in page-number order.
+- Spreadsheets (Excel, OpenDocument): a sheet at a time, its name and first rows as text.
+- PowerPoint and OpenDocument presentations: a slide at a time, its title and points as text
+  (the slides aren't drawn).
+
+Word and OpenDocument text documents don't have pages until a word processor lays them out, so
+their tiles show their first lines without arrows.
+
+Point at the tile (or select it) and, once it's big enough, arrows appear at its sides and a
+counter such as **3 / 16** along the bottom, above the name:
 
 - Click **‹** or **›** to go back or forward a page. The arrows are dimmed on the first and
   last pages.
@@ -156,8 +167,8 @@ Pages are drawn as they're needed, at the size the tile is on screen, so zooming
 makes its text sharp enough to read, and the pages either side of the one you're on are drawn
 ahead. The page on show stays until the next one is ready. Pages are only read from files on
 this computer (the same rule as all tile previews), and only for tiles you're looking at.
-PDFs that are password-protected, damaged or larger than 256 MB show their first page without
-arrows.
+PDFs that are password-protected, damaged or larger than 256 MB, and documents that can't be
+read, show their first page (or plain colour) without arrows.
 
 ## The preview pane
 

@@ -132,7 +132,7 @@ pub const KEYBOARD: &[Group] = &[
             b("Home", "", "Whole map: back to the complete scan.", &[(APP, "egui::Key::Home")]),
             b("Alt+←", "⌥←", "Back to the previous place.", &[(APP, "alt && i.key_pressed(egui::Key::ArrowLeft)")]),
             b("Alt+→", "⌥→", "Forward again.", &[(APP, "alt && i.key_pressed(egui::Key::ArrowRight)")]),
-            b("← / →", "", "Previous / next page of the selected PDF tile.", &[(APP, "(i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight))")]),
+            b("← / →", "", "Previous / next page (or sheet, or slide) of the selected document tile.", &[(APP, "(i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight))")]),
         ],
     },
     Group {
@@ -281,9 +281,9 @@ pub const MOUSE: &[Group] = &[
             b("Double-click", "", "Open the folder that holds the file (or frame the file if it's already in the folder on screen).", &[(APP, "if resp.double_clicked() {")]),
             b("Right-click", "", "Zoom out one level: to the folder around the view, then to the parent folder.", &[(APP, "self.map.zoom_out(&tree, &feel);")]),
             b("Back / forward mouse buttons", "", "Back and Forward through places you've looked at.", &[(APP, "egui::PointerButton::Extra1"), (APP, "egui::PointerButton::Extra2")]),
-            b("Click ‹ or › on a PDF's tile", "", "Previous or next page, on that tile only.", &[(APP, "self.tile_prev.pages.act(&c.path, act);")]),
-            b("Click a PDF tile's page counter", "", "Type a page number to go to.", &[(APP, "tilepages::Act::Jump => self.tile_prev.pages.start_jump(&c.path, c.rect),")]),
-            b("Shift+wheel over a PDF's tile", "", "Turn its pages.", &[(APP, "&& page_hover.is_some() {")]),
+            b("Click ‹ or › on a document's tile", "", "Previous or next page, on that tile only.", &[(APP, "self.tile_prev.pages.act(&c.path, act);")]),
+            b("Click a document tile's page counter", "", "Type a page number to go to.", &[(APP, "tilepages::Act::Jump => self.tile_prev.pages.start_jump(&c.path, c.rect),")]),
+            b("Shift+wheel over a document's tile", "", "Turn its pages.", &[(APP, "&& page_hover.is_some() {")]),
         ],
     },
     Group {

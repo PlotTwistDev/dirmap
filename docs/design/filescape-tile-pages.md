@@ -17,7 +17,7 @@ ships (permissive licences, no big new dependencies).
 | Comic book zip (CBZ) | `zip` + `image` | Yes, each picture in name order | Stage 2 |
 | Excel, ODS, Numbers-as-xlsx | `calamine` reads every sheet | Sheets, as cell text | Stage 2 |
 | PowerPoint, ODP (pptx/odp) | `officedoc` reads each slide's title and points | Slides, as text cards, not drawn slides | Stage 2 (labelled as slide text) |
-| EPUB | own reader, text blocks | Chapters, as text | Stage 2 if chapters split cleanly |
+| EPUB | own reader, text blocks | Chapters, as text | Later: the reader joins chapters into one block list |
 | Word, ODT (docx/odt) | text only; pages depend on layout Word does at print time | No | Keep first lines |
 | DOC, PPT (old binary Office) | nothing | No | — |
 | Pages, Keynote | only the picture of the first page saved inside | No | — |
@@ -54,7 +54,8 @@ no arrows.
 
 1. Engine + PDF on tiles: per-tile pages, arrows, counter, typed page, first/last, keys,
    Shift+wheel, progressive resolution, caches. Help pages and shortcuts.
-2. More formats: multi-page TIFF, CBZ, spreadsheet sheets, slide text, EPUB chapters if clean.
+2. More formats: multi-page TIFF (`tiff` crate, already built in), CBZ (also gets first-page
+   thumbnails), spreadsheet sheets and slide text (text units, drawn once at any size).
 3. Preview pane: Show This Page in Preview Pane, optional sync (off by default), Reset to First
    Page, Open Document, Quick Look on the tile's menu; optional thumbnail strip on very large
    tiles.

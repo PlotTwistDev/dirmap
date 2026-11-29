@@ -22,6 +22,7 @@ ruzstd = "0.9"
 wgpu-3dgs-viewer = "=0.8.0"
 pollster = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "tiff", "bmp", "exr", "hdr", "tga", "ico", "qoi", "pnm"] }
+tiff = "0.11"
 keyring = { version = "3", features = ["apple-native", "windows-native", "async-secret-service", "tokio", "crypto-rust"] }
 lzma-rust2 = "0.25.0"
 notify = "8"

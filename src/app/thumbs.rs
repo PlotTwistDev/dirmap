@@ -31,6 +31,9 @@ pub(super) fn stamp(size: u64, modified: i64) -> u64 {
 /// picture saved with them), and videos, PDFs and sound (album covers) where the system can make
 /// a picture of them.
 pub(super) fn wants_thumb(name: &str) -> bool {
+    if crate::pages::is_comic(name) {
+        return true;
+    }
     match preview::kind_of(name) {
         Kind::Image | Kind::LinearImage | Kind::Drawing | Kind::Font | Kind::Raw | Kind::Psd | Kind::Doc | Kind::Saved | Kind::Science | Kind::Media(_) => true,
         Kind::Midi | Kind::Model | Kind::Map | Kind::Splat => crate::thumbcache::rich(),
@@ -367,6 +370,13 @@ fn picture(job: &Job, config: Config, kind: Kind, name: &str) -> Option<Decoded>
         job.path.clone()
     };
     let max = config.max;
+    // A comic book: its first page.
+    if crate::pages::is_comic(name) {
+        return match crate::pages::open(&local).ok()?.draw(0, max).ok()? {
+            crate::pages::Shown::Picture(p) => Some(Decoded::Image(egui::ColorImage::from_rgba_unmultiplied(p.size, &p.rgba))),
+            crate::pages::Shown::Text(_) => None,
+        };
+    }
     match kind {
         Kind::Media(crate::media::Media::Video) => crate::video::poster(&local, max).ok().map(|(w, h, rgba)| Decoded::Image(egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba))),
         Kind::Media(_) => crate::media::thumbnail(&local, max).ok().map(|(w, h, rgba)| Decoded::Image(egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba))),
