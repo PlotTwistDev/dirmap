@@ -184,6 +184,9 @@ pub(super) struct ShaderShown {
     /// The drawn picture last looked for: its view, the drawing count it was looked for at,
     /// and the picture if there was one.
     drawn: std::sync::Mutex<Option<ShaderPicture>>,
+    /// The latest picture drawn live (turned, another object or light, another time), by its
+    /// number, and the drawing last asked for.
+    live: std::sync::Mutex<(Option<(u64, egui::TextureHandle, crate::shaderhelper::Answer, crate::shaderhelper::Draw)>, Option<crate::shaderhelper::Draw>)>,
 }
 
 struct ShaderPicture {
@@ -1125,7 +1128,7 @@ fn coloured(path: &Path, text: String, truncated: bool) -> Content {
             md.push_str("\n");
             md.push_str(&r.markdown());
         }
-        Arc::new(ShaderShown { blocks: crate::help::doc::parse(&md), info, ready, drawn: std::sync::Mutex::new(None) })
+        Arc::new(ShaderShown { blocks: crate::help::doc::parse(&md), info, ready, drawn: std::sync::Mutex::new(None), live: Default::default() })
     });
     Content::Text { text, truncated, colours, shader }
 }
@@ -2706,14 +2709,113 @@ fn shader_picture(ui: &mut egui::Ui, path: &Path, sh: &ShaderShown, view: crate:
     let picture = slot.as_ref().and_then(|s| s.picture.as_ref());
     let notes = sh.ready.as_ref().map(|r| r.adapted_notes.clone()).unwrap_or_default();
     match (picture, job) {
-        (Some((tex, a)), _) => {
-            // The picture, as large as fits with room for what was made up under it.
+        (Some((base, base_answer)), _) => {
+            use crate::shaderlive::Look;
+            let ctx = ui.ctx().clone();
+            // How shaders are looked at, kept from file to file; playing is this file's only.
+            let look_id = egui::Id::new("preview-shader-look");
+            let mut look: Look = ui.data_mut(|d| d.get_persisted(look_id)).unwrap_or_default();
+            let play_id = egui::Id::new(("preview-shader-play", path));
+            let animated = sh.ready.as_ref().is_some_and(|r| r.animated());
+            let mut playing = animated && ui.data(|d| d.get_temp::<bool>(play_id)).unwrap_or(false);
+            if ctx.input(|i| i.viewport().focused) == Some(false) {
+                playing = false;
+            }
+            if playing {
+                look.time = (look.time + ctx.input(|i| i.stable_dt).min(0.1)) % 30.0;
+            }
+            let dragging = ctx.input(|i| i.pointer.any_down()) && ui.data(|d| d.get_temp::<bool>(egui::Id::new("preview-shader-drag"))).unwrap_or(false);
+            let live_wanted = playing || !look.standard(view);
+            // Drawn live: smaller while it moves, full size once it stops.
+            let mut live = sh.live.lock().unwrap_or_else(|e| e.into_inner());
+            if live_wanted {
+                let size = if playing || dragging { [400, 300] } else { crate::shaderrun::PANE_SIZE };
+                let want = look.draw(view, size);
+                if live.1 != Some(want) {
+                    crate::shaderlive::ask(path, want);
+                    live.1 = Some(want);
+                }
+                if let Some(l) = crate::shaderlive::latest(path)
+                    && live.0.as_ref().is_none_or(|x| x.0 != l.seq)
+                {
+                    let px = egui::ColorImage::from_rgba_unmultiplied([l.image.width() as usize, l.image.height() as usize], l.image.as_raw());
+                    let tex = ctx.load_texture(format!("shader-live:{}", path.display()), px, egui::TextureOptions::LINEAR);
+                    live.0 = Some((l.seq, tex, l.answer, l.draw));
+                }
+            } else {
+                live.1 = None;
+            }
+            let shown = live.0.as_ref().filter(|x| live_wanted && x.3.view == view);
+            let (tex, a, drawn_at) = match shown {
+                Some((_, t, a, d)) => (t.clone(), a.clone(), d.time),
+                None => (base.clone(), base_answer.clone(), crate::shaderhelper::Draw::TIME),
+            };
+            let waiting = live_wanted && (crate::shaderlive::busy() || shown.is_none_or(|x| live.1.is_some_and(|w| w != x.3)));
+            drop(live);
+            // The picture, as large as fits with room for the controls and notes under it.
             let avail = ui.available_size();
-            let room = vec2(avail.x, (avail.y - 58.0).max(avail.y * 0.6));
+            // Short of room: the notes go in the label's tooltip.
+            let roomy = avail.y > 300.0;
+            let room = vec2(avail.x, (avail.y - if roomy { 86.0 } else { 56.0 }).max(avail.y * 0.55));
             let ts = tex.size_vec2();
             let k = (room.x / ts.x).min(room.y / ts.y).max(0.05);
-            ui.vertical_centered(|ui| {
-                ui.add(egui::Image::new((tex.id(), ts * k)).corner_radius(4.0));
+            let object = view == crate::shaderrun::View::Object;
+            let resp = ui.vertical_centered(|ui| ui.add(egui::Image::new((tex.id(), ts * k)).corner_radius(4.0).sense(if object { Sense::click_and_drag() } else { Sense::hover() }))).inner;
+            if waiting {
+                // Painted, not laid out: a widget put there would pull the layout back up.
+                egui::Spinner::new().size(14.0).paint_at(ui, Rect::from_center_size(resp.rect.right_top() + vec2(-16.0, 16.0), vec2(16.0, 16.0)));
+            }
+            if let Some(e) = crate::shaderlive::failed(path).filter(|_| live_wanted) {
+                ui.painter().text(resp.rect.left_bottom() + vec2(8.0, -8.0), Align2::LEFT_BOTTOM, e, FontId::proportional(11.0), Color32::from_rgb(240, 120, 110));
+            }
+            if object {
+                // Drag to turn, right-drag or Shift-drag to move, scroll to zoom, double-click
+                // to put it back.
+                let shift = ctx.input(|i| i.modifiers.shift);
+                let d = resp.drag_delta();
+                if resp.dragged_by(egui::PointerButton::Primary) && !shift {
+                    look.yaw -= d.x * 0.01;
+                    look.pitch = (look.pitch + d.y * 0.01).clamp(-0.2, 1.4);
+                } else if resp.dragged() {
+                    look.pan[0] = (look.pan[0] - d.x * 0.005 / look.zoom).clamp(-3.0, 3.0);
+                    look.pan[1] = (look.pan[1] + d.y * 0.005 / look.zoom).clamp(-3.0, 3.0);
+                }
+                ui.data_mut(|m| m.insert_temp(egui::Id::new("preview-shader-drag"), resp.dragged()));
+                if resp.hovered() {
+                    let scroll = ctx.input(|i| i.smooth_scroll_delta.y + (i.zoom_delta() - 1.0) * 200.0);
+                    if scroll != 0.0 {
+                        look.zoom = (look.zoom * (scroll * 0.003).exp()).clamp(0.4, 4.0);
+                    }
+                    ctx.set_cursor_icon(if resp.dragged() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab });
+                }
+                if resp.double_clicked() {
+                    look.reset_view();
+                }
+                resp.on_hover_text("Drag to turn it, right-drag or Shift-drag to move it, scroll to zoom, double-click to put it back");
+            }
+            // Object, light and time.
+            ui.horizontal_wrapped(|ui| {
+                if object {
+                    egui::ComboBox::from_id_salt("shader-shape").selected_text(look.shape.label()).show_ui(ui, |ui| {
+                        for s in crate::shadergeom::Shape::ALL {
+                            ui.selectable_value(&mut look.shape, s, s.label());
+                        }
+                    });
+                    egui::ComboBox::from_id_salt("shader-light").selected_text(look.lighting.label()).show_ui(ui, |ui| {
+                        for l in crate::shaderhelper::Lighting::ALL {
+                            ui.selectable_value(&mut look.lighting, l, l.label());
+                        }
+                    });
+                    if ui.add_enabled(look != Look { time: look.time, ..Look::default() }, egui::Button::new("Reset").small()).on_hover_text("The standard view: the shader ball in the studio, from the front").clicked() {
+                        look.reset_view();
+                    }
+                }
+                if animated {
+                    if ui.small_button(if playing { "⏸ Pause" } else { "▶ Play" }).on_hover_text("Run it with time moving. It stops when you look at another file or switch away from Filescape").clicked() {
+                        playing = !playing;
+                    }
+                    ui.add(egui::Slider::new(&mut look.time, 0.0..=30.0).suffix(" s").fixed_decimals(1).trailing_fill(true)).on_hover_text("The time the shader is drawn at");
+                }
             });
             let adapted = !a.reference.is_empty() || !notes.is_empty() || !a.notes.is_empty();
             let mut lines = Vec::new();
@@ -2722,25 +2824,35 @@ fn shader_picture(ui: &mut egui::Ui, path: &Path, sh: &ShaderShown, view: crate:
             }
             lines.extend(notes.iter().cloned());
             lines.extend(a.notes.iter().cloned());
-            ui.horizontal_wrapped(|ui| {
+            ui.horizontal(|ui| {
+                let why = "Drawn with Filescape's reference inputs, not the app this shader was written for, so it may not look exactly as it does there";
+                let tip = if roomy || lines.is_empty() { why.to_string() } else { format!("{why}.\n\n{}", lines.join(".\n")) };
                 if adapted {
-                    ui.label(egui::RichText::new("Adapted preview").strong()).on_hover_text("Drawn with Filescape's reference inputs, not the app this shader was written for, so it may not look exactly as it does there");
+                    ui.label(egui::RichText::new("Adapted preview").strong()).on_hover_text(tip);
                 } else {
                     ui.label(egui::RichText::new("Preview").strong());
                 }
-                ui.weak(format!("{} at {:.1} s", view.label(), 2.0));
+                let what = if object { format!("{} · {}", look.shape.label(), look.lighting.label()) } else { view.label().to_string() };
                 if matches!(job, Some(Job::Running)) {
                     ui.add(egui::Spinner::new().size(12.0));
-                } else if ui.small_button("Render again").clicked() {
+                } else if ui.small_button("Render again").on_hover_text("Draw the standard view again, for the map and this preview").clicked() {
                     *render = true;
                 }
+                ui.add(egui::Label::new(egui::RichText::new(format!("{what} at {drawn_at:.1} s")).weak()).truncate());
             });
-            if !lines.is_empty() {
+            if roomy && !lines.is_empty() {
                 ui.add(egui::Label::new(egui::RichText::new(lines.join(". ")).small().weak()).wrap());
+            }
+            ui.data_mut(|d| {
+                d.insert_persisted(look_id, look);
+                d.insert_temp(play_id, playing);
+            });
+            if playing || waiting || dragging {
+                ctx.request_repaint_after(std::time::Duration::from_millis(if playing { 16 } else { 60 }));
             }
         }
         (None, Some(Job::Running)) => {
-            ui.add_space(ui.available_height() / 2.0 - 24.0);
+            ui.add_space((ui.available_height() / 2.0 - 24.0).max(0.0));
             ui.vertical_centered(|ui| {
                 ui.add(egui::Spinner::new().size(24.0));
                 ui.weak("Drawing in the shader helper…");
@@ -2759,7 +2871,7 @@ fn shader_picture(ui: &mut egui::Ui, path: &Path, sh: &ShaderShown, view: crate:
             });
         }
         (None, _) => {
-            ui.add_space(ui.available_height() / 2.0 - 48.0);
+            ui.add_space((ui.available_height() / 2.0 - 48.0).max(0.0));
             ui.vertical_centered(|ui| {
                 ui.weak("Not drawn yet. Shaders only run when you ask.");
                 ui.add_space(6.0);
