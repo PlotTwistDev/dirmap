@@ -753,7 +753,8 @@ workspace opens with the item selected in its folder.
   nothing is outlined. Hold the items over a folder, a part of the path or a sidebar place for a
   moment and it opens, so you can go deeper without letting go; a ring fills round the sign on
   the card while it gets ready. Near the top or bottom of a list, it scrolls. Press **Escape** to
-  cancel a drag. **Settings > General > Appearance > Drag
+  cancel a drag. The card and outline move smoothly, unless your system is set to reduce motion.
+  **Settings > General > Appearance > Drag
   and drop** switches to a one-line label or the system's own pointer shapes.
 - **Drag out of Filescape** (macOS and Windows). Drag items past the edge of the window and drop
   them on Finder or Explorer, the Desktop, another app (Mail, a chat, an editor) or the Trash in

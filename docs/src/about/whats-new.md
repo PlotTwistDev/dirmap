@@ -20,6 +20,16 @@ Not released yet.
 - Hold dragged items over a folder, a part of the path or a sidebar place and it opens after a
   moment, with a ring filling on the card while you wait, so you can reach a folder deep down
   without letting go. Tabs show the same ring before they switch.
+- The card lifts into place as you pick items up, its stack fans out, it glides into the folder
+  you drop on and fades away if you cancel. The highlight slides from one folder to the next.
+  None of this happens when your system is set to reduce motion (Reduce motion on macOS, Show
+  animations off on Windows, animations off in GNOME).
+- After a drop, the status bar says what really happened once the work is done: **Moved 5 items to
+  Documents**, **Copied 3 of 5 items to Backup** with what was skipped or went wrong, and Undo
+  where it can be undone. A copy that won't fit is refused before it starts (**Not enough space
+  for this in Backup: it needs 12 GB, and the drive has 3 GB free**). Errors give the reason in
+  words: no permission, the drive is full or read-only, a file too big for a FAT32 drive, a
+  network location that isn't available.
 - Lists, the Icons view, columns and the sidebar scroll when you drag items near their top or
   bottom edge.
 - **Settings > General > Appearance > Drag and drop**: Enhanced (the card), Minimal (one line) or

@@ -879,21 +879,13 @@ impl App {
             };
             let out = transfer::transfer_with(&sources, &dest, copy, &mut ask, &ctl);
             *rec.lock().unwrap() = out.steps;
-            let done = out.made.len();
-            let mut note = match (copy, done) {
-                (_, 0) => String::new(),
-                (true, 1) => format!("Copied to {}", dest.display()),
-                (false, 1) => format!("Moved to {}", dest.display()),
-                (true, n) => format!("Copied {n} items to {}", dest.display()),
-                (false, n) => format!("Moved {n} items to {}", dest.display()),
+            let note = outcome_note(copy, sources.len(), out.made.len(), out.skipped, out.stopped, &name);
+            // A partial result says what did get done before what went wrong.
+            let r = match (out.errors.is_empty(), note) {
+                (true, note) => Ok(note),
+                (false, Some(note)) if !out.made.is_empty() => Err(format!("{note} {}", out.errors.join(" "))),
+                (false, _) => Err(out.errors.join(" ")),
             };
-            if out.skipped > 0 {
-                note.push_str(&format!("{}{} skipped", if note.is_empty() { "" } else { "; " }, if out.skipped == 1 { "1 item".into() } else { format!("{} items", out.skipped) }));
-            }
-            if out.stopped {
-                note.push_str(if note.is_empty() { "Stopped" } else { "; stopped" });
-            }
-            let r = if out.errors.is_empty() { Ok((!note.is_empty()).then_some(note)) } else { Err(out.errors.join(" ")) };
             (r, out.touched, if here { out.made } else { Vec::new() })
         });
         if let Some(j) = &mut self.ops.job {
@@ -2116,8 +2108,44 @@ pub(super) fn fit_crumbs(widths: &[f32], sep: f32, more: f32, avail: f32) -> Vec
     tail
 }
 
+/// What a finished copy or move says: "Moved 5 items to Documents", "Copied 3 of 5 items to
+/// Backup", with what was skipped (clashes the user chose to skip) or stopped. Only written once
+/// the work has really been done.
+pub(super) fn outcome_note(copy: bool, asked: usize, done: usize, skipped: usize, stopped: bool, to: &str) -> Option<String> {
+    let verb = if copy { "Copied" } else { "Moved" };
+    let mut note = match (done, asked) {
+        (0, _) => String::new(),
+        (1, 1) => format!("{verb} to {to}."),
+        (d, a) if d == a => format!("{verb} {d} items to {to}."),
+        (d, a) => format!("{verb} {d} of {a} items to {to}."),
+    };
+    let mut more = |s: String| {
+        if !note.is_empty() {
+            note.push(' ');
+        }
+        note.push_str(&s);
+    };
+    if skipped > 0 {
+        more(if skipped == 1 { "1 item was skipped (it was already there).".into() } else { format!("{skipped} items were skipped (they were already there).") });
+    }
+    if stopped {
+        more(if done == 0 { "Stopped; nothing was changed.".into() } else { "Stopped before the rest.".into() });
+    }
+    (!note.is_empty()).then_some(note)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn outcome_notes_say_what_happened() {
+        use super::outcome_note as n;
+        assert_eq!(n(false, 5, 5, 0, false, "Documents").as_deref(), Some("Moved 5 items to Documents."));
+        assert_eq!(n(true, 1, 1, 0, false, "Backup").as_deref(), Some("Copied to Backup."));
+        assert_eq!(n(true, 5, 3, 2, false, "Backup").as_deref(), Some("Copied 3 of 5 items to Backup. 2 items were skipped (they were already there)."));
+        assert_eq!(n(false, 4, 0, 0, true, "X").as_deref(), Some("Stopped; nothing was changed."));
+        assert_eq!(n(false, 4, 0, 0, false, "X"), None);
+    }
+
     use super::*;
 
     #[test]

@@ -15,6 +15,7 @@
 
 mod aepfile;
 mod asking;
+mod motion;
 mod actions;
 mod app;
 mod apps;
