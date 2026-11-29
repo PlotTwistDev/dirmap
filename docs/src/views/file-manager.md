@@ -750,10 +750,14 @@ workspace opens with the item selected in its folder.
   for a server. The folder under the pointer is outlined in the same colour. Where a drop can't
   go, the card says why in red (**Already in this folder**, **Cannot move a folder into itself**,
   **Destination is read-only**), or in amber for a folder you don't have permission to change, and
+<<<<<<< HEAD
   nothing is outlined. Hold the items over a folder, a part of the path or a sidebar place for a
   moment and it opens, so you can go deeper without letting go; a ring fills round the sign on
   the card while it gets ready. Near the top or bottom of a list, it scrolls. Press **Escape** to
   cancel a drag. **Settings > General > Appearance > Drag
+=======
+  nothing is outlined. Press **Escape** to cancel a drag. **Settings > General > Appearance > Drag
+>>>>>>> 5d14cc7882bb31ab28b603625552ea7f1649524b
   and drop** switches to a one-line label or the system's own pointer shapes.
 - **Drag out of Filescape** (macOS and Windows). Drag items past the edge of the window and drop
   them on Finder or Explorer, the Desktop, another app (Mail, a chat, an editor) or the Trash in

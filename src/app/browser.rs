@@ -1025,7 +1025,11 @@ impl App {
             }
             if picks.drop.is_none() && !self.files.drop_claimed {
                 let dest = self.full_path(&folder);
+<<<<<<< HEAD
                 if let Some((items, dest, op)) = self.folder_drop_as(ui, &empty, &dest, drag::Target::Background) {
+=======
+                if let Some((items, dest, op)) = self.folder_drop_as(ui, &empty, &dest, true) {
+>>>>>>> 5d14cc7882bb31ab28b603625552ea7f1649524b
                     picks.drop = Some((items, dest, op == dnd::DropOp::Copy));
                 }
             }
@@ -1134,7 +1138,11 @@ impl App {
                     }
                 });
                 let dest = if on { self.full_path(&self.browser.folder) } else { self.browser.tabs[i].folder.clone() };
+<<<<<<< HEAD
                 if let Some((items, dest, op)) = self.folder_drop_as(ui, &resp, &dest, drag::Target::Tab) {
+=======
+                if let Some((items, dest, op)) = self.folder_drop(ui, &resp, &dest) {
+>>>>>>> 5d14cc7882bb31ab28b603625552ea7f1649524b
                     picks.drop = Some((items, dest, op == dnd::DropOp::Copy));
                 }
                 if n > 1 {
@@ -1935,7 +1943,11 @@ impl App {
                     cui.set_clip_rect(col_rect.intersect(ui.clip_rect()));
                     ui.painter().vline(col_rect.right(), col_rect.y_range(), ui.visuals().widgets.noninteractive.bg_stroke);
                     let dest = self.full_path(folder_path);
+<<<<<<< HEAD
                     if let Some((items, dest, op)) = self.folder_drop_as(ui, &col_resp, &dest, drag::Target::Background) {
+=======
+                    if let Some((items, dest, op)) = self.folder_drop_as(ui, &col_resp, &dest, true) {
+>>>>>>> 5d14cc7882bb31ab28b603625552ea7f1649524b
                         picks.drop = Some((items, dest, op == dnd::DropOp::Copy));
                     }
                     if order.is_empty() {

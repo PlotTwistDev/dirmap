@@ -2930,7 +2930,11 @@ impl App {
         let here = dir.to_path_buf();
         // A drop on the empty part of the list goes into this folder; a favourite opens here.
         if !self.files.drop_claimed
+<<<<<<< HEAD
             && let Some(d) = self.folder_drop_as(ui, &empty, &here, super::drag::Target::Background)
+=======
+            && let Some(d) = self.folder_drop_as(ui, &empty, &here, true)
+>>>>>>> 5d14cc7882bb31ab28b603625552ea7f1649524b
         {
             picks.drop = Some(d);
         }
