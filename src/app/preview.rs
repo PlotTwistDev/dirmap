@@ -52,6 +52,8 @@ pub(super) enum Content {
         truncated: bool,
         /// Syntax colours, for code.
         colours: Option<Arc<crate::highlight::Colours>>,
+        /// What Filescape read from it, for a shader.
+        shader: Option<Arc<ShaderShown>>,
     },
     /// A spreadsheet's cells.
     Sheet(Arc<crate::sheets::Book>),
@@ -162,6 +164,12 @@ pub(super) fn checked(path: &Path, kind: Kind) -> Kind {
     let mut head = [0u8; 512];
     let Ok(n) = std::fs::File::open(path).and_then(|mut file| file.read(&mut head)) else { return kind };
     crate::formats::detect(&name, &head[..n]).map_or(Kind::Other, kind_for)
+}
+
+/// A shader's source, read: what it is, and its overview laid out for the inspector.
+pub(super) struct ShaderShown {
+    pub info: crate::shader::Info,
+    blocks: Vec<crate::help::doc::Block>,
 }
 
 /// A PDF being shown, with its pages as they're drawn.
@@ -956,14 +964,21 @@ fn load_text(path: &Path) -> Content {
     let Some(text) = decode_text(&buf) else {
         return Content::Binary;
     };
-    Content::Text { text, truncated, colours: None }
+    Content::Text { text, truncated, colours: None, shader: None }
 }
 
 /// Text, with syntax colours if it's code (not Markdown, which has its own view).
 fn coloured(path: &Path, text: String, truncated: bool) -> Content {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let colours = if is_markdown(&name) { None } else { crate::highlight::colour(&name, &text).map(Arc::new) };
-    Content::Text { text, truncated, colours }
+    let info = crate::shader::read_file(path, Some(&text));
+    let colours = if is_markdown(&name) {
+        None
+    } else {
+        // Shading languages syntect has no grammar for (HLSL, Metal, OSL…) borrow C++'s.
+        crate::highlight::colour(&name, &text).or_else(|| info.as_ref().and_then(|i| i.lang.grammar()).and_then(|g| crate::highlight::colour_lang(g, &text))).map(Arc::new)
+    };
+    let shader = info.map(|info| Arc::new(ShaderShown { blocks: crate::help::doc::parse(&info.markdown()), info }));
+    Content::Text { text, truncated, colours, shader }
 }
 
 /// The text in `b`: UTF-8, or UTF-16 (what PowerShell and many Windows tools write), with or
@@ -1538,10 +1553,16 @@ impl App {
                     ui.end_row();
                 }
             }
-            if let Some(Content::Text { colours: Some(c), .. }) = self.files.look.cache.iter().find(|c| c.0 == path).map(|c| &c.2) {
-                ui.weak("Language");
-                ui.label(&c.language);
-                ui.end_row();
+            if let Some(Content::Text { colours, shader, .. }) = self.files.look.cache.iter().find(|c| c.0 == path).map(|c| &c.2) {
+                if let Some(sh) = shader {
+                    ui.weak("Shader");
+                    ui.add(egui::Label::new(sh.info.headline()).wrap());
+                    ui.end_row();
+                } else if let Some(c) = colours {
+                    ui.weak("Language");
+                    ui.label(&c.language);
+                    ui.end_row();
+                }
             }
             ui.weak("Where");
             ui.add(egui::Label::new(path.parent().map(|p| p.shown()).unwrap_or_default()).wrap());
@@ -1951,12 +1972,16 @@ impl App {
                     }
                 }
             }
-            Content::Text { text, truncated, colours } => {
+            Content::Text { text, truncated, colours, shader } => {
                 let truncated = *truncated;
                 let text = text.clone();
                 let colours = colours.clone();
                 if is_markdown(&e.name) {
                     markdown_view(ui, path, &text, truncated, size);
+                    return;
+                }
+                if let Some(sh) = shader.clone() {
+                    shader_view(ui, path, &text, truncated, size, colours.as_deref(), &sh);
                     return;
                 }
                 text_view(ui, path, &text, truncated, size, colours.as_deref());
@@ -2216,7 +2241,7 @@ fn as_tree(path: &Path, size: u64, loaded: Content) -> Content {
         Ok(tree) => Content::Tree {
             tree: Arc::new(tree),
             text: match loaded {
-                Content::Text { text, truncated, colours } => Some((text, truncated, colours)),
+                Content::Text { text, truncated, colours, .. } => Some((text, truncated, colours)),
                 _ => None,
             },
         },
@@ -2381,6 +2406,42 @@ fn hex_view(ui: &mut egui::Ui, path: &Path, h: &HexDump, mut size: Vec2) {
             }
         });
     });
+}
+
+/// A shader: its overview (what it is, whether it runs on its own, parameters, what it depends
+/// on) or its source, a click apart.
+fn shader_view(ui: &mut egui::Ui, path: &Path, text: &str, truncated: bool, size: Vec2, colours: Option<&crate::highlight::Colours>, sh: &ShaderShown) {
+    let pal = style::pal(ui);
+    let source_id = egui::Id::new("preview-shader-source");
+    let mut source = ui.data_mut(|d| *d.get_persisted_mut_or_default::<bool>(source_id));
+    egui::Frame::new().fill(pal.well).corner_radius(style::RADIUS).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
+        ui.set_min_size(size - vec2(16.0, 16.0));
+        ui.set_max_size(size - vec2(16.0, 16.0));
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut source, false, "Shader");
+            ui.selectable_value(&mut source, true, "Source");
+            ui.add_space(8.0);
+            ui.weak(sh.info.badge());
+        });
+        ui.separator();
+        egui::ScrollArea::vertical().id_salt(("look-shader", path, source)).auto_shrink(false).show(ui, |ui| {
+            ui.set_max_width(ui.available_width());
+            if source {
+                let ink = ui.visuals().text_color();
+                let job = match colours {
+                    Some(c) => coloured_job(text, if ui.visuals().dark_mode { &c.dark } else { &c.light }, ink),
+                    None => egui::text::LayoutJob::simple(text.to_string(), FontId::monospace(12.0), ink, f32::INFINITY),
+                };
+                numbered(ui, text, job);
+                if truncated {
+                    ui.weak("… (only the first 256 KB is shown)");
+                }
+            } else {
+                doc_blocks(ui, &sh.blocks);
+            }
+        });
+    });
+    ui.data_mut(|d| d.insert_persisted(source_id, source));
 }
 
 /// Text laid out with its line numbers in a gutter at the left: the number on the first row of
@@ -3258,6 +3319,13 @@ fn doc_blocks(ui: &mut egui::Ui, blocks: &[crate::help::doc::Block]) {
 /// A Word, PowerPoint or OpenDocument file: formatted, or the picture saved with it when its
 /// words can't be read.
 fn load_doc(path: &Path) -> Content {
+    // A compiled shader: what its header says. Never run.
+    if path.file_name().is_some_and(|n| crate::shader::compiled_name(&n.to_string_lossy())) {
+        return match crate::shader::read_file(path, None) {
+            Some(info) => Content::Doc { blocks: Arc::new(crate::help::doc::parse(&info.markdown())), facts: Vec::new() },
+            None => Content::Binary,
+        };
+    }
     if path.file_name().is_some_and(|n| crate::daw::is_project(&n.to_string_lossy())) {
         // Logic saves a picture of the project's window: shown with the project's details.
         if path.file_name().is_some_and(|n| crate::daw::is_logic(&n.to_string_lossy()))

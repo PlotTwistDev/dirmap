@@ -79,6 +79,7 @@ pub fn from_disk(paths: &[PathBuf], budget: usize) -> Facts {
     }
     let mut f = render(parts, readable, budget, false);
     add_models(&mut f, budget);
+    add_shaders(&mut f);
     f
 }
 
@@ -102,6 +103,7 @@ pub fn from_tree(nodes: &[(PathBuf, &Node)], budget: usize) -> Facts {
     }
     let mut f = render(parts, readable, budget, true);
     add_models(&mut f, budget);
+    add_shaders(&mut f);
     f
 }
 
@@ -157,6 +159,22 @@ fn add_models(f: &mut Facts, budget: usize) {
             f.text.push_str("\n");
             f.notes.push(format!("{name}: only some of what Filescape read from the model was included"));
         }
+    }
+}
+
+/// What Filescape reads from a shader asked about: its language, stage, parameters and what it
+/// depends on, each marked as read or guessed. Read from the text or header only; cloud-only
+/// files aren't read.
+fn add_shaders(f: &mut Facts) {
+    let shaders: Vec<PathBuf> = f.paths.iter().filter(|p| p.file_name().is_some_and(|n| crate::shader::maybe_shader(&n.to_string_lossy()))).take(4).cloned().collect();
+    for p in shaders {
+        let Ok(md) = std::fs::metadata(&p) else { continue };
+        if !md.is_file() || scan::on_disk(&md, || p.clone(), 4096).1 & store::ONLINE_ONLY != 0 {
+            continue;
+        }
+        let Some(info) = crate::shader::read_file(&p, None) else { continue };
+        let name = p.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        f.text.push_str(&format!("\nAbout the shader {name}. {}", info.summary()));
     }
 }
 

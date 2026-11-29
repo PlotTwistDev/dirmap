@@ -114,7 +114,9 @@ From the top, the tab shows:
   and **Get a small model…** shows the [download offer](#getting-a-small-model) right there.
 - **Suggested questions** for what it is, before the first question. A licence gets **Summarise
   this licence**, **Can I use this commercially?** and **What restrictions apply?**; a log gets
-  **Find the errors**; code gets **Explain this code** and **Find possible issues**; a spreadsheet
+  **Find the errors**; code gets **Explain this code** and **Find possible issues**; a shader gets
+  **What does this shader do?**, **What inputs does it need?** and **Is it self-contained?**, with
+  what Filescape read from it going along with the question; a spreadsheet
   gets **Explain the columns**; a folder gets **What is this folder?** and **What's using the
   space?**. Questions that need a file's text are only offered when Filescape can read it: plain
   text, code, PDF, EPUB, Word, PowerPoint, OpenDocument and Excel files. A picture gets

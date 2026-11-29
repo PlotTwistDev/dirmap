@@ -348,8 +348,8 @@ fn decode(job: &Job, config: Config) -> Option<Decoded> {
     Some(made)
 }
 
-/// The label for a splat scene's thumbnail, from its header (never the whole file). Runs on a
-/// worker thread.
+/// The label for a thumbnail: a splat scene's from its header (never the whole file), a
+/// shader's language and stage. Runs on a worker thread.
 fn splat_badge(path: &Path) -> Option<String> {
     // Never from a server or a cloud file that isn't on this computer (reading the header would
     // download it), even when the picture came from the disk cache.
@@ -359,7 +359,14 @@ fn splat_badge(path: &Path) -> Option<String> {
     let name = path.file_name()?.to_string_lossy();
     let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
     let splat = preview::kind_of(&name) == Kind::Splat || ((ext == "ply" || ext == "glb") && crate::splat::claims(path));
-    if splat { crate::splat::badge(path) } else { None }
+    if splat {
+        return crate::splat::badge(path);
+    }
+    // A shader: its language and stage ("GLSL · Fragment"), read from its text.
+    if crate::shader::maybe_shader(&name) {
+        return crate::shader::read_file(path, None).map(|i| i.badge());
+    }
+    None
 }
 
 /// How long a thumbnail waits for the graphics chip before drawing points instead.
