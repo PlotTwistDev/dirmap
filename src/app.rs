@@ -47,6 +47,7 @@ mod remoteui;
 mod transfers;
 mod siteimport;
 mod preview;
+mod swiftpane;
 mod splatopt;
 mod splatcmp;
 mod splattime;
