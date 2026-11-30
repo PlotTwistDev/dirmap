@@ -82,6 +82,7 @@ mod midiview;
 mod palette;
 mod models;
 mod catalogue;
+mod labcli;
 mod compress;
 mod modelkind;
 mod mapview;
@@ -175,6 +176,31 @@ fn main() -> eframe::Result {
             "--free-up" => manage = Some(cloudops::Action::FreeUp),
             "--keep" => manage = Some(cloudops::Action::Keep),
             "--models" => list_models = true,
+            // Measuring several models without the window: everything after it is its own.
+            "--lab-report" => {
+                #[cfg(windows)]
+                unsafe {
+                    use windows_sys::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
+                    AttachConsole(ATTACH_PARENT_PROCESS);
+                }
+                let rest: Vec<String> = args.by_ref().collect();
+                let code = match labcli::parse(rest.into_iter()) {
+                    Err(e) => {
+                        eprintln!("{e}");
+                        2
+                    }
+                    // Testing several models in one go is Pro in the app, so it is here too.
+                    Ok(_) if !licence::Licensing::load().allows(licence::Feature::ResearchAutomation) => {
+                        eprintln!("--lab-report: testing several models in one go needs a Filescape Pro licence. Enter one in the app under Settings > Licensing.");
+                        3
+                    }
+                    Ok(a) => {
+                        let r = labcli::run(&a);
+                        if r.iter().any(|m| m.problem.is_some()) { 1 } else { 0 }
+                    }
+                };
+                std::process::exit(code);
+            }
             "--top" => top = args.next().and_then(|s| s.parse().ok()).unwrap_or(top),
             "--save-snapshot" => save_snapshot = args.next().map(PathBuf::from),
             "--compare" => compare = args.next().map(PathBuf::from),
@@ -185,6 +211,8 @@ fn main() -> eframe::Result {
                 println!("       filescape --cli --free-up PATH   free up the cloud files in PATH (they stay in the cloud)");
                 println!("       filescape --cli --keep PATH      keep the cloud files in PATH on this computer (downloads them)");
                 println!("       filescape --cli --models PATH    list the AI models in PATH and their copies");
+                println!("       filescape --lab-report OUT.json [--cpu] [--context N] MODEL.gguf...");
+                println!("                                        speed test and file tasks on each model, results to OUT.json (Pro)");
                 return Ok(());
             }
             _ => path = Some(PathBuf::from(a)),
