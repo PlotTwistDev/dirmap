@@ -603,6 +603,8 @@ pub(super) struct Files {
     pub(super) app_info: crate::apps::DetailsCache,
     /// Where the address bar's suggestion list was drawn.
     pub(super) suggest_rect: Option<Rect>,
+    /// Where the panes were drawn last frame (for files dropped from other apps).
+    pub(super) pane_shown: Vec<Rect>,
     /// Text worked out in the background for the clipboard (UNC paths).
     pub(super) text_rx: Option<mpsc::Receiver<String>>,
     /// Network & Remote: what the system reports, the background read, the Connect box, and
@@ -682,6 +684,7 @@ impl Files {
             look: Default::default(),
             app_info: Default::default(),
             suggest_rect: None,
+            pane_shown: Vec::new(),
             text_rx: None,
             net: Vec::new(),
             net_rx: None,
@@ -2261,6 +2264,7 @@ impl App {
         let mut picks = FPicks::default();
         self.files_keys(ui.ctx(), pointer_in, &mut picks);
         self.files_apply(picks);
+        self.files.pane_shown = rects.clone();
         for (pane, r) in rects.into_iter().enumerate() {
             // A key in the first pane can close the second (Ctrl+\).
             if pane >= self.files.panes.len() {

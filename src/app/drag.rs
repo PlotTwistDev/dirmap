@@ -60,18 +60,24 @@ pub(super) enum Verdict {
     Archive,
     /// A folder this user can't write to.
     Locked,
+    /// A link to or on a server, or into an archive: there's nothing to point at.
+    NoLink,
 }
 
 /// Judge a drop of `items` into `dest` as `op`. `writable` is what's known about the folder
 /// (`None` while it's still being found out, or where it can't be).
 pub(super) fn judge(items: &[PathBuf], dest: &Path, op: DropOp, writable: Option<bool>) -> Verdict {
     // Out of an archive is always a copy.
-    let op = if items.iter().any(|p| crate::fsys::archive::inside(p)) { DropOp::Copy } else { op };
+    let linking = op == DropOp::Link;
+    let op = if !linking && items.iter().any(|p| crate::fsys::archive::inside(p)) { DropOp::Copy } else { op };
     if items.iter().any(|s| dest.starts_with(s)) {
         return Verdict::IntoSelf;
     }
     if op == DropOp::Move && !items.is_empty() && items.iter().all(|s| s.parent() == Some(dest)) {
         return Verdict::Same;
+    }
+    if linking && (crate::fsys::remote::is_remote(dest) || items.iter().any(|p| crate::fsys::remote::is_remote(p) || crate::fsys::archive::inside(p))) {
+        return Verdict::NoLink;
     }
     if crate::fsys::archive::split(dest).is_some() {
         return Verdict::Archive;
@@ -91,6 +97,8 @@ pub(super) enum Look {
     Upload,
     /// A copy from a server.
     Download,
+    /// Making links (aliases, shortcuts).
+    Link,
     /// Something that isn't a file operation, like adding a favourite.
     Other,
     /// Can't go there.
@@ -105,6 +113,7 @@ impl Look {
             Look::Move | Look::Other => (style::DARK.accent, style::LIGHT.accent),
             Look::Copy => (Color32::from_rgb(0x3f, 0xb9, 0x50), Color32::from_rgb(0x1a, 0x7f, 0x37)),
             Look::Upload | Look::Download => (Color32::from_rgb(0xa3, 0x7c, 0xf0), Color32::from_rgb(0x6e, 0x40, 0xc9)),
+            Look::Link => (Color32::from_rgb(0x2f, 0xb8, 0xc4), Color32::from_rgb(0x0b, 0x76, 0x82)),
             Look::No => (Color32::from_rgb(0xf0, 0x5b, 0x55), Color32::from_rgb(0xc6, 0x28, 0x28)),
             Look::Locked => (Color32::from_rgb(0xe8, 0xa3, 0x2c), Color32::from_rgb(0xa8, 0x62, 0x00)),
         };
@@ -120,6 +129,7 @@ impl Look {
         match self {
             Look::Copy | Look::Upload | Look::Download => egui::CursorIcon::Copy,
             Look::No | Look::Locked => egui::CursorIcon::NoDrop,
+            Look::Link => egui::CursorIcon::Alias,
             Look::Move | Look::Other => egui::CursorIcon::Grabbing,
         }
     }
@@ -163,6 +173,7 @@ pub(super) fn wording(items: &[PathBuf], dirs: &[bool], dest: &Path, v: Verdict)
                 DropOp::Copy if remote_from && !remote_to => (Look::Download, format!("Download {what} to {to}"), hint),
                 DropOp::Copy => (Look::Copy, format!("Copy {what} to {to}"), hint),
                 DropOp::Move => (Look::Move, format!("Move {what} to {to}"), hint),
+                DropOp::Link => (Look::Link, link_title(items, dirs, &to), hint),
             }
         }
         Verdict::Same => (Look::No, "Already in this folder".into(), capital(dnd::keys_hint(DropOp::Move)) + " here"),
@@ -173,6 +184,27 @@ pub(super) fn wording(items: &[PathBuf], dirs: &[bool], dest: &Path, v: Verdict)
         }
         Verdict::Archive => (Look::No, "Destination is read-only".into(), "Archives can't be changed. Extract it first.".into()),
         Verdict::Locked => (Look::Locked, "Destination is read-only".into(), format!("You don't have permission to add files to {to}")),
+        Verdict::NoLink => (Look::No, format!("Cannot make {} here", link_words().1), "Servers and archives don't take links".into()),
+    }
+}
+
+/// What a link is called on this system: (one, many).
+fn link_words() -> (&'static str, &'static str) {
+    if cfg!(target_os = "macos") {
+        ("alias", "aliases")
+    } else if cfg!(windows) {
+        ("shortcut", "shortcuts")
+    } else {
+        ("link", "links")
+    }
+}
+
+/// "Make an alias of report.pdf in Documents", "Make 3 shortcuts in Desktop".
+fn link_title(items: &[PathBuf], dirs: &[bool], to: &str) -> String {
+    let (one, many) = link_words();
+    match items {
+        [_] => format!("Make {} {one} of {} in {to}", if one == "alias" { "an" } else { "a" }, noun(items, dirs)),
+        _ => format!("Make {} {many} in {to}", group(items.len() as u64)),
     }
 }
 
@@ -241,6 +273,8 @@ pub(super) struct Drag {
     /// What was drawn last frame: the offer and where the pointer was, for the card's exit.
     last: Option<(Option<Offer>, Pos2)>,
     leaving: Option<Leaving>,
+    /// Files dragged in from another app: the items, which are folders, and their card.
+    outside: Option<(Vec<PathBuf>, Vec<bool>, Session)>,
 }
 
 /// How long the card takes to lift, fan its stack out, settle into a target and fade when a
@@ -363,7 +397,7 @@ impl App {
     pub(super) fn folder_drop_as(&mut self, ui: &egui::Ui, resp: &egui::Response, dest: &Path, kind: Target) -> Option<fileops::Drop> {
         let items = resp.dnd_hover_payload::<DragItems>()?;
         self.files.drop_claimed = true;
-        let op = dnd::op_for(&items.0, dest, ui.input(|i| i.modifiers), &self.drives);
+        let op = dnd::op_for(&items.0, dest, drop_keys(ui), &self.drives);
         let v = judge(&items.0, dest, op, self.drag.writable(dest, ui.ctx()));
         if kind == Target::Background && v == Verdict::Same {
             self.drag.offer = None;
@@ -380,10 +414,54 @@ impl App {
             }
         }
         let dropped = resp.dnd_release_payload::<DragItems>()?;
+        self.dropped(dropped.0.clone(), dest, v)
+    }
+
+    /// A drop let go: links are made here; moves and copies go back to the view.
+    fn dropped(&mut self, items: Vec<PathBuf>, dest: &Path, v: Verdict) -> Option<fileops::Drop> {
         match v {
-            Verdict::Go(op) => Some((dropped.0.clone(), dest.to_path_buf(), op)),
+            Verdict::Go(DropOp::Link) => {
+                self.make_links(items, dest.to_path_buf());
+                None
+            }
+            Verdict::Go(op) => Some((items, dest.to_path_buf(), op)),
             _ => None,
         }
+    }
+
+    /// Make a link to each item in `dest`, in the background; Undo removes them.
+    pub(super) fn make_links(&mut self, items: Vec<PathBuf>, dest: PathBuf) {
+        if self.busy_note() {
+            return;
+        }
+        let (one, many) = link_words();
+        let to = dnd::folder_name(&dest);
+        let label = if items.len() == 1 { format!("Making {one} in {to}") } else { format!("Making {} {many} in {to}", items.len()) };
+        let rec = self.ops.record();
+        self.run_op_select(label, move || {
+            let mut made = Vec::new();
+            let mut errors = Vec::new();
+            for p in &items {
+                match crate::transfer::make_link(p, &dest) {
+                    Ok(at) => {
+                        rec.lock().unwrap().push(crate::transfer::Step::Created(at.clone()));
+                        made.push(at);
+                    }
+                    Err(e) => errors.push(e),
+                }
+            }
+            let note = match made.len() {
+                0 => None,
+                1 => Some(format!("Made {} {one} in {to}.", if one == "alias" { "an" } else { "a" })),
+                n => Some(format!("Made {n} {many} in {to}.")),
+            };
+            let r = match (errors.is_empty(), note) {
+                (true, note) => Ok(note),
+                (false, Some(note)) => Err(format!("{note} {}", errors.join(" "))),
+                (false, None) => Err(errors.join(" ")),
+            };
+            (r, made.clone(), Vec::new())
+        });
     }
 
     /// A drop target that isn't a widget of its own: a treemap tile or a sunburst segment. `rect`
@@ -391,7 +469,7 @@ impl App {
     /// only while the pointer is over it. Folders here don't open by themselves; the map zooms.
     pub(super) fn area_drop(&mut self, ui: &egui::Ui, rect: Rect, dest: &Path) -> Option<fileops::Drop> {
         let items = egui::DragAndDrop::payload::<DragItems>(ui.ctx())?;
-        let op = dnd::op_for(&items.0, dest, ui.input(|i| i.modifiers), &self.drives);
+        let op = dnd::op_for(&items.0, dest, drop_keys(ui), &self.drives);
         let v = judge(&items.0, dest, op, self.drag.writable(dest, ui.ctx()));
         let (look, title, hint) = wording(&items.0, &items.1, dest, v);
         self.drag.offer(ui, rect, look, title, hint);
@@ -399,10 +477,7 @@ impl App {
             return None;
         }
         let items = egui::DragAndDrop::take_payload::<DragItems>(ui.ctx())?;
-        match v {
-            Verdict::Go(op) => Some((items.0.clone(), dest.to_path_buf(), op)),
-            _ => None,
-        }
+        self.dropped(items.0.clone(), dest, v)
     }
 
     /// The offer this frame, if any, and whether it takes the drop (for a target that draws its
@@ -418,6 +493,7 @@ impl App {
         let dark = ctx.global_style().visuals.dark_mode;
         let look = self.view().drag_look;
         self.draw_leaving(ctx, now, dark, look);
+        self.outside_drop(ctx, now, dark, look);
         let Some(items) = egui::DragAndDrop::payload::<DragItems>(ctx) else {
             if self.drag.session.is_some() {
                 self.drag.end(now, false);
@@ -483,6 +559,77 @@ impl App {
         ctx.request_repaint();
     }
 
+    /// Files dragged in from Finder, Explorer or another app. The system doesn't say where the
+    /// pointer is until they're let go, so they go into the folder shown: the focused pane in Files
+    /// and Remote, the file manager in Storage Analysis (AI Models' Ask AI takes them itself).
+    /// They're copied, as the keys held can't be known either; a server folder gets an upload.
+    fn outside_drop(&mut self, ctx: &egui::Context, now: f64, dark: bool, look: DragLook) {
+        let (hover, dropped) = ctx.input(|i| {
+            (
+                i.raw.hovered_files.iter().filter_map(|f| f.path.clone()).filter(|p| p.is_absolute()).collect::<Vec<_>>(),
+                i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| p.is_absolute()).collect::<Vec<_>>(),
+            )
+        });
+        if hover.is_empty() && dropped.is_empty() {
+            self.drag.outside = None;
+            return;
+        }
+        let Some((dest, rect)) = self.outside_target() else {
+            self.drag.outside = None;
+            return;
+        };
+        let items = if dropped.is_empty() { hover } else { dropped.clone() };
+        if self.drag.outside.as_ref().is_none_or(|o| o.0 != items) {
+            // Looked at once per drag, not every frame.
+            let dirs: Vec<bool> = items.iter().enumerate().map(|(i, p)| i < 200 && p.is_dir()).collect();
+            let faces = items.iter().zip(&dirs).take(3).map(|(p, &d)| self.face_of(p, d)).collect();
+            let session = Session { key: 0, count: items.len(), folder: dirs == [true], what: noun(&items, &dirs), size: None, faces, born: now };
+            self.drag.outside = Some((items.clone(), dirs, session));
+        }
+        let Some((items, dirs, _)) = &self.drag.outside else { return };
+        let v = judge(items, &dest, DropOp::Copy, self.drag.writable(&dest, ctx));
+        let (l, title, hint) = wording(items, dirs, &dest, v);
+        let hint = if l.accepts() { "Dropped here, they're copied into the folder shown".to_string() } else { hint };
+        if !dropped.is_empty() {
+            self.drag.outside = None;
+            match v {
+                Verdict::Go(_) => self.transfer(dropped, dest, true),
+                _ => self.ops.notice = Some((format!("{title}. {hint}."), true)),
+            }
+            return;
+        }
+        if look != DragLook::System && l.accepts() {
+            let c = l.colour(dark);
+            let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("drag-target")));
+            let r = rect.shrink(2.0);
+            painter.rect_filled(r, style::RADIUS as f32, c.gamma_multiply(if dark { 0.12 } else { 0.08 }));
+            painter.rect_stroke(r, style::RADIUS as f32, Stroke::new(2.0, c), egui::StrokeKind::Inside);
+        }
+        let offer = Offer { rect, clip: rect, look: l, title, hint, ring: None };
+        let Some((_, _, s)) = &self.drag.outside else { return };
+        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("drag-card")));
+        // In the middle of the folder, where it's seen whatever the pointer is doing.
+        let at = rect.center() - vec2(120.0, 30.0);
+        draw_any(&painter, &mut self.icons, look, s, Some(&offer), at, 1.0, ctx.content_rect(), dark);
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+    }
+
+    /// Where files from another app go, and the area that stands for it.
+    fn outside_target(&self) -> Option<(PathBuf, Rect)> {
+        match self.files.prefs.workspace {
+            files::Workspace::Files | files::Workspace::Remote => {
+                let rect = *self.files.pane_shown.get(self.files.focus).or(self.files.pane_shown.first())?;
+                Some((self.files.here().dir()?.to_path_buf(), rect))
+            }
+            files::Workspace::Analysis => {
+                let rect = self.browser.rect?;
+                self.shown_tree()?;
+                Some((self.full_path(&self.browser.folder), rect))
+            }
+            _ => None,
+        }
+    }
+
     /// The card of a drag that has just ended: gliding into the folder it was dropped on and
     /// shrinking away, or fading where it was let go.
     fn draw_leaving(&mut self, ctx: &egui::Context, now: f64, dark: bool, look: DragLook) {
@@ -515,6 +662,21 @@ impl App {
         let ext = if is_dir { String::new() } else { path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default() };
         Face::Icon { is_dir, ext }
     }
+}
+
+/// The keys held for a drop: as they were when the button was let go, if it was let go this
+/// frame (keys let go straight after the button, in the same frame, don't change the drop).
+pub(super) fn drop_keys(ui: &egui::Ui) -> egui::Modifiers {
+    ui.input(|i| {
+        i.events
+            .iter()
+            .rev()
+            .find_map(|e| match e {
+                egui::Event::PointerButton { pressed: false, modifiers, .. } => Some(*modifiers),
+                _ => None,
+            })
+            .unwrap_or(i.modifiers)
+    })
 }
 
 /// A ring filling clockwise from the top as a held folder gets ready to open.
@@ -639,6 +801,14 @@ fn draw_sign(painter: &egui::Painter, centre: Pos2, rad: f32, look: Look, dark: 
             painter.line_segment([centre + vec2(-d, d), centre + vec2(d, -d)], st);
         }
         Look::Locked => kit::icons::paint(painter, r, Icon::Lock, w),
+        Look::Link => {
+            // The alias arrow: up from the bottom left, then bending to the right.
+            let a = rad * 0.5;
+            let p = |x: f32, y: f32| centre + vec2(x * a, y * a);
+            painter.add(egui::Shape::line(vec![p(-0.8, 0.9), p(-0.8, 0.1), p(-0.35, -0.5), p(0.85, -0.5)], st));
+            painter.line_segment([p(0.85, -0.5), p(0.4, -0.95)], st);
+            painter.line_segment([p(0.85, -0.5), p(0.4, -0.05)], st);
+        }
     }
 }
 
