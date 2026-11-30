@@ -181,6 +181,8 @@ pub(super) struct ShaderShown {
     blocks: Vec<crate::help::doc::Block>,
     /// Checked and planned for drawing (never run until asked).
     pub ready: Option<Arc<crate::shaderrun::Ready>>,
+    /// A material's file as a tree (its MaterialX nodes or USD prims), for its own tab.
+    tree: Option<Arc<crate::structview::Tree>>,
     /// The drawn picture last looked for: its view, the drawing count it was looked for at,
     /// and the picture if there was one.
     drawn: std::sync::Mutex<Option<ShaderPicture>>,
@@ -1165,7 +1167,9 @@ fn coloured(path: &Path, text: String, truncated: bool) -> Content {
             md.push_str("\n");
             md.push_str(&r.markdown());
         }
-        Arc::new(ShaderShown { blocks: crate::help::doc::parse(&md), info, ready, drawn: std::sync::Mutex::new(None), live: Default::default() })
+        // A material's document keeps its tree of nodes or prims beside the picture.
+        let tree = crate::scene::claims(&name).then(|| crate::scene::read(path).ok()).flatten().map(Arc::new);
+        Arc::new(ShaderShown { blocks: crate::help::doc::parse(&md), info, ready, tree, drawn: std::sync::Mutex::new(None), live: Default::default() })
     });
     Content::Text { text, truncated, colours, shader }
 }
@@ -1569,17 +1573,9 @@ impl App {
         let details = self.files.prefs.map_preview_tab == PreviewTab::Details;
         self.selection_tally(ui);
         let Some((path, e)) = self.look_target() else {
-            // Nothing selected in a folder: the tree of the folder itself, so a jump made from
-            // the tree can carry on down.
+            // Nothing selected in a folder: an overview of the folder itself.
             if let Some(dir) = self.files.here().dir().map(Path::to_path_buf).filter(|_| self.files.cur().selected.is_empty()) {
-                ui.add_space(6.0);
-                ui.add(egui::Label::new(egui::RichText::new(dir.file_name().map_or_else(|| dir.shown(), |n| n.to_string_lossy().into_owned())).strong()).truncate());
-                ui.add_space(2.0);
-                let w = ui.available_width();
-                let h = (tall - 96.0).max(140.0);
-                self.folder_tree(ui, &dir, vec2(w, h), super::ftree::TreeIn::Files);
-                ui.add_space(6.0);
-                ui.label(egui::RichText::new("Select an item to see its preview. Space opens a large preview.").color(pal.weak).size(11.5));
+                self.folder_overview(ui, &dir, tall - 34.0);
                 return;
             }
             ui.add_space((tall * 0.28).max(30.0));
@@ -2457,6 +2453,10 @@ fn is_binary_plist(path: &Path) -> bool {
 fn as_tree(path: &Path, size: u64, loaded: Content) -> Content {
     let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let binary = matches!(loaded, Content::Binary);
+    // A material Filescape can draw: shown as a shader, with its tree on a tab of its own.
+    if matches!(&loaded, Content::Text { shader: Some(_), .. }) {
+        return loaded;
+    }
     // A USD scene or MaterialX document: its prims or materials as a tree, the text a click away.
     if crate::scene::claims(&name) && !binary && !matches!(loaded, Content::Text { truncated: true, .. }) {
         return match crate::scene::read(path) {
@@ -2678,6 +2678,9 @@ fn shader_view(ui: &mut egui::Ui, path: &Path, text: &str, truncated: bool, size
                 ui.selectable_value(&mut tab, 0, "Rendered");
             }
             ui.selectable_value(&mut tab, 1, "Overview");
+            if sh.tree.is_some() {
+                ui.selectable_value(&mut tab, 3, if sh.info.lang == crate::shader::Lang::Usd { "Scene" } else { "Nodes" });
+            }
             ui.selectable_value(&mut tab, 2, "Source");
             // The language and stage where there's room beside the button.
             if ui.available_width() > 260.0 {
@@ -2693,7 +2696,7 @@ fn shader_view(ui: &mut egui::Ui, path: &Path, text: &str, truncated: bool, size
         if drawable && narrow {
             ui.horizontal(|ui| render_button(ui, running, &mut render));
         }
-        if tab == 0 && !drawable {
+        if (tab == 0 && !drawable) || (tab == 3 && sh.tree.is_none()) {
             tab = 2;
         }
         ui.separator();
@@ -2715,6 +2718,12 @@ fn shader_view(ui: &mut egui::Ui, path: &Path, text: &str, truncated: bool, size
                 });
             }
             shader_picture(ui, path, sh, view, job.as_ref(), &mut render);
+            return;
+        }
+        if tab == 3
+            && let Some(t) = &sh.tree
+        {
+            tree_view(ui, path, t, ui.available_size());
             return;
         }
         egui::ScrollArea::vertical().id_salt(("look-shader", path, tab)).auto_shrink(false).show(ui, |ui| {
