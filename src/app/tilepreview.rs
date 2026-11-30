@@ -555,6 +555,12 @@ impl App {
         } else if is_app {
             let (r, _) = ui.allocate_exact_size(vec2(w, 112.0), Sense::hover());
             self.icons.paint_app(ui, Rect::from_center_size(r.center(), vec2(96.0, 96.0)), &path, e.modified);
+        } else if n.is_dir && !crate::fsys::remote::is_remote(&path) && !crate::packages::is_package(&path, &n.name) {
+            // A folder: what's inside it, sized from the analysis; a click goes there on the map.
+            let facts = ui.data(|d| d.get_temp::<f32>(egui::Id::new("map-preview-facts"))).unwrap_or(220.0);
+            let above = ui.cursor().top() - ui.max_rect().top();
+            let h = (tall - above - facts - 10.0).max(tall * 0.45).max(140.0);
+            self.folder_tree(ui, &path, vec2(w, h), super::ftree::TreeIn::Map);
         } else if n.is_dir {
             let (r, _) = ui.allocate_exact_size(vec2(w, 96.0), Sense::hover());
             self.icons.paint(ui, Rect::from_center_size(r.center(), vec2(64.0, 64.0)), true, "", Color32::GRAY);

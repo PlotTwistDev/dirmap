@@ -289,6 +289,7 @@ impl App {
         let mut benched = None;
         let mut steered_ev = None;
         let mut compared_ev = None;
+        let mut behaved = false;
         let events: Vec<Event> = e.rx.try_iter().collect();
         for ev in events {
             got = true;
@@ -304,6 +305,11 @@ impl App {
                     self.ask.actual_context = context;
                     self.ask.loaded = self.ask.picked.clone().map(|(p, n)| (p, n, self.ask.context()));
                     self.ask.problem = None;
+                }
+                Event::Text(t) if self.ask.lab_state.behaviour.waiting.is_some() => self.ask.lab_state.behaviour.text(&t),
+                Event::Done(_) if self.ask.lab_state.behaviour.waiting.is_some() => {
+                    self.ask.phase = Phase::Idle;
+                    behaved = true;
                 }
                 Event::Text(t) => {
                     let w = self.ask.asker;
@@ -353,6 +359,9 @@ impl App {
                 }
                 Event::Error(_) if self.ask.retrying => self.ask.retrying = false,
                 Event::Error(err) => {
+                    if self.ask.lab_state.behaviour.running() {
+                        self.ask.lab_state.behaviour.failed(&err);
+                    }
                     self.ask.lab_state.bench_progress = None;
                     self.ask.lab_state.compare.waiting = None;
                     self.ask.lab_state.compare.left.clear();
@@ -379,6 +388,9 @@ impl App {
         }
         if let Some((side, run)) = compared_ev {
             self.lab_compared(side, run);
+        }
+        if behaved {
+            self.behaviour_answered();
         }
         if let Some((plain, steered, push)) = steered_ev
             && !self.lab_swept(plain.clone(), steered.clone())

@@ -2,7 +2,7 @@
 //! elsewhere simple drawn glyphs are used.
 
 use eframe::egui::{self, Color32, Rect, TextureHandle};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
@@ -12,6 +12,10 @@ pub struct Icons {
     cache: HashMap<String, Option<TextureHandle>>,
     /// Applications' own icons, by path (see [`Icons::paint_app`]).
     apps: HashMap<PathBuf, AppIcon>,
+    /// Applications sent to the worker and not answered yet. A path is never queued twice, and
+    /// at most [`APP_ICONS_PENDING`] are queued at once, so a view that keeps asking (every frame,
+    /// for hundreds of apps) can't pile up work faster than the worker gets through it.
+    pending: HashSet<PathBuf>,
     worker: Option<AppWorker>,
 }
 
@@ -35,6 +39,12 @@ struct AppWorker {
 const APP_ICON_PX: u32 = 128;
 /// Forget every loaded icon past this many (they load again as needed).
 const APP_ICONS_MAX: usize = 600;
+/// Most icon loads waiting for the worker at once. Before this limit two views that kept
+/// re-asking for the same apps queued requests every frame, with no bound: the queue reached
+/// about 25 GB on a 16 GB Mac and swapping stalled the whole system (WindowServer's watchdog
+/// restarted the Mac). Past the limit an app keeps its placeholder and is asked for again on a
+/// later frame, once the worker has caught up.
+const APP_ICONS_PENDING: usize = 64;
 
 const DIR_KEY: &str = "<dir>";
 
@@ -83,26 +93,40 @@ impl Icons {
         let ctx = ctx.clone();
         self.take_loaded(&ctx);
         if crate::apps::prefs().icons {
-            match self.apps.get(path) {
-                Some(a) if a.stamp == stamp => {
-                    if let Some(t) = &a.tex {
-                        let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-                        painter.image(t.id(), rect, uv, Color32::WHITE);
-                        return;
-                    }
-                }
-                _ => self.ask_app(&ctx, path, stamp),
+            let (asked, tex) = match self.apps.get(path) {
+                Some(a) => (Some(a.stamp), a.tex.clone()),
+                None => (None, None),
+            };
+            if needs_load(asked, stamp) {
+                self.ask_app(&ctx, path, stamp, tex.clone());
+            }
+            // The icon already loaded stays up while a newer one loads.
+            if let Some(t) = tex {
+                let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+                painter.image(t.id(), rect, uv, Color32::WHITE);
+                return;
             }
         }
         paint_app_glyph(painter, rect);
     }
 
-    fn ask_app(&mut self, ctx: &egui::Context, path: &Path, stamp: i64) {
-        if self.apps.len() >= APP_ICONS_MAX {
+    fn ask_app(&mut self, ctx: &egui::Context, path: &Path, stamp: i64, tex: Option<TextureHandle>) {
+        if !may_queue(&self.pending, path) {
+            if self.pending.contains(path) {
+                // Already on its way (the worker reads the bundle as it is when it gets there):
+                // note the newer stamp so this isn't asked again.
+                if let Some(a) = self.apps.get_mut(path) {
+                    a.stamp = a.stamp.max(stamp);
+                }
+            }
+            // Otherwise the queue is full: not marked as asked, so a later frame asks again.
+            return;
+        }
+        if self.apps.len() >= APP_ICONS_MAX && !self.apps.contains_key(path) {
             self.apps.clear();
         }
-        // Marked as asked for, so it's asked once; filled in when it arrives.
-        self.apps.insert(path.to_path_buf(), AppIcon { stamp, tex: None });
+        // Marked as asked for, so it's asked once for this stamp; filled in when it arrives.
+        self.apps.insert(path.to_path_buf(), AppIcon { stamp, tex });
         let w = self.worker.get_or_insert_with(|| {
             let (ask, rx) = mpsc::channel::<(PathBuf, i64)>();
             let (tx, done) = mpsc::channel();
@@ -118,21 +142,27 @@ impl Icons {
             });
             AppWorker { ask, done }
         });
-        let _ = w.ask.send((path.to_path_buf(), stamp));
+        if w.ask.send((path.to_path_buf(), stamp)).is_ok() {
+            self.pending.insert(path.to_path_buf());
+        }
     }
 
     fn take_loaded(&mut self, ctx: &egui::Context) {
         let Some(w) = &self.worker else { return };
-        while let Ok((p, stamp, px)) = w.done.try_recv() {
+        while let Ok((p, _stamp, px)) = w.done.try_recv() {
+            self.pending.remove(&p);
             let tex = px.map(|(w, h, rgba)| {
                 let img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
                 let opts = egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR };
                 ctx.load_texture(format!("app-icon:{}", p.display()), img, opts)
             });
-            if let Some(a) = self.apps.get_mut(&p)
-                && a.stamp == stamp
-            {
-                a.tex = tex;
+            // Taken whatever stamp it was asked with: the worker read the bundle as it is now, and
+            // a newer stamp noted while it was queued didn't queue it again.
+            if let Some(a) = self.apps.get_mut(&p) {
+                // Keep the icon shown so far if the reload found none.
+                if tex.is_some() {
+                    a.tex = tex;
+                }
             }
         }
     }
@@ -161,6 +191,21 @@ impl Icons {
             paint_glyph(ui.painter(), rect, is_dir, ext, tint);
         }
     }
+}
+
+/// Whether an application's icon must be (re)loaded: never asked for, or asked for with an older
+/// stamp (the app was updated). Views pass different stamps for the same app (a folder listing
+/// has the bundle's own modified time, a scan the newest file inside it), so an older stamp
+/// never asks again: comparing for equality made two views showing the same app take turns
+/// asking, each throwing the other's icon away, and the app was left with the drawn glyph.
+fn needs_load(asked: Option<i64>, stamp: i64) -> bool {
+    asked.is_none_or(|a| stamp > a)
+}
+
+/// Whether a load for `path` may go to the worker: not already queued, and the queue not full
+/// (see [`APP_ICONS_PENDING`]).
+fn may_queue(pending: &HashSet<PathBuf>, path: &Path) -> bool {
+    !pending.contains(path) && pending.len() < APP_ICONS_PENDING
 }
 
 /// Fallback icons: a manila folder, or a page with a folded corner in the extension's color.
@@ -353,5 +398,37 @@ mod win {
             ReleaseDC(std::ptr::null_mut(), dc);
             (lines == h as i32).then_some(buf)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{APP_ICONS_PENDING, may_queue, needs_load};
+    use std::collections::HashSet;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn app_icons_load_once_per_newer_stamp() {
+        assert!(needs_load(None, 5));
+        assert!(!needs_load(Some(5), 5));
+        // An older stamp from another view keeps the loaded icon instead of asking again.
+        assert!(!needs_load(Some(9), 5));
+        assert!(needs_load(Some(5), 9));
+    }
+
+    #[test]
+    fn app_icon_queue_is_bounded() {
+        let mut pending = HashSet::new();
+        assert!(may_queue(&pending, Path::new("/Applications/A.app")));
+        pending.insert(PathBuf::from("/Applications/A.app"));
+        // Asked again while queued: not queued twice.
+        assert!(!may_queue(&pending, Path::new("/Applications/A.app")));
+        for i in 1..APP_ICONS_PENDING {
+            pending.insert(PathBuf::from(format!("/Applications/{i}.app")));
+        }
+        // Full: nothing more until the worker answers some.
+        assert!(!may_queue(&pending, Path::new("/Applications/B.app")));
+        pending.remove(Path::new("/Applications/A.app"));
+        assert!(may_queue(&pending, Path::new("/Applications/B.app")));
     }
 }

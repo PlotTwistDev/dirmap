@@ -91,9 +91,30 @@ models), `.fs` (F#), `.ps` (PostScript), `.metal` files that are SceneKit surfac
 - Flat pictures keep alpha: see-through parts go over a checkerboard, unless the picture is
   see-through all over (most likely an alpha left at zero), which is shown opaque.
 
-## Later phases (not built)
+## Phase D (Rich's phase 4): advanced material systems
 
-D (Rich's phase 4): advanced material systems. To be agreed with Rich first.
+Rich said "proceed" (30 Nov). His Mac has no real MaterialX materials (its 651 `.mtlx` are
+libraries in Blender, Xcode and the system), 19 `.usda` scenes with UsdPreviewSurface, and
+`.usdz` files that mostly hold binary `.usdc`, which isn't read. Stages:
+
+1. Materials on the reference objects (built). `src/material.rs` reads the first material of a
+   `.mtlx` (standard_surface, open_pbr_surface, UsdPreviewSurface, gltf_pbr, surface_unlit) or a
+   `.usda` (UsdPreviewSurface with UsdUVTexture) into slots (base colour and weight, metallic,
+   roughness, specular, coat, emission, opacity, normal, occlusion), each a value or a picture.
+   Graphs are followed only through images and simple steps (normalmap, convert, extract,
+   swizzle, constant, multiply by a value); anything else is the surface's default, with a note.
+   `material::wgsl` writes a WGSL fragment shader: the file's values in a `Material` uniform
+   named after the file's inputs (so they become sliders), pictures as `texN` textures, GGX
+   lighting from the studio (`sc: Scene` at group 2, filled with the scene's uniforms by the
+   helper; `shadercommon.wgsl` is shared with the scene shader), normal maps through a
+   derivative tangent frame. `shader::read_file` gives such files an `Info` (`Lang::MaterialX` /
+   `Lang::Usd`, the pictures as includes, so the cache key follows them); `shaderrun` plans them
+   for the 3D view only. Pictures are read by the app (≤ 64 MB files, made ≤ 1024 px) and sent
+   after the `Load` message (`Request::Load.textures`, ≤ 8), with mipmaps made in the helper.
+   The preview keeps the file's tree on a **Nodes**/**Scene** tab.
+2. The user's own pictures for a shader's or material's textures (not built).
+3. Before and after: a filter beside its reference picture, a moved mesh beside the unmoved
+   one (not built).
 
 The earlier list, for reference:
 
