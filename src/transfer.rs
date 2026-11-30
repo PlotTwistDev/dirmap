@@ -461,6 +461,54 @@ fn move_with(from: &Path, to: &Path, ctl: &Ctl) -> Result<(), String> {
 /// Undo recorded steps, last first. Returns the problems (empty when all went back), the
 /// paths that changed and the steps that would redo it.
 pub fn undo(steps: &[Step]) -> (Vec<String>, Vec<PathBuf>, Vec<Step>) {
+    undo_since(steps, None)
+}
+
+/// Slack for clocks and file systems that keep coarse times (FAT keeps 2 seconds).
+const CHANGED_SLACK: Duration = Duration::from_secs(3);
+
+/// How many items inside a made folder are looked at for changes before giving up looking.
+const CHANGED_LOOK: usize = 50_000;
+
+/// Something at or inside `p` was changed after `since`: a file saved, or something added
+/// to or removed from a folder (which changes the folder's time). Only times are read.
+fn changed_since(p: &Path, since: SystemTime) -> bool {
+    let after = |t: Option<SystemTime>| t.is_some_and(|t| t > since + CHANGED_SLACK);
+    if remote::is_remote(p) {
+        return stat(p).is_ok_and(|(_, _, t)| after(t));
+    }
+    let Ok(md) = fs::symlink_metadata(p) else { return false };
+    if after(md.modified().ok()) {
+        return true;
+    }
+    if !md.is_dir() {
+        return false;
+    }
+    let mut left = CHANGED_LOOK;
+    let mut dirs = vec![p.to_path_buf()];
+    while let Some(d) = dirs.pop() {
+        let Ok(rd) = fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            if left == 0 {
+                return false;
+            }
+            left -= 1;
+            let Ok(md) = e.metadata() else { continue };
+            if after(md.modified().ok()) {
+                return true;
+            }
+            if md.is_dir() {
+                dirs.push(e.path());
+            }
+        }
+    }
+    false
+}
+
+/// `undo`, for a change that finished at `since`: an item it made that has been changed since
+/// (a copy edited, files put into a new folder) is left where it is, so Undo never takes away
+/// someone's later work.
+pub fn undo_since(steps: &[Step], since: Option<SystemTime>) -> (Vec<String>, Vec<PathBuf>, Vec<Step>) {
     let mut errors = Vec::new();
     let mut touched = Vec::new();
     let mut redo = Vec::new();
@@ -470,6 +518,12 @@ pub fn undo(steps: &[Step]) -> (Vec<String>, Vec<PathBuf>, Vec<Step>) {
                 touched.push(p.clone());
                 if !exists(p) {
                     Ok(())
+                } else if since.is_some_and(|t| changed_since(p, t)) {
+                    Err(format!(
+                        "{} has changed since, so it was left where it is (move it to the {} yourself if you don't want it).",
+                        crate::fsys::PathShow::shown(p.as_path()),
+                        actions::BIN
+                    ))
                 } else if remote::is_remote(p) {
                     remote::delete(p).map_err(|e| format!("Couldn't remove {}: {}", crate::fsys::PathShow::shown(p.as_path()), remote::describe(&e)))
                 } else {
@@ -770,6 +824,62 @@ mod bin_tests {
         assert!(errs.is_empty(), "{errs:?}");
         assert_eq!(fs::read_to_string(b.join("shot.exr")).unwrap(), "old");
         assert_eq!(fs::read_to_string(a.join("shot.exr")).unwrap(), "new");
+        fs::remove_dir_all(&d).ok();
+    }
+
+    /// With a real Trash: Undo of a copy sends the copy there, and Redo puts it back.
+    #[test]
+    fn copy_undo_and_redo_go_through_the_trash() {
+        if std::process::Command::new("gio").arg("version").output().is_err() {
+            return;
+        }
+        let d = std::env::temp_dir().join(format!("dirmap-bin-copy-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        let (a, b) = (d.join("a"), d.join("b"));
+        fs::create_dir_all(a.join("plates")).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        fs::write(a.join("plates/one.exr"), "1").unwrap();
+        let out = transfer(&[a.join("plates")], &b, true, &mut |_| Choice::Stop);
+        assert!(out.errors.is_empty(), "{:?}", out.errors);
+        let (errs, _, redo) = undo_since(&out.steps, Some(SystemTime::now()));
+        if errs.iter().any(|e| e.contains("Couldn't remove")) {
+            eprintln!("skipped: {errs:?}");
+            fs::remove_dir_all(&d).ok();
+            return;
+        }
+        assert!(errs.is_empty(), "{errs:?}");
+        assert!(!b.join("plates").exists());
+        assert!(a.join("plates/one.exr").exists(), "the original stays");
+        assert!(matches!(&redo[0], Step::Trashed { receipt: Some(_), .. }), "{redo:?}");
+        let (errs, _, _) = undo(&redo);
+        assert!(errs.is_empty(), "{errs:?}");
+        assert_eq!(fs::read_to_string(b.join("plates/one.exr")).unwrap(), "1");
+        fs::remove_dir_all(&d).ok();
+    }
+}
+
+#[cfg(test)]
+mod changed_tests {
+    use super::*;
+
+    /// A copy changed after the copy finished is left alone by Undo, file or folder.
+    #[test]
+    fn undo_leaves_changed_copies() {
+        let d = std::env::temp_dir().join(format!("dirmap-changed-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("folder/deep")).unwrap();
+        fs::write(d.join("file.txt"), "edited").unwrap();
+        fs::write(d.join("folder/deep/new.txt"), "added").unwrap();
+        let before = SystemTime::now() - Duration::from_secs(60);
+        assert!(changed_since(&d.join("file.txt"), before));
+        assert!(changed_since(&d.join("folder"), before));
+        assert!(!changed_since(&d.join("folder"), SystemTime::now()));
+        let steps = vec![Step::Created(d.join("file.txt")), Step::Created(d.join("folder"))];
+        let (errs, _, redo) = undo_since(&steps, Some(before));
+        assert_eq!(errs.len(), 2, "{errs:?}");
+        assert!(errs[0].contains("has changed since"), "{errs:?}");
+        assert!(redo.is_empty());
+        assert!(d.join("file.txt").exists() && d.join("folder/deep/new.txt").exists());
         fs::remove_dir_all(&d).ok();
     }
 }

@@ -184,6 +184,8 @@ pub(super) struct Ops {
 pub(super) struct UndoEntry {
     pub label: String,
     pub steps: Vec<Step>,
+    /// When the change finished: what it made and was changed after this stays on Undo.
+    pub at: std::time::SystemTime,
 }
 
 /// The reply to a clash: the choice, and whether it goes for the rest of this kind too.
@@ -671,11 +673,11 @@ impl App {
                             // An Undo's steps can be redone, and a Redo's undone again.
                             if !steps.is_empty() {
                                 let stack = if to_redo { &mut self.ops.redo } else { &mut self.ops.undo };
-                                stack.push(UndoEntry { label, steps });
+                                stack.push(UndoEntry { label, steps, at: std::time::SystemTime::now() });
                             }
                         } else if !steps.is_empty() {
                             self.ops.redo.clear();
-                            self.ops.undo.push(UndoEntry { label: transfer::describe(&steps), steps });
+                            self.ops.undo.push(UndoEntry { label: transfer::describe(&steps), steps, at: std::time::SystemTime::now() });
                             if self.ops.undo.len() > UNDO_MAX {
                                 self.ops.undo.remove(0);
                             }
@@ -812,11 +814,12 @@ impl App {
         };
         let label = e.label;
         let steps = e.steps;
+        let at = e.at;
         let keep = label.clone();
         let rec = self.ops.record();
         let verb = if redo { "Redo" } else { "Undo" };
         self.run_op(format!("{verb}ing {label}"), move || {
-            let (errors, touched, inverse) = transfer::undo(&steps);
+            let (errors, touched, inverse) = transfer::undo_since(&steps, Some(at));
             *rec.lock().unwrap() = inverse;
             let done = if redo { "Redid" } else { "Undid" };
             let r = if errors.is_empty() { Ok(Some(format!("{done} {label}."))) } else { Err(format!("{verb} {label}: {}", errors.join(" "))) };
@@ -902,7 +905,7 @@ impl App {
         let many = c.paths.len() > 1;
         let what = if many { format!("{} items", c.paths.len()) } else if c.is_dir { "folder".to_string() } else { "file".to_string() };
         let (title, verb, warn) = match c.action {
-            TreeAction::Delete => ("Delete permanently", "Delete", format!("This {what} will be deleted for good. It won't go to the {}.", actions::BIN)),
+            TreeAction::Delete => ("Delete permanently", "Delete", format!("This {what} will be deleted for good. It won't go to the {}, and Undo can't bring it back.", actions::BIN)),
             TreeAction::Recycle => (if cfg!(windows) { "Delete to Recycle Bin" } else { "Move to Trash" }, "Delete", format!("This {what} will be moved to the {}.", actions::BIN)),
             _ => ("Empty folder", "Empty Folder", format!("Everything inside this folder will be deleted for good. It won't go to the {}.", actions::BIN)),
         };
