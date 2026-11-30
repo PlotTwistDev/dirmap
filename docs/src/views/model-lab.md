@@ -200,6 +200,32 @@ change only counts when it's bigger than chance could make with this many prompt
 gets a red warning, for example when a change has made the model stop declining requests it
 should.
 
+## The Model Workshop
+
+The **Workshop** page is experimental and hidden until you turn on **Show the Model Workshop** in
+[Settings](../settings/reference.md#ask-ai). It lists every way of making a changed copy of the
+loaded model:
+
+| Row | What it does |
+|---|---|
+| **Behaviour analysis** | Opens the [Behaviour](#checking-a-models-behaviour) page. Free. |
+| **Weight inspection** | Opens the model's page on its **Tensors** tab. Free. |
+| **Modification history** | Opens the model's page, where **Where it came from** lists every change. Free. |
+| **Quantisation** | Opens [Optimise model size](ai-models.md#shrinking-a-model) to make a smaller copy. Professional. |
+| LoRA adapters, Merging, Conversion, Layer pruning, Targeted false-refusal reduction | Not available yet: they're listed so you can see what's coming. |
+
+Every operation works the same way. It never changes the original: the new model is a separate
+file, written under a temporary name and named only once it's finished and checked. Before it
+starts, Filescape checks disk space, temporary space and memory, and says how much each needs. And
+it writes the new model's history beside it, which the model's page shows.
+
+If Filescape quits or the computer restarts while an operation runs, the Workshop lists it under
+**Interrupted**, with the space its unfinished file takes. **Discard** removes that file and
+nothing else; **Start again** removes it and opens the operation again with the same settings.
+
+Run the Behaviour check before and after a change, then use **Compare with…** to see what the
+change cost.
+
 ## What to expect
 
 A model's probabilities say how sure it is of the next token, not whether it's right: a model can

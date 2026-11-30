@@ -86,6 +86,12 @@ Not released yet.
   place of Filescape's reference picture or the picture the material names, and to put the
   original back. Your pictures last while Filescape is open and never change the file.
 
+### Before and after
+
+- **Before** shows what a shader starts from, so you can flick between the two: the picture a
+  filter reads (yours, if you chose one), or the reference object as it is before a vertex
+  shader moves it. Click it again for after.
+
 ## Version 0.4.0
 
 Released 29 November 2026.
