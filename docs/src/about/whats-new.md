@@ -65,6 +65,13 @@ Not released yet.
 - The **Nodes** tab (**Scene** for USD) keeps the tree of the material's nodes or the scene's
   prims beside the picture.
 
+### Your own pictures in shaders
+
+- Once a shader or material is drawn, **Pictures** lists the textures it reads. Each has a menu
+  to draw it with a picture of your own (PNG, JPEG, WebP, TIFF, EXR and other picture files) in
+  place of Filescape's reference picture or the picture the material names, and to put the
+  original back. Your pictures last while Filescape is open and never change the file.
+
 ## Version 0.4.0
 
 Released 29 November 2026.
