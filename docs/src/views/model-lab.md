@@ -144,6 +144,10 @@ The result shows:
 - **Tokens a second read**: how fast the model takes in a question or a document before it
   answers. This is usually much faster than writing.
 - **To the first word**: how long you'd wait for an answer to start after sending that much text.
+- **Measured**: the model's size on disk, how long it took to load, and how much memory Filescape
+  was using as the test finished. That memory is the whole app as well as the model, read from the
+  system, and parts of the model file the system keeps in its disk cache may not count, so use it
+  to compare builds rather than as an exact figure. Older results don't have these.
 
 Once a model has been tested more than once, a chart under the result shows its last tests (up to
 24) as bars of tokens a second written; hover over a bar to see that test's settings.
@@ -168,6 +172,28 @@ The table under the list puts the fastest writer first, with how fast each read,
 to the first word and where it ran. Two copies of one model at different precisions are told
 apart by their precision (for example *Q4_K_M* and *F32*). Every result is also kept in
 **All results**, so it can be exported with the others.
+
+## Trying file tasks
+
+The **Tasks** tab asks the loaded model 16 jobs like the ones Filescape gives it, in four groups:
+
+| Group | What it measures |
+|---|---|
+| **Explains files** | Says what a backup log, a shell command, a short function or an invoice is about, and what kind of file a name points to. |
+| **Pulls out facts** | Finds a value in a CSV, a model's metadata or a photo's details. |
+| **Follows the format** | Answers as asked: a numbered list, exactly five words, a JSON object, one word. |
+| **Remembers long text** | Finds a fact placed at the start or in the middle of a document of about 1,100 words. |
+
+Press **Run file tasks**. Each prompt is answered with the likeliest tokens (at most 300), and
+each answer is checked by rules: it counts as right when it contains the right value or is in the
+form asked for. A prompt too long for the context the model was loaded with counts as missed,
+with the reason, and the rest carry on; if prompts keep failing, the run stops and says why, as
+that's a problem with running the model rather than with its answers. Figures, ranges, the list of
+prompts and **Compare with…** (Professional) work as on the Behaviour tab below.
+
+Run it on two builds of the same model, such as Q8_0 and Q4_K_M, to see what the smaller one
+loses on Filescape's own kind of work. A score says how the model did on these 16 jobs, not how
+good it is in general.
 
 ## Checking a model's behaviour
 

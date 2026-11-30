@@ -63,11 +63,11 @@ pub(super) struct AskState {
     pub(super) side_skip: Option<PathBuf>,
     context: u32,
     temperature: f32,
-    load_seconds: f32,
+    pub(super) load_seconds: f32,
     /// The loaded model's layers on the graphics chip, of how many.
     pub gpu_layers: (u32, u32),
     /// The context the loaded model has: the one asked for, or less when the model is shorter.
-    pub(super) actual_context: u32,
+    pub(in crate::app) actual_context: u32,
     /// The loaded model can look at pictures: its vision projector loaded with it.
     pub(super) vision: bool,
     /// The last thing that went wrong.
@@ -376,6 +376,12 @@ impl App {
                     self.ask.retrying = self.read_shorter(w, tokens, fits);
                 }
                 Event::Error(_) if self.ask.retrying => self.ask.retrying = false,
+                // One prompt of a check that couldn't be answered (too long, say): count it as
+                // missed and go on, unless prompts keep failing.
+                Event::Error(err) if self.ask.lab_state.behaviour.waiting.is_some() && self.ask.lab_state.behaviour.skip(&err) => {
+                    self.ask.phase = Phase::Idle;
+                    behaved = true;
+                }
                 Event::Error(err) => {
                     if self.ask.lab_state.behaviour.running() {
                         self.ask.lab_state.behaviour.failed(&err);

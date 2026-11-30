@@ -130,6 +130,39 @@ pub fn detect() -> Hardware {
         bandwidth: memory_bandwidth(),
     }
 }
+/// Memory Filescape itself is using now, the model and everything else in the app: the memory
+/// footprint on a Mac (graphics memory on Apple silicon included), the resident set on Linux and
+/// the working set on Windows. A model's file is read through the disk cache, so parts of it not
+/// touched recently may not count.
+pub fn process_memory() -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut info: libc::rusage_info_v2 = unsafe { std::mem::zeroed() };
+        let ok = unsafe { libc::proc_pid_rusage(libc::getpid(), libc::RUSAGE_INFO_V2, &mut info as *mut _ as *mut libc::rusage_info_t) };
+        (ok == 0).then_some(info.ri_phys_footprint)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let statm = std::fs::read_to_string("/proc/self/statm").ok()?;
+        let pages: u64 = statm.split_whitespace().nth(1)?.parse().ok()?;
+        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        (page > 0).then(|| pages * page as u64)
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        let mut c: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
+        c.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        let ok = unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) };
+        (ok != 0).then_some(c.WorkingSetSize as u64)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    {
+        None
+    }
+}
+
 
 /// How fast this computer copies memory, in bytes a second: the best of a few copies of a
 /// 64 MB buffer, about a tenth of a second in all. One thread copying is slower than llama.cpp
@@ -481,6 +514,12 @@ mod tests {
     }
 
     #[test]
+    fn process_memory_is_read() {
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+        assert!(process_memory().is_some_and(|m| m > 1 << 20));
+    }
+
+    #[test]
     fn speed_is_scaled_from_a_measurement() {
         let dir = std::env::temp_dir().join(format!("filescape-fit-speed-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -500,6 +539,9 @@ mod tests {
             write_speed: 20.0,
             first_token: 1.0,
             device: String::new(),
+            size: 0,
+            load_seconds: 0.0,
+            memory: 0,
         };
         // Four times the size: about a quarter of the speed.
         let e = estimate_speed(4 << 30, false, None, &[r]).unwrap();

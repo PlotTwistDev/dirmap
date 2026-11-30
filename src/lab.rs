@@ -201,16 +201,26 @@ pub struct BenchResult {
     /// The processor or graphics chip it ran on, as llama.cpp names it ("" in older results).
     #[serde(default)]
     pub device: String,
+    /// The model's size on disk, in bytes (0 in older results).
+    #[serde(default)]
+    pub size: u64,
+    /// Seconds it took to load (0 in older results).
+    #[serde(default)]
+    pub load_seconds: f32,
+    /// Memory Filescape was using as the test finished, the model and the app together, in bytes
+    /// (0 in older results, or where it couldn't be read).
+    #[serde(default)]
+    pub memory: u64,
 }
 
 /// The results as CSV, newest first, with everything each test ran with.
 pub fn results_csv(results: &[BenchResult]) -> String {
     let q = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
-    let mut out = String::from("when,model,file,device,on_graphics_chip,threads,context,read_tokens,write_tokens,runs,read_per_sec,write_per_sec,first_token_sec\n");
+    let mut out = String::from("when,model,file,device,on_graphics_chip,threads,context,read_tokens,write_tokens,runs,read_per_sec,write_per_sec,first_token_sec,size_bytes,load_sec,app_memory_bytes\n");
     for r in results {
         let when = chrono::DateTime::from_timestamp(r.when, 0).map(|d| d.to_rfc3339()).unwrap_or_default();
         out.push_str(&format!(
-            "{when},{},{},{},{},{},{},{},{},{},{:.2},{:.2},{:.3}\n",
+            "{when},{},{},{},{},{},{},{},{},{},{:.2},{:.2},{:.3},{},{:.2},{}\n",
             q(&r.model),
             q(&r.path.display().to_string()),
             q(&r.device),
@@ -222,7 +232,10 @@ pub fn results_csv(results: &[BenchResult]) -> String {
             r.runs,
             r.read_speed,
             r.write_speed,
-            r.first_token
+            r.first_token,
+            r.size,
+            r.load_seconds,
+            r.memory
         ));
     }
     out
@@ -356,6 +369,9 @@ mod tests {
             write_speed: 10.0,
             first_token: 5.2,
             device: String::new(),
+            size: 0,
+            load_seconds: 0.0,
+            memory: 0,
         };
         save_result(&f, r(1)).unwrap();
         let all = save_result(&f, r(2)).unwrap();
