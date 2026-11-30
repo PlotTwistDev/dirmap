@@ -146,6 +146,8 @@ pub(super) struct FilesPrefs {
     pub base_look: Option<FolderLook>,
     /// The Remote workspace's panes and layout (the Files workspace's are the fields above).
     pub remote_desk: super::remoteui::DeskSave,
+    /// The preview pane's folder tree: sort, units and sizes.
+    pub tree: super::ftree::TreePrefs,
 }
 
 /// How a folder is shown: its view, sort and grouping.
@@ -227,6 +229,7 @@ impl Default for FilesPrefs {
             folder_looks: Vec::new(),
             base_look: None,
             remote_desk: Default::default(),
+            tree: Default::default(),
         }
     }
 }

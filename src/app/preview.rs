@@ -1712,6 +1712,9 @@ impl App {
                 format!("{what} · {}", crate::scan::human(e.size))
             } else if let Some(&(b, f)) = self.files.cur().sizes.as_ref().and_then(|s| s.1.get(&e.name)) {
                 format!("{what} · {} · {} files", crate::scan::human(b), group(f))
+            } else if let Some((s, f)) = self.tree_total(&path) {
+                let more = if s.counting { "…" } else { "" };
+                format!("{what} · {}{}{more} · {}{more} files", if s.partial { "at least " } else { "" }, crate::scan::human(s.bytes), group(f))
             } else {
                 what
             };
@@ -1735,6 +1738,10 @@ impl App {
             } else if let Some(&(b, f)) = self.files.cur().sizes.as_ref().and_then(|s| s.1.get(&e.name)) {
                 ui.weak("Size");
                 ui.label(format!("{} in {} files (analysed)", crate::scan::human(b), group(f)));
+                ui.end_row();
+            } else if let Some((s, f)) = self.tree_total(&path) {
+                ui.weak("Size");
+                ui.label(format!("{}{} in {} files{}", if s.partial { "at least " } else { "" }, crate::scan::human(s.bytes), group(f), if s.counting { " (still adding up)" } else { "" }));
                 ui.end_row();
             }
             if e.modified > 0 {

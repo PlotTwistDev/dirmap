@@ -271,6 +271,196 @@ pub fn slow_place(path: &Path, drives: &[crate::drives::Drive]) -> bool {
     crate::cloud::root_of(&crate::cloud::known(), path).is_some_and(|r| r.kind == crate::cloud::Kind::Mount)
 }
 
+
+// ---------- folder sizes ----------
+
+/// Files a size calculation started by itself counts before stopping (the totals then show as
+/// "at least"). One asked for counts everything.
+pub const SIZE_LIMIT: u64 = 250_000;
+/// Finished calculations kept, newest last.
+const SIZED_MAX: usize = 4;
+/// …and how long they're trusted before being worked out again.
+const SIZED_FRESH: Duration = Duration::from_secs(600);
+
+/// A folder's size as far as it's known.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Size {
+    pub bytes: u64,
+    /// Still being added up.
+    pub counting: bool,
+    /// The calculation stopped before the end: at least this much.
+    pub partial: bool,
+}
+
+/// The sizes of a folder's folders, by name, and of the folder itself.
+#[derive(Clone, Debug, Default)]
+pub struct KidSizes {
+    pub kids: HashMap<Box<str>, Size>,
+    pub total: Size,
+}
+
+struct Run {
+    root: PathBuf,
+    live: Arc<crate::scan::LiveDir>,
+    progress: Arc<crate::scan::Progress>,
+    out: Arc<Mutex<Option<crate::scan::Node>>>,
+    limit: Option<u64>,
+    capped: bool,
+}
+
+/// A finished calculation.
+pub struct Sized {
+    pub root: PathBuf,
+    pub node: Arc<crate::scan::Node>,
+    pub partial: bool,
+    /// Folders or files that couldn't be read.
+    pub errors: u64,
+    pub at: Instant,
+}
+
+/// Works out folder sizes with the scan engine, one folder (and everything below it) at a
+/// time, so every folder inside gets its size from the same pass. Hard links count once, sizes
+/// on disk come from metadata, links aren't followed and cloud files aren't downloaded, exactly
+/// as in Storage Analysis.
+#[derive(Default)]
+pub struct Sizer {
+    run: Option<Run>,
+    sized: Vec<Sized>,
+    /// Folders the user asked to size (no limit, and also on slow drives).
+    pub asked: std::collections::HashSet<PathBuf>,
+}
+
+impl Drop for Sizer {
+    fn drop(&mut self) {
+        if let Some(r) = &self.run {
+            r.progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
+impl Sizer {
+    /// Take a finished calculation; stop one that reached its limit. True while one runs.
+    pub fn poll(&mut self) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        let Some(r) = &mut self.run else { return false };
+        if !r.capped && r.limit.is_some_and(|l| r.progress.files.load(Relaxed) > l) {
+            r.capped = true;
+            r.progress.cancel.store(true, Relaxed);
+        }
+        let node = r.out.lock().unwrap().take();
+        let Some(node) = node else { return true };
+        let r = self.run.take().expect("checked");
+        self.sized.retain(|s| !s.root.starts_with(&r.root));
+        self.sized.push(Sized { root: r.root, node: Arc::new(node), partial: r.capped, errors: r.progress.errors.load(Relaxed), at: Instant::now() });
+        if self.sized.len() > SIZED_MAX {
+            self.sized.remove(0);
+        }
+        false
+    }
+
+    /// The newest finished calculation that covers `p`.
+    pub fn sized_for(&self, p: &Path) -> Option<&Sized> {
+        self.sized.iter().rev().find(|s| p.starts_with(&s.root) && s.at.elapsed() < SIZED_FRESH)
+    }
+
+    /// Make sure `root`'s sizes are known or on their way: start a calculation when `start`
+    /// (or the user asked), and stop one for a folder elsewhere.
+    pub fn want(&mut self, root: &Path, start: bool, opts: impl FnOnce() -> crate::scan::Options, wake: impl Fn() + Send + 'static) {
+        if let Some(r) = &self.run {
+            if root.starts_with(&r.root) {
+                return;
+            }
+            // Somewhere else now: that one isn't needed any more.
+            r.progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            self.run = None;
+        }
+        let asked = self.asked.contains(root);
+        if self.sized_for(root).is_some_and(|s| !(asked && s.partial)) || !(start || asked) {
+            return;
+        }
+        let live = crate::scan::new_live(root);
+        let progress = Arc::new(crate::scan::Progress::default());
+        let out = Arc::new(Mutex::new(None));
+        let (l, p, o, at) = (live.clone(), progress.clone(), out.clone(), root.to_path_buf());
+        let opts = opts();
+        let spawned = std::thread::Builder::new().name("filescape-folder-sizes".into()).spawn(move || {
+            let node = crate::scan::scan_in(&at, &opts, &p, &l, &crate::cloud::known());
+            *o.lock().unwrap() = Some(node);
+            wake();
+        });
+        if spawned.is_ok() {
+            self.run = Some(Run { root: root.to_path_buf(), live, progress, out, limit: (!asked).then_some(SIZE_LIMIT), capped: false });
+        }
+    }
+
+    /// Files counted so far by the calculation covering `p`, if one is running.
+    pub fn counting(&self, p: &Path) -> Option<u64> {
+        let r = self.run.as_ref().filter(|r| p.starts_with(&r.root))?;
+        Some(r.progress.files.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// Forget what's known of `root` (and below), to work it out again.
+    pub fn forget(&mut self, root: &Path) {
+        self.sized.retain(|s| !(s.root.starts_with(root) || root.starts_with(&s.root)));
+        if let Some(r) = self.run.take() {
+            r.progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    /// `dir`'s own size and file count, from a finished calculation or the running one.
+    pub fn total(&self, dir: &Path, m: crate::scan::Metric) -> Option<(Size, u64)> {
+        if let Some(s) = self.sized_for(dir) {
+            let n = node_at(&s.node, &s.root, dir)?;
+            return Some((Size { bytes: n.size_by(m), counting: false, partial: s.partial }, n.files));
+        }
+        let r = self.run.as_ref().filter(|r| dir.starts_with(&r.root))?;
+        let d = live_at(&r.live, &r.root, dir)?;
+        let counting = !d.done.load(std::sync::atomic::Ordering::Acquire) && !r.capped;
+        Some((Size { bytes: d.size_by(m), counting, partial: r.capped }, d.files.load(std::sync::atomic::Ordering::Relaxed)))
+    }
+
+    /// The sizes of `dir`'s folders, from a finished calculation or the running one.
+    pub fn kids(&self, dir: &Path, m: crate::scan::Metric) -> Option<KidSizes> {
+        if let Some(s) = self.sized_for(dir) {
+            let n = node_at(&s.node, &s.root, dir)?;
+            return Some(node_kids(n, m, s.partial));
+        }
+        let r = self.run.as_ref().filter(|r| dir.starts_with(&r.root))?;
+        let d = live_at(&r.live, &r.root, dir)?;
+        let done = |d: &crate::scan::LiveDir| d.done.load(std::sync::atomic::Ordering::Acquire);
+        let kids = d.kids.lock().unwrap().dirs.iter().map(|k| (k.name.clone(), Size { bytes: k.size_by(m), counting: !done(k) && !r.capped, partial: r.capped })).collect();
+        Some(KidSizes { kids, total: Size { bytes: d.size_by(m), counting: !done(&d) && !r.capped, partial: r.capped } })
+    }
+}
+
+/// The sizes of a scanned folder's folders.
+pub fn node_kids(n: &crate::scan::Node, m: crate::scan::Metric, partial: bool) -> KidSizes {
+    let kids = n.children.iter().filter(|c| c.is_dir).map(|c| (c.name.clone(), Size { bytes: c.size_by(m), counting: false, partial })).collect();
+    KidSizes { kids, total: Size { bytes: n.size_by(m), counting: false, partial } }
+}
+
+/// The folder at `p` in a tree scanned from `base`.
+pub fn node_at<'a>(root: &'a crate::scan::Node, base: &Path, p: &Path) -> Option<&'a crate::scan::Node> {
+    let rel = p.strip_prefix(base).ok()?;
+    let mut n = root;
+    for c in rel.components() {
+        let name = c.as_os_str().to_string_lossy();
+        n = n.children.iter().find(|k| k.is_dir && *k.name == *name)?;
+    }
+    Some(n)
+}
+
+fn live_at(root: &Arc<crate::scan::LiveDir>, base: &Path, p: &Path) -> Option<Arc<crate::scan::LiveDir>> {
+    let rel = p.strip_prefix(base).ok()?;
+    let mut d = root.clone();
+    for c in rel.components() {
+        let name = c.as_os_str().to_string_lossy();
+        let next = d.kids.lock().unwrap().dirs.iter().find(|k| *k.name == *name).cloned()?;
+        d = next;
+    }
+    Some(d)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -314,6 +504,31 @@ mod tests {
         }
         assert_eq!(r.peek(&d).unwrap().dirs.len(), 1);
         assert!(!r.busy(&d));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn sizes_every_folder_in_one_pass() {
+        let d = std::env::temp_dir().join(format!("ftree-s-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("a/deep")).unwrap();
+        fs::create_dir_all(d.join("b")).unwrap();
+        fs::write(d.join("a/deep/f"), vec![0u8; 3000]).unwrap();
+        fs::write(d.join("b/g"), vec![0u8; 1000]).unwrap();
+        let mut s = Sizer::default();
+        s.want(&d, true, crate::scan::Options::default, || {});
+        let t = Instant::now();
+        while s.poll() && t.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let m = crate::scan::Metric::Logical;
+        let top = s.kids(&d, m).unwrap();
+        assert_eq!(top.total.bytes, 4000);
+        assert_eq!(top.kids.get("a").unwrap().bytes, 3000);
+        assert_eq!(s.kids(&d.join("a"), m).unwrap().kids.get("deep").unwrap().bytes, 3000);
+        // A folder elsewhere isn't started without being asked.
+        s.want(Path::new("/nonexistent-elsewhere"), false, crate::scan::Options::default, || {});
+        assert!(s.counting(Path::new("/nonexistent-elsewhere")).is_none());
         let _ = fs::remove_dir_all(&d);
     }
 }

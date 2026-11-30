@@ -529,6 +529,23 @@ With nothing selected, it shows the tree of the folder you are in.
   round in a circle. A cloud mark shows when files inside are only (or partly) in the cloud.
   Point at a folder to see how many folders and files it holds.
 
+Each folder's size is on the right, with a bar for its share of the folder above it, and the
+total of the selected folder is at the top. Sizes follow **Size** (on disk, or logical) as the rest
+of Filescape does, so a cloud folder shows what is really on this computer, and nothing is
+downloaded to work them out. When the folder is inside the current analysis, its sizes come
+straight from it. Otherwise Filescape adds them up in the background, every folder below in one
+pass, and the numbers fill in as it goes; it stops if you choose a folder elsewhere. Hard links are
+counted once and links aren't followed, as in Storage Analysis.
+
+- On network shares and mounted cloud drives sizes aren't added up by themselves, since that reads
+  every folder below over the network: click **Calculate sizes**.
+- On this computer's drives the adding up stops after 250,000 files; the total then reads
+  **≥** (at least), and **Continue** adds up the rest. **≈** means some items couldn't be read,
+  so the real total may be a little more. Point at the total for details.
+- **⋯** above the tree sorts folders by name or size (either way round), writes sizes in MB (so
+  they line up) or in KB/MB/GB/TB, shows or hides the bars, turns automatic sizes off, and
+  **Recalculate sizes** reads everything again.
+
 Folders are read a level at a time as they come into view, only their names and details, never
 the files' contents, so nothing is downloaded from the cloud and selecting a folder never starts a
 scan of everything below it. Folders you looked at recently show again at once.
