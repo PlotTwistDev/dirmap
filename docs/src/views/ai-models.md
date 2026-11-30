@@ -169,6 +169,22 @@ and measured results. Notes below explain licence rules that pass on to models m
 one, such as Llama's and Gemma's terms or a non-commercial licence, and warn when a model's
 refusals have been changed, since it may answer requests the original would decline.
 
+**Compression & Efficiency** puts the compression facts side by side. Bars show how big the
+weights would be at 16, 8, 4 and 2 bits, worked out from the parameter count, with **This file**
+placed among them at its real size. A 4-bit file is usually a little bigger than the 4-bit bar,
+because real formats keep scales beside the weights and some layers at higher precision. For chat
+models of a billion parameters or more, a dimmed **LittleBit · Research reference** row shows the
+size the LittleBit paper's method would reach at 0.1 bits per weight. It is a research result
+only: Filescape can't make or run such a model, its code is for non-commercial use, and quality
+drops a lot at that size.
+
+Below the bars, the card lists the method, bits per weight, size on disk, the memory needed here
+(an estimate, compared with what this computer can give a model), the software that runs it,
+commercial use, and the Lab's measured speed when there is one. **Quality** always says **Not
+measured**: how small a model is stored doesn't tell how well it answers, so compare models in
+the Lab. **Other versions on this computer** lists other copies of the same model at different
+precisions, with **Open** to inspect one. Click the card's title to fold it away.
+
 Below, **How the numbers are stored** shows how much of the model is kept in each number type. A
 **Q4_K_M** model, for example, keeps most of its numbers as Q4_K and a few important ones at the
 higher Q6_K precision.

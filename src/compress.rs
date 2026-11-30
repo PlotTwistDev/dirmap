@@ -395,6 +395,9 @@ pub struct Compression {
     pub weights: Option<u64>,
     /// Low-rank factor pairs found in the shapes: (pairs, largest rank).
     pub factorised: Option<(usize, u64)>,
+    /// Of `weights`, those in the token embeddings and output layer, which most compression
+    /// methods keep at higher precision.
+    pub edge_weights: Option<u64>,
     pub config: Option<Config>,
     /// What runs it.
     pub runtime: &'static str,
@@ -423,6 +426,13 @@ pub fn of(m: &Model, d: &Inspection, cfg: Option<&Config>) -> Compression {
         _ => (None, How::Calculated),
     };
     let factorised = low_rank(d);
+    let edge_weights = count_weights(
+        d.tensors
+            .iter()
+            .filter(|t| matches!(crate::inspect::part_of(&t.name), crate::inspect::Part::Embeddings | crate::inspect::Part::Output))
+            .map(|t| (t.name.as_str(), t.kind.as_str(), t.elements)),
+        cfg,
+    );
     let class = if cfg.is_some_and(|c| c.method == Method::LittleBit) || bits.is_some_and(|b| b < 1.0) {
         Class::SubOneBit
     } else if ternary || cfg.is_some_and(|c| c.method == Method::BitNet) {
@@ -439,9 +449,24 @@ pub fn of(m: &Model, d: &Inspection, cfg: Option<&Config>) -> Compression {
         group_size: cfg.and_then(|c| c.group_size),
         weights,
         factorised,
+        edge_weights,
         config: cfg.cloned(),
         runtime,
     }
+}
+
+/// Weight sizes at the usual precisions, before any overhead: (label, bits, bytes).
+pub fn theoretical(weights: u64) -> [(&'static str, f32, u64); 4] {
+    let at = |bits: f32| (weights as f64 * bits as f64 / 8.0) as u64;
+    [("16-bit", 16.0, at(16.0)), ("8-bit", 8.0, at(8.0)), ("4-bit", 4.0, at(4.0)), ("2-bit", 2.0, at(2.0))]
+}
+
+/// What LittleBit's published method would make of these weights at 0.1 bits per weight, with
+/// the embeddings and output layer left at 16 bits as its paper does (Llama 2 13B: about 0.8 GB,
+/// the paper's "under 0.9 GB"). A research reference: nothing can make or run one here.
+pub fn research_size(weights: u64, edge: u64) -> u64 {
+    let edge = edge.min(weights);
+    edge * 2 + ((weights - edge) as f64 * 0.1 / 8.0) as u64
 }
 
 /// One step of what Filescape can do with a model.
@@ -654,6 +679,15 @@ mod tests {
         // EXL2 packs at varying rates: no count rather than a wrong one.
         let exl2 = Config { method: Method::Exl2, ..gptq.clone() };
         assert_eq!(count_weights([("l.q_weight", "I32", 100u64)].into_iter(), Some(&exl2)), None);
+    }
+
+    #[test]
+    fn research_reference_matches_the_paper() {
+        // Llama 2 13B: 13.0B weights, 2 x 32,000 x 5,120 in embeddings and output.
+        let edge = 2 * 32_000 * 5_120;
+        let gb = research_size(13_015_864_320, edge) as f64 / 1e9;
+        assert!(gb > 0.7 && gb < 0.9, "{gb}");
+        assert_eq!(theoretical(13_000_000_000)[0].2, 26_000_000_000);
     }
 
     #[test]
