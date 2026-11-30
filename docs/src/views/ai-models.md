@@ -169,6 +169,22 @@ and measured results. Notes below explain licence rules that pass on to models m
 one, such as Llama's and Gemma's terms or a non-commercial licence, and warn when a model's
 refusals have been changed, since it may answer requests the original would decline.
 
+**Compression & Efficiency** puts the compression facts side by side. Bars show how big the
+weights would be at 16, 8, 4 and 2 bits, worked out from the parameter count, with **This file**
+placed among them at its real size. A 4-bit file is usually a little bigger than the 4-bit bar,
+because real formats keep scales beside the weights and some layers at higher precision. For chat
+models of a billion parameters or more, a dimmed **LittleBit · Research reference** row shows the
+size the LittleBit paper's method would reach at 0.1 bits per weight. It is a research result
+only: Filescape can't make or run such a model, its code is for non-commercial use, and quality
+drops a lot at that size.
+
+Below the bars, the card lists the method, bits per weight, size on disk, the memory needed here
+(an estimate, compared with what this computer can give a model), the software that runs it,
+commercial use, and the Lab's measured speed when there is one. **Quality** always says **Not
+measured**: how small a model is stored doesn't tell how well it answers, so compare models in
+the Lab. **Other versions on this computer** lists other copies of the same model at different
+precisions, with **Open** to inspect one. Click the card's title to fold it away.
+
 Below, **How the numbers are stored** shows how much of the model is kept in each number type. A
 **Q4_K_M** model, for example, keeps most of its numbers as Q4_K and a few important ones at the
 higher Q6_K precision.
@@ -202,7 +218,10 @@ run:
   graphics chip. If Filescape can't find the graphics card's memory, type it in. **Filescape runs
   models on** says where Filescape's own Ask AI and Lab run models, as its runtime reports it: the
   graphics chip on a Mac with Apple silicon, the graphics card on Windows and Linux when its
-  drivers support Vulkan, and otherwise the processor.
+  drivers support Vulkan, and otherwise the processor. Graphics built into the processor (Intel
+  or AMD integrated graphics) have no memory of their own, so Filescape says how much of main
+  memory they can use and never counts the same memory twice. **Memory speed** comes from copying
+  memory for a moment; on the processor, how fast a model writes depends mostly on it.
 - Move **Context** to choose how much text the model reads at once, in tokens (about ¾ of a word
   each). The memory a model needs grows with it, because it keeps a cache of everything it has
   read. **Compact (Q8)** stores that cache in about half the space.
@@ -214,7 +233,14 @@ run:
   processor, or not at all. Where Filescape uses the graphics chip or card too, there is one
   answer.
 - If the Lab's **Speed** tab has measured the model on this computer, its newest result is shown,
-  with the context, the processor or graphics chip and the threads it ran with.
+  with the context, the processor or graphics chip and the threads it ran with. If it hasn't,
+  **Estimate, not measured** gives a range of how fast it would write: scaled from another model
+  the Lab measured here, or else from the memory speed. On a graphics chip there's no estimate
+  until something has been measured.
+- When Filescape can't run the model, or it's too big for this computer, **On this computer
+  instead** lists up to three models you already have that Filescape can run and that fit, the
+  same family first. **Open** goes to that model's **Will it run?**. Fitting in memory says nothing
+  about how well a model answers.
 - The bar shows the model itself, the cache and working space, against the memory available.
 - **At other context lengths** lists the same for each length, and **Smaller versions of this
   model** what a compressed version would need, such as Q4_K_M.
