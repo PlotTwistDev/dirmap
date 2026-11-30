@@ -752,6 +752,10 @@ fn page_overview(ui: &mut egui::Ui, m: &Model, d: &Inspection, measured: bool) -
             ui.weak("stated by the publisher beside it, not checked");
         });
     }
+    if d.unread.is_none() {
+        ui.add_space(12.0);
+        lineage_card(ui, &d.lineage);
+    }
     if d.kinds.len() > 1 {
         ui.add_space(12.0);
         ui.label(egui::RichText::new("HOW THE NUMBERS ARE STORED").size(10.5).color(kit::tokens(ui).weak).strong())
@@ -785,6 +789,83 @@ fn page_overview(ui: &mut egui::Ui, m: &Model, d: &Inspection, measured: bool) -
         ui.add_space(2.0);
     }
     open
+}
+
+/// Where the model came from: what it was made from, the changes it declares, and Filescape's
+/// own record of changes it made, each with where the claim comes from.
+fn lineage_card(ui: &mut egui::Ui, l: &crate::lineage::Lineage) {
+    use crate::lineage::Basis;
+    let t = kit::tokens(ui);
+    let tone = |b: Basis| match b {
+        Basis::Record => Tone::Success,
+        Basis::File => Tone::Accent,
+        Basis::Publisher => Tone::Neutral,
+        Basis::Name => Tone::Warn,
+    };
+    heading_small(ui, "WHERE IT CAME FROM");
+    kit::card_frame(&t).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.add_space(2.0);
+        if l.parents.is_empty() && l.changes.is_empty() && l.record.is_none() {
+            ui.weak("Nothing in its files says it was made from another model or changed after release.");
+        }
+        egui::Grid::new("lineage-grid").num_columns(3).spacing([12.0, 6.0]).min_col_width(60.0).show(ui, |ui| {
+            for (i, p) in l.parents.iter().enumerate() {
+                ui.label(egui::RichText::new(if i == 0 { "Made from" } else { "" }).color(t.weak));
+                kit::badge(ui, p.from.label(), tone(p.from)).on_hover_text(p.from.explain());
+                match &p.link {
+                    Some(url) if url.starts_with("https://") => {
+                        ui.hyperlink_to(&p.name, url);
+                    }
+                    _ => {
+                        ui.add(egui::Label::new(egui::RichText::new(&p.name).color(t.strong)).wrap());
+                    }
+                }
+                ui.end_row();
+            }
+            for c in &l.changes {
+                ui.label(egui::RichText::new(c.change.label()).color(t.weak)).on_hover_text(c.change.explain());
+                kit::badge(ui, c.from.label(), tone(c.from)).on_hover_text(c.from.explain());
+                let text = if c.detail.is_empty() { c.change.explain().to_string() } else { c.detail.clone() };
+                ui.add(egui::Label::new(egui::RichText::new(text).color(t.strong)).wrap());
+                ui.end_row();
+            }
+        });
+        if let Some(r) = &l.record {
+            ui.add_space(6.0);
+            let title = format!("Modification history · {} step{}", r.steps.len(), if r.steps.len() == 1 { "" } else { "s" });
+            egui::CollapsingHeader::new(title).id_salt("lineage-history").default_open(r.steps.len() <= 2).show(ui, |ui| {
+                if r.experimental {
+                    kit::badge(ui, "Experimental", Tone::Warn).on_hover_text("Made by a Workshop operation that hasn't been fully validated yet. Compare it with its original before relying on it.");
+                }
+                for (i, s) in r.steps.iter().enumerate() {
+                    ui.add_space(4.0);
+                    ui.strong(format!("{}. {}", i + 1, crate::lineage::operation_label(&s.operation)));
+                    let date = s.date.get(..10).unwrap_or(&s.date);
+                    ui.weak(format!("From {} · {date} · {}", if s.source.name.is_empty() { "an unnamed model" } else { &s.source.name }, s.app));
+                    for (j, (title, rows)) in [("Settings", &s.settings), ("Measured", &s.results)].into_iter().enumerate() {
+                        if rows.is_empty() {
+                            continue;
+                        }
+                        ui.label(egui::RichText::new(title).size(11.0).color(t.weak));
+                        egui::Grid::new(("lineage-step", i, j)).num_columns(2).spacing([12.0, 2.0]).show(ui, |ui| {
+                            for (k, v) in rows {
+                                ui.weak(k);
+                                ui.label(v);
+                                ui.end_row();
+                            }
+                        });
+                    }
+                }
+            });
+        }
+        for n in &l.notes {
+            ui.add_space(6.0);
+            let warn = n.contains("decline") || n.contains("another size") || n.contains("Non-commercial");
+            kit::callout(ui, if warn { Tone::Warn } else { Tone::Neutral }, n.clone());
+        }
+        ui.add_space(2.0);
+    });
 }
 
 /// Health: the checks, then checking the files' checksums.

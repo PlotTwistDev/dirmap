@@ -1569,6 +1569,19 @@ impl App {
         let details = self.files.prefs.map_preview_tab == PreviewTab::Details;
         self.selection_tally(ui);
         let Some((path, e)) = self.look_target() else {
+            // Nothing selected in a folder: the tree of the folder itself, so a jump made from
+            // the tree can carry on down.
+            if let Some(dir) = self.files.here().dir().map(Path::to_path_buf).filter(|_| self.files.cur().selected.is_empty()) {
+                ui.add_space(6.0);
+                ui.add(egui::Label::new(egui::RichText::new(dir.file_name().map_or_else(|| dir.shown(), |n| n.to_string_lossy().into_owned())).strong()).truncate());
+                ui.add_space(2.0);
+                let w = ui.available_width();
+                let h = (tall - 96.0).max(140.0);
+                self.folder_tree(ui, &dir, vec2(w, h));
+                ui.add_space(6.0);
+                ui.label(egui::RichText::new("Select an item to see its preview. Space opens a large preview.").color(pal.weak).size(11.5));
+                return;
+            }
             ui.add_space((tall * 0.28).max(30.0));
             ui.vertical_centered(|ui| {
                 let (r, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
@@ -1592,8 +1605,11 @@ impl App {
             let (r, _) = ui.allocate_exact_size(vec2(w, 112.0), Sense::hover());
             self.icons.paint_app(ui, Rect::from_center_size(r.center(), vec2(96.0, 96.0)), &path, e.modified);
         } else if e.is_dir && !crate::packages::is_package(&path, &e.name) {
-            let (r, _) = ui.allocate_exact_size(vec2(w, 96.0), Sense::hover());
-            self.icons.paint(ui, Rect::from_center_size(r.center(), vec2(64.0, 64.0)), true, "", Color32::GRAY);
+            // A folder: what's inside it, as a tree to travel through.
+            let facts = ui.data(|d| d.get_temp::<f32>(egui::Id::new("files-preview-facts"))).unwrap_or(150.0);
+            let above = ui.cursor().top() - ui.max_rect().top();
+            let h = (tall - above - facts - 10.0).max(tall * 0.45).max(140.0);
+            self.folder_tree(ui, &path, vec2(w, h));
         } else {
             // The facts' height as last drawn (they're drawn after the preview).
             let facts = ui.data(|d| d.get_temp::<f32>(egui::Id::new("files-preview-facts"))).unwrap_or(150.0);
@@ -1696,6 +1712,9 @@ impl App {
                 format!("{what} · {}", crate::scan::human(e.size))
             } else if let Some(&(b, f)) = self.files.cur().sizes.as_ref().and_then(|s| s.1.get(&e.name)) {
                 format!("{what} · {} · {} files", crate::scan::human(b), group(f))
+            } else if let Some((s, f)) = self.tree_total(&path) {
+                let more = if s.counting { "…" } else { "" };
+                format!("{what} · {}{}{more} · {}{more} files", if s.partial { "at least " } else { "" }, crate::scan::human(s.bytes), group(f))
             } else {
                 what
             };
@@ -1719,6 +1738,10 @@ impl App {
             } else if let Some(&(b, f)) = self.files.cur().sizes.as_ref().and_then(|s| s.1.get(&e.name)) {
                 ui.weak("Size");
                 ui.label(format!("{} in {} files (analysed)", crate::scan::human(b), group(f)));
+                ui.end_row();
+            } else if let Some((s, f)) = self.tree_total(&path) {
+                ui.weak("Size");
+                ui.label(format!("{}{} in {} files{}", if s.partial { "at least " } else { "" }, crate::scan::human(s.bytes), group(f), if s.counting { " (still adding up)" } else { "" }));
                 ui.end_row();
             }
             if e.modified > 0 {

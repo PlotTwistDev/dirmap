@@ -136,6 +136,8 @@ pub struct Inspection {
     pub unread: Option<String>,
     /// How the model is compressed (see [`crate::compress`]).
     pub compression: Option<crate::compress::Compression>,
+    /// Where the model came from and what was done to it.
+    pub lineage: crate::lineage::Lineage,
 }
 
 /// Reads everything that can be read safely about a model. Slow only for very large tensor
@@ -146,8 +148,9 @@ pub fn inspect(m: &Model) -> Inspection {
         out.unread = Some("The model's files are only in the cloud. Reading them would download them, so Filescape hasn't.".into());
         return out;
     }
+    let mut header = None;
     match m.format {
-        Format::Gguf => gguf_model(m, &mut out),
+        Format::Gguf => header = gguf_model(m, &mut out),
         Format::Safetensors => safetensors_model(m, &mut out),
         Format::PyTorch => {
             out.unread = Some(
@@ -181,6 +184,9 @@ pub fn inspect(m: &Model) -> Inspection {
     if let Some(dir) = &dir {
         documented(dir, &mut out);
     }
+    let files: Vec<PathBuf> = m.files.iter().filter(|f| !f.not_local).map(|f| f.path.clone()).collect();
+    let licence = out.facts.iter().find(|f| f.label == "Licence").map(|f| f.value.clone());
+    out.lineage = crate::lineage::of(&m.name, &files, header.as_ref(), dir.as_deref(), licence.as_deref());
     summarise(&mut out, cfg.as_ref());
     if out.unread.is_none() || cfg.is_some() {
         let c = crate::compress::of(m, &out, cfg.as_ref());
@@ -191,7 +197,7 @@ pub fn inspect(m: &Model) -> Inspection {
         out.facts.push(Fact { label: "Runs with", value: c.runtime.to_string(), how: How::Calculated });
         out.compression = Some(c);
     }
-    if let Some(l) = out.facts.iter().find(|f| f.label == "Licence").map(|f| f.value.clone()) {
+    if let Some(l) = licence {
         out.facts.push(Fact { label: "Commercial use", value: crate::compress::commercial(&l).label().to_string(), how: How::Calculated });
     }
     out
@@ -199,7 +205,7 @@ pub fn inspect(m: &Model) -> Inspection {
 
 // ---------- GGUF ----------
 
-fn gguf_model(m: &Model, out: &mut Inspection) {
+fn gguf_model(m: &Model, out: &mut Inspection) -> Option<gguf::Header> {
     let mut first: Option<gguf::Header> = None;
     for (i, f) in m.files.iter().enumerate() {
         if f.not_local {
@@ -236,7 +242,7 @@ fn gguf_model(m: &Model, out: &mut Inspection) {
         if out.problems.is_empty() {
             out.unread = Some("None of the model's files could be read.".into());
         }
-        return;
+        return None;
     };
     out.meta = h.meta.iter().map(|(k, v)| (k.clone(), v.show())).collect();
     let v = How::Verified;
@@ -299,6 +305,7 @@ fn gguf_model(m: &Model, out: &mut Inspection) {
         fact("Parts", Some(format!("{} files", m.files.len())));
     }
     out.shape = shape;
+    Some(h)
 }
 
 fn licence_of(h: &gguf::Header) -> Option<String> {

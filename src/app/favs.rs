@@ -133,7 +133,7 @@ impl App {
         let dragging_fav = egui::DragAndDrop::payload::<DragFav>(ui.ctx()).map(|d| *d);
         let pointer = ui.ctx().pointer_latest_pos();
         let released = ui.input(|i| i.pointer.any_released());
-        let mods = ui.input(|i| i.modifiers);
+        let mods = super::drag::drop_keys(ui);
         let pal = style::pal(ui);
         let mut edit_done: Option<(usize, Option<usize>, Option<String>)> = None;
 

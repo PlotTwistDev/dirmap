@@ -512,6 +512,44 @@ arrow beside it lists other apps, as [Open With](#open-with) does; **Details** l
 known about it: kind, size, dates and, for images, the dimensions and pixel format. Drag its edge
 to make it wider.
 
+### Folders in the preview pane
+
+Select a folder and the preview pane shows what is inside it as a tree, up to three levels deep
+when they fit (one level on network shares, servers, mounted cloud drives and inside archives).
+With nothing selected, it shows the tree of the folder you are in.
+
+- Click a folder's name to go straight there in the pane you are working in. The path bar and
+  **Back** follow, so **Back** returns to where you were.
+- Click the arrow beside a folder to open or close it without going anywhere. Deeper folders are
+  read when you open them.
+- Right-click a folder for the usual menu: **Open in New Tab**, **Open in Other Pane**,
+  **Copy Path**, **Analyse This Folder**, **Ask AI**, **Add to Favourites** and the rest.
+- Empty folders are faded and say *empty*; folders you can't open say *no access*. A link to a
+  folder has a small arrow on its icon and isn't opened in the tree, so links can never lead
+  round in a circle. A cloud mark shows when files inside are only (or partly) in the cloud.
+  Point at a folder to see how many folders and files it holds.
+
+Each folder's size is on the right, with a bar for its share of the folder above it, and the
+total of the selected folder is at the top. Sizes follow **Size** (on disk, or logical) as the rest
+of Filescape does, so a cloud folder shows what is really on this computer, and nothing is
+downloaded to work them out. When the folder is inside the current analysis, its sizes come
+straight from it. Otherwise Filescape adds them up in the background, every folder below in one
+pass, and the numbers fill in as it goes; it stops if you choose a folder elsewhere. Hard links are
+counted once and links aren't followed, as in Storage Analysis.
+
+- On network shares and mounted cloud drives sizes aren't added up by themselves, since that reads
+  every folder below over the network: click **Calculate sizes**.
+- On this computer's drives the adding up stops after 250,000 files; the total then reads
+  **≥** (at least), and **Continue** adds up the rest. **≈** means some items couldn't be read,
+  so the real total may be a little more. Point at the total for details.
+- **⋯** above the tree sorts folders by name or size (either way round), writes sizes in MB (so
+  they line up) or in KB/MB/GB/TB, shows or hides the bars, turns automatic sizes off, and
+  **Recalculate sizes** reads everything again.
+
+Folders are read a level at a time as they come into view, only their names and details, never
+the files' contents, so nothing is downloaded from the cloud and selecting a folder never starts a
+scan of everything below it. Folders you looked at recently show again at once.
+
 ### Previous and next file
 
 Quick Look and the preview pane (here and in Storage Analysis) have **◀** and **▶** at the top, with
@@ -748,8 +786,10 @@ workspace opens with the item selected in its folder.
 - **Drag and drop.** Drag items onto a folder in the list, a tab, a part of the path, the other
   pane, a drive or a favourite. Hold the items over a tab for a moment to switch to it. Within the
   same drive a drop moves the items, and onto another drive it copies them, as in Explorer and
-  Finder. Hold **Ctrl** or **Alt** while you let go to copy, or **Shift** to move (on a Mac,
-  **⌥** copies and **⌘** moves). A card by the pointer shows what you're dragging (a thumbnail or
+  Finder. Hold **Ctrl** while you let go to copy (**Alt** copies too on Linux), or **Shift** to
+  move (on a Mac, **⌥** copies and **⌘** moves). To make links to the items instead, hold **Alt**
+  on Windows (shortcuts), **⌥⌘** on a Mac (aliases) or **Ctrl+Shift** on Linux (symbolic links);
+  the card turns teal, and Undo removes the links again. A card by the pointer shows what you're dragging (a thumbnail or
   icon of up to three items, how many, and their size when it's known) and what a drop will do:
   **Move 5 items to Documents** in blue, **Copy** in green, **Upload** or **Download** in violet
   for a server. The folder under the pointer is outlined in the same colour. Where a drop can't
@@ -766,7 +806,14 @@ workspace opens with the item selected in its folder.
   the Dock (the Recycle Bin on Windows). The other app treats them exactly as if they came from
   Finder or Explorer: Finder moves them on the same drive and copies them to another, and the
   Trash keeps **Put Back**. Items on servers or inside archives can't be dragged out. On Linux,
-  dragging stops at the window's edge for now.
+  dragging stops at the window's edge for now. On a Mac, pictures show themselves as you drag
+  them out.
+- **Drop in from other apps.** Drop files or folders from Finder, Explorer, the Desktop or another
+  app anywhere on the window to copy them into the folder shown (in Storage Analysis, the file
+  manager's folder; on a server, they're uploaded). While you hold them over the window the
+  folder is outlined and a card says what will happen; the system doesn't say where the pointer
+  is until you let go, so they go to the folder shown rather than the one under the pointer. In
+  AI Models, dropped files go to Ask AI instead.
 - **Rename** with **F2**, and **Delete** to send items to the Recycle Bin or Trash. Filescape asks
   first. **Ctrl+Z** undoes any of these.
 
