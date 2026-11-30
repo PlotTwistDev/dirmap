@@ -27,6 +27,7 @@ mod categories;
 mod cleanup;
 mod relocate;
 mod quantize;
+mod workshop;
 mod cloud;
 mod cloudops;
 mod craftfile;

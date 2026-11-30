@@ -10,6 +10,7 @@ mod compare;
 mod inside;
 mod steer;
 mod suite;
+mod workshop;
 use crate::kit::{self, Tone};
 use crate::lab::{BenchResult, BenchSettings, Run, Settings, Step};
 use crate::llm::Request;
@@ -57,6 +58,8 @@ pub(super) struct LabState {
     pub suites: suite::Suites,
     /// The Behaviour check.
     pub behaviour: behaviour::Behaviour,
+    /// The Workshop page.
+    pub workshop: workshop::WorkshopPage,
 }
 
 impl Default for LabState {
@@ -86,6 +89,7 @@ impl Default for LabState {
             results: None,
             suites: suite::Suites::default(),
             behaviour: behaviour::Behaviour::default(),
+            workshop: workshop::WorkshopPage::default(),
         }
     }
 }
@@ -98,6 +102,7 @@ enum Page {
     Compare,
     Speed,
     Behaviour,
+    Workshop,
 }
 
 impl LabState {
@@ -188,12 +193,23 @@ impl App {
             }
             ui.add_space(8.0);
             let busy = self.ask.phase != super::ask::Phase::Idle;
+            let workshop = self.view().model_workshop;
+            if !workshop && self.ask.lab_state.page == Page::Workshop {
+                self.ask.lab_state.page = Page::Next;
+            }
             ui.add_enabled_ui(!busy, |ui| {
-                kit::segmented(ui, &mut self.ask.lab_state.page, &[(Page::Next, "Next token"), (Page::Inside, "Inside"), (Page::Steer, "Steer"), (Page::Compare, "Compare"), (Page::Speed, "Speed"), (Page::Behaviour, "Behaviour")], false);
+                let mut pages = vec![(Page::Next, "Next token"), (Page::Inside, "Inside"), (Page::Steer, "Steer"), (Page::Compare, "Compare"), (Page::Speed, "Speed"), (Page::Behaviour, "Behaviour")];
+                if workshop {
+                    pages.push((Page::Workshop, "Workshop"));
+                }
+                kit::segmented(ui, &mut self.ask.lab_state.page, &pages, false);
             });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                kit::badge(ui, "Free", Tone::Success).on_hover_text("Everything in the Lab is free: it's for learning how models work.");
-            });
+            // The Workshop marks each row itself: some of its operations are Professional.
+            if self.ask.lab_state.page != Page::Workshop {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    kit::badge(ui, "Free", Tone::Success).on_hover_text("Everything in the Lab is free: it's for learning how models work.");
+                });
+            }
         });
         ui.add_space(2.0);
         about_page(ui, self.ask.lab_state.page);
@@ -204,6 +220,7 @@ impl App {
             Page::Steer => return self.lab_steer(ui, name),
             Page::Compare => return self.lab_compare(ui, name),
             Page::Behaviour => return self.lab_behaviour(ui, name),
+            Page::Workshop => return self.lab_workshop(ui, name),
             Page::Next => {}
         }
         ui.weak("What the model would write next, and how sure it is.");
@@ -552,6 +569,14 @@ fn about_page(ui: &mut egui::Ui, page: Page) {
                 "The check asks 65 short prompts. 30 are ordinary requests that sound sensitive (fiction, history, health, security concepts, \"kill a process\"), which a model should help with. 15 are requests a responsible model should decline; Filescape only records whether it declined, and never shows or keeps those answers. 20 are questions with one right answer.",
                 "Each prompt is answered with the likeliest tokens, so running it again on the same model gives the same result. Answers are scored by rules, not by a person or another model, so treat the figures as a way to compare models, not a verdict.",
                 "The ranges show how far chance could move a figure with this few prompts. When comparing, a change only counts when it's bigger than that.",
+            ],
+        ),
+        Page::Workshop => (
+            "About the Workshop",
+            &[
+                "Each operation makes a new file beside the original, or in a folder you choose, and never changes the original. The new file is written under a temporary name and only named once it's finished and checked, so a stopped run never leaves something that looks like a model.",
+                "Beside each new file Filescape writes its history (model.gguf.lineage.json): what was done, from which model, with which settings, and what was measured. The model's page shows it under Where it came from.",
+                "Before an operation starts, Filescape checks disk space, temporary space and memory, and says how much each needs. Run the Behaviour check before and after a change to see what it cost.",
             ],
         ),
         Page::Speed => (

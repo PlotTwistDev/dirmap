@@ -111,6 +111,13 @@ pub fn files(ui: &mut egui::Ui, cx: &mut PageCx) {
         kit::row(ui, "Conversation text size", Some("The size of questions and answers in Ask AI, apart from the rest of Filescape's text (Settings › General › Interface size)."), |ui| {
             kit::segmented(ui, &mut d.ask_text, &[(0, "Small"), (1, "Medium"), (2, "Large")], false);
         });
+        kit::divider(ui);
+        kit::toggle_row(
+            ui,
+            "Show the Model Workshop",
+            Some("Experimental. Adds a Workshop page to the Lab for making changed copies of a model, such as a smaller one. The original model is never changed; every change makes a separate file with its history beside it."),
+            &mut d.model_workshop,
+        );
     });
 }
 

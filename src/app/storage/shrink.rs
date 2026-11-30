@@ -3,6 +3,8 @@
 
 use super::*;
 use crate::quantize::{self, Checked, Run, Target};
+use crate::workshop::{self, Job, Level};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 pub(in crate::app) struct Shrink {
@@ -16,6 +18,13 @@ pub(in crate::app) struct Shrink {
     /// The folder the new file goes in.
     folder: String,
     run: Option<Run>,
+    /// The running job's record, so an interrupted one can be found and cleaned up.
+    job: Option<Job>,
+    /// The most memory shrinking uses at once, from the model's tensors (0 when unknown).
+    peak: u64,
+    /// Memory free when the window opened.
+    ram: Option<u64>,
+    licence: Option<String>,
     /// The new file, checked, and how it compares with the original.
     done: Option<(PathBuf, Checked)>,
 }
@@ -25,7 +34,7 @@ impl Shrink {
         Path::new(self.folder.trim()).join(quantize::output_name(&self.input, self.hashed.as_deref(), self.quant.as_deref(), self.target))
     }
 
-    /// Why it can't start, if it can't.
+    /// Why it can't start, if it can't, before the space and memory checks.
     fn problem(&self) -> Option<String> {
         let folder = Path::new(self.folder.trim());
         if !folder.is_dir() {
@@ -35,13 +44,20 @@ impl Shrink {
         if std::fs::symlink_metadata(&out).is_ok() {
             return Some(format!("{} already exists.", out.shown()));
         }
-        let need = quantize::estimate(self.size, self.quant.as_deref(), self.target);
-        if let Some(free) = crate::drives::free_at(folder)
-            && free < need + (256 << 20)
-        {
-            return Some(format!("That drive has {} free; the new file needs about {}.", scan::human(free), scan::human(need)));
-        }
         None
+    }
+
+    /// What it needs against what the computer has.
+    fn checks(&self) -> Vec<workshop::Check> {
+        let folder = Path::new(self.folder.trim());
+        let needs = workshop::Needs {
+            out_bytes: quantize::estimate(self.size, self.quant.as_deref(), self.target),
+            temp_bytes: 0,
+            temp_dir: None,
+            peak_ram: self.peak,
+            ram_note: "llama.cpp works on one tensor at a time and reads the original straight from disk.".into(),
+        };
+        workshop::preflight(&needs, crate::drives::free_at(folder), None, self.ram)
     }
 }
 
@@ -70,6 +86,9 @@ impl App {
             self.models.storage.outcome = Some((Tone::Neutral, format!("{} is already as small as Filescape can make it.", m.name)));
             return;
         };
+        let header = crate::gguf::read(&f.path, true).ok();
+        let peak = header.as_ref().map_or(0, |h| quantize::peak_ram(&h.tensors));
+        let licence = header.as_ref().and_then(crate::inspect::licence_of);
         self.models.storage.shrink = Some(Shrink {
             name: m.name.clone(),
             input: f.path.clone(),
@@ -79,8 +98,33 @@ impl App {
             target,
             folder: default_folder(m).to_string_lossy().to_string(),
             run: None,
+            job: None,
+            peak,
+            ram: workshop::free_ram(),
+            licence,
             done: None,
         });
+    }
+
+    /// The running Shrink job's id, so it isn't listed as interrupted.
+    pub(in crate::app) fn shrink_job(&self) -> Option<String> {
+        self.models.storage.shrink.as_ref().and_then(|s| s.job.as_ref()).map(|j| j.id.clone())
+    }
+
+    /// Opens Shrink again for an interrupted job's model, with the size it was given. False
+    /// when that model isn't in the list any more.
+    pub(in crate::app) fn shrink_again(&mut self, job: &Job) -> bool {
+        let Some(m) = self.models.list.as_ref().and_then(|l| l.iter().find(|m| m.files.iter().any(|f| f.path == job.source))).cloned() else { return false };
+        self.ask_shrink(&m);
+        if let Some(s) = &mut self.models.storage.shrink
+            && let Some(t) = job.settings.get("Size").and_then(|n| quantize::target(n))
+        {
+            s.target = t;
+            if let Some(dir) = job.output.parent() {
+                s.folder = dir.to_string_lossy().to_string();
+            }
+        }
+        true
     }
 
     pub(in crate::app) fn storage_shrink(&mut self, ctx: &egui::Context) {
@@ -91,8 +135,25 @@ impl App {
             if let Some(result) = result {
                 let out = r.out.clone();
                 s.run = None;
+                if let (Some(j), Some(dir)) = (s.job.take(), workshop::jobs_dir()) {
+                    // The worker removes its own partial file on failure; this only forgets it.
+                    j.end(&dir);
+                }
                 match result {
-                    Ok(c) => s.done = Some((out, c)),
+                    Ok(c) => {
+                        let mut settings = BTreeMap::new();
+                        settings.insert("Size".to_string(), s.target.name.to_string());
+                        let mut results = BTreeMap::new();
+                        results.insert("Size on disk".to_string(), format!("{} (was {})", scan::human(c.after.bytes), scan::human(c.before.bytes)));
+                        if let (Some(a), Some(b)) = (c.after.bits(), c.before.bits()) {
+                            results.insert("Bits per weight".to_string(), format!("{a:.2} (was {b:.2})"));
+                        }
+                        // A history the app can't write doesn't undo a good file; it's said instead.
+                        if let Err(e) = workshop::record(&s.input, &s.name, s.licence.as_deref(), &out, "quantise", settings, results, false) {
+                            self.models.storage.outcome = Some((Tone::Warn, format!("The new file is fine, but its history couldn't be saved beside it: {e}")));
+                        }
+                        s.done = Some((out, c))
+                    }
                     Err(e) => {
                         self.models.storage.outcome = Some((Tone::Warn, e));
                         self.models.storage.shrink = None;
@@ -156,10 +217,17 @@ impl App {
                 pick = ui.button("Choose…").clicked();
             });
             ui.weak(format!("New file: {}", s.out().shown()));
-            let problem = s.problem();
+            let mut problem = s.problem();
             if let Some(p) = &problem {
                 ui.add_space(4.0);
                 kit::callout(ui, Tone::Warn, p.clone());
+            } else {
+                let checks = s.checks();
+                ui.add_space(6.0);
+                preflight_rows(ui, &checks);
+                if !workshop::can_start(&checks) {
+                    problem = Some(String::new());
+                }
             }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
@@ -179,7 +247,16 @@ impl App {
         } else if go {
             let threads = std::thread::available_parallelism().map(|n| n.get() as u32).unwrap_or(4);
             match quantize::start(&s.input, s.size, &s.out(), s.target, threads) {
-                Ok(r) => s.run = Some(r),
+                Ok(r) => {
+                    let mut settings = BTreeMap::new();
+                    settings.insert("Size".to_string(), s.target.name.to_string());
+                    let job = Job::new("quantise", &s.input, &s.name, &r.out, vec![quantize::partial_of(&r.out)], settings);
+                    if let Some(dir) = workshop::jobs_dir() {
+                        job.begin(&dir);
+                    }
+                    s.job = Some(job);
+                    s.run = Some(r)
+                }
                 Err(e) => {
                     self.models.storage.outcome = Some((Tone::Warn, e));
                     self.models.storage.shrink = None;
@@ -248,6 +325,7 @@ impl App {
                 });
             }
             ui.weak("These checks say the file is complete and well formed. How well it writes is worth trying in Ask AI or the Lab's Compare page.");
+            ui.weak("Its history (what was done, from which model, and these figures) is saved beside it, and its page shows it under Where it came from.");
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 compare = ui
@@ -267,5 +345,25 @@ impl App {
         } else if close {
             self.models.storage.shrink = None;
         }
+    }
+}
+
+/// The checks before an operation starts, one row each: a mark, the title and what it found.
+pub(in crate::app) fn preflight_rows(ui: &mut egui::Ui, checks: &[workshop::Check]) {
+    let t = kit::tokens(ui);
+    for c in checks {
+        let (icon, colour) = match c.level {
+            Level::Good => (crate::kit::icons::Icon::Check, t.success),
+            Level::Warn => (crate::kit::icons::Icon::Warning, t.warn),
+            Level::Stop => (crate::kit::icons::Icon::Close, t.danger),
+        };
+        ui.horizontal_top(|ui| {
+            let (r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+            crate::kit::icons::paint(ui.painter(), r, icon, colour);
+            ui.vertical(|ui| {
+                ui.strong(&c.title);
+                ui.weak(&c.detail);
+            });
+        });
     }
 }

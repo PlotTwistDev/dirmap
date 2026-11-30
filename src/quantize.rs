@@ -65,6 +65,15 @@ pub fn estimate(bytes: u64, quant: Option<&str>, t: Target) -> u64 {
     (bytes as f64 * (t.bits as f64 / from as f64).min(1.0)) as u64
 }
 
+/// The most memory llama.cpp uses at once while shrinking, from the model's tensors: it works on
+/// one tensor at a time, holding it as 32-bit numbers plus a work buffer of the same size and
+/// the tensor's own data, with a little more for itself. The original is mapped from disk, so
+/// the rest of it costs no memory beyond what the system would give back.
+pub fn peak_ram(tensors: &[crate::gguf::Tensor]) -> u64 {
+    let biggest = tensors.iter().map(|t| t.elements() * 8 + t.bytes).max().unwrap_or(0);
+    biggest + (256 << 20)
+}
+
 /// The new file's name: the original's, with its precision tag replaced (or added).
 /// `name` is used instead of the file's when the file is named by its hash (Ollama's and Hugging
 /// Face's stores): "org/name (Q8_0)" or "qwen3:8b".
@@ -335,6 +344,15 @@ fn cstr(p: &Path) -> Option<std::ffi::CString> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn peak_memory_is_the_biggest_tensor_worked_on() {
+        let t = |dims: Vec<u64>, bytes: u64| crate::gguf::Tensor { name: String::new(), dims, kind: 1, offset: 0, bytes };
+        // 1,000 x 4,000 16-bit: 4M numbers as 32-bit plus a work buffer (32 MB) and its own 8 MB.
+        let p = peak_ram(&[t(vec![10, 10], 200), t(vec![1000, 4000], 8_000_000)]);
+        assert_eq!(p, 4_000_000 * 8 + 8_000_000 + (256 << 20));
+        assert_eq!(peak_ram(&[]), 256 << 20);
+    }
 
     #[test]
     fn names_and_sizes() {

@@ -353,6 +353,21 @@ impl App {
         }
     }
 
+    /// Opens the page of the model holding file `path` (on its Tensors tab when `tensors`),
+    /// leaving Ask AI and the Lab. False when it isn't in the list.
+    pub(super) fn open_model_page(&mut self, path: &Path, tensors: bool) -> bool {
+        let Some(list) = &self.models.list else { return false };
+        let Some(i) = list.iter().position(|m| m.files.iter().any(|f| f.path == path)) else { return false };
+        let m = list[i].clone();
+        self.models.storage.open = false;
+        self.ask.open = false;
+        self.inspect_model(i, &m);
+        if tensors && let Some(page) = &mut self.models.page {
+            page.tab = PageTab::Tensors;
+        }
+        true
+    }
+
     /// Opens a model's page and starts reading what's inside it.
     fn inspect_model(&mut self, i: usize, m: &Model) {
         let (tx, rx) = mpsc::channel();
