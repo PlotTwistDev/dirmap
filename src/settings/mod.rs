@@ -152,6 +152,8 @@ pub struct Settings {
     pub ask_in_files: bool,
     /// Ask AI's conversation text: 0 small, 1 medium, 2 large.
     pub ask_text: u8,
+    /// The Lab's Workshop page: making changed copies of a model (experimental). Off by default.
+    pub model_workshop: bool,
     /// Open With: pinned and recent apps, and Filescape's own default apps.
     pub open_with: crate::openapps::prefs::OpenPrefs,
 
@@ -319,6 +321,7 @@ impl Default for Settings {
             app_as_folders: false,
             ask_in_files: true,
             ask_text: 1,
+            model_workshop: false,
             open_with: Default::default(),
             col_percent: true,
             col_files: true,
@@ -412,8 +415,8 @@ impl Settings {
                     (def.theme, def.units, def.stripes, def.live_tree, def.watch_changes, def.check_updates, def.ui_scale, def.system_notes, def.backup_reminder, def.drag_look);
             }
             Tab::Files => {
-                (self.app_recognise, self.app_icons, self.app_hide_ext, self.app_double_click, self.app_as_folders, self.ask_in_files, self.ask_text) =
-                    (def.app_recognise, def.app_icons, def.app_hide_ext, def.app_double_click, def.app_as_folders, def.ask_in_files, def.ask_text);
+                (self.app_recognise, self.app_icons, self.app_hide_ext, self.app_double_click, self.app_as_folders, self.ask_in_files, self.ask_text, self.model_workshop) =
+                    (def.app_recognise, def.app_icons, def.app_hide_ext, def.app_double_click, def.app_as_folders, def.ask_in_files, def.ask_text, def.model_workshop);
             }
             Tab::Apps => self.open_with = def.open_with,
             Tab::Filtering => {

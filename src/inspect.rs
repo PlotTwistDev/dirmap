@@ -282,7 +282,7 @@ fn gguf_model(m: &Model, out: &mut Inspection) -> Option<gguf::Header> {
     Some(h)
 }
 
-fn licence_of(h: &gguf::Header) -> Option<String> {
+pub fn licence_of(h: &gguf::Header) -> Option<String> {
     let id = h.str("general.license").map(str::to_string);
     let name = h.str("general.license.name").map(str::to_string);
     match (id, name) {

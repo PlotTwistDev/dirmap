@@ -400,6 +400,16 @@ already-shrunk model is allowed with a warning: it loses more than shrinking the
 llama.cpp does the work in a separate copy of Filescape, so a model it can't handle can't take the
 app down with it.
 
+Before it starts, the window checks the computer: whether the drive has room for the new file
+(it won't start without it, and warns when the drive would be nearly full afterwards), and how much
+memory shrinking needs at once against what's free now. That figure comes from the model's largest
+tensor, because llama.cpp works on one tensor at a time and reads the original straight from disk.
+Short memory only warns: the computer may slow down, but the result is the same.
+
+While it runs, Filescape keeps a note of the job, so if Filescape quits or the computer restarts
+half way, the Lab's [Workshop](model-lab.md#the-model-workshop) page lists it with **Discard**
+(removes the unfinished file) and **Start again**.
+
 Before the new file is named, Filescape reopens it and checks it: it must read as a model, say the
 precision you chose, hold every part (tensor) of the original with the same shape, and be long
 enough for all of them. If any check fails, the new file isn't kept and the window says which.
@@ -411,6 +421,11 @@ normalisation weights, stay precise on purpose). **Compare with the original** o
 model's page to compare every tensor; **Show in Files** shows the new file. The checks say the file
 is complete and well formed, not how well it writes: try it in Ask AI or on the Lab's **Compare**
 page for that.
+
+Filescape also writes the new file's history beside it, as `name.gguf.lineage.json`: that it was
+shrunk, from which model, to which size, and the sizes and bits per weight before and after. The
+new model's page shows it under **Where it came from**, and a copy made from that copy keeps the
+earlier steps too.
 
 ## On the command line
 

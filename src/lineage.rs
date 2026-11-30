@@ -250,7 +250,7 @@ fn tail(name: &str) -> &str {
 pub fn of(name: &str, files: &[PathBuf], gguf: Option<&gguf::Header>, dir: Option<&Path>, licence: Option<&str>) -> Lineage {
     let mut l = Lineage::default();
     if let Some(first) = files.first() {
-        read_record(first, dir, &mut l);
+        claim_record(first, dir, &mut l);
     }
     if let Some(h) = gguf {
         from_gguf(h, &mut l);
@@ -280,7 +280,14 @@ pub fn of(name: &str, files: &[PathBuf], gguf: Option<&gguf::Header>, dir: Optio
     l
 }
 
-fn read_record(first: &Path, dir: Option<&Path>, l: &mut Lineage) {
+/// Filescape's own record beside a model, when there is one it can read.
+pub fn read_record(model: &Path) -> Option<Record> {
+    let text = std::fs::read_to_string(record_path(model)).ok()?;
+    let r = serde_json::from_str::<Record>(&text).ok()?;
+    (r.format == RECORD_FORMAT).then_some(r)
+}
+
+fn claim_record(first: &Path, dir: Option<&Path>, l: &mut Lineage) {
     let candidates = [Some(record_path(first)), dir.map(|d| d.join("filescape_lineage.json"))];
     for p in candidates.into_iter().flatten() {
         let Ok(text) = std::fs::read_to_string(&p) else { continue };
