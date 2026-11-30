@@ -516,7 +516,7 @@ to make it wider.
 
 Select a folder and the preview pane shows what is inside it as a tree, up to three levels deep
 when they fit (one level on network shares, servers, mounted cloud drives and inside archives).
-With nothing selected, it shows the tree of the folder you are in.
+With nothing selected, it shows an overview of the folder you are in (see below).
 
 - Click a folder's name to go straight there in the pane you are working in. The path bar and
   **Back** follow, so **Back** returns to where you were.
@@ -558,6 +558,30 @@ sizes from the analysis. Clicking a folder there zooms the map into it and selec
 Folders are read a level at a time as they come into view, only their names and details, never
 the files' contents, so nothing is downloaded from the cloud and selecting a folder never starts a
 scan of everything below it. Folders you looked at recently show again at once.
+
+#### The current folder's overview
+
+With nothing selected, the preview pane gives an overview of the folder you are in:
+
+- **Size**, **On disk**, **Files** and **Folders**: the totals of this folder and everything
+  below it, with how many hidden items are directly inside and its largest file and folder (click
+  either to go to it). The line under them says where the figures come from: the current
+  analysis, or when they were added up here. **≥** and **≈** mean the same as on the tree's total.
+- **Types**: a bar and a list of the kinds of file in the folder (images, video, documents,
+  archives…), how much space each takes and how many files it has. Click a kind, on the bar or in
+  the list, to list only its files under **Largest items**; click it again, or the **×** beside
+  *Only…*, to show every kind again. Nothing is hidden from the file list.
+- **Largest items**: the five largest files anywhere below and folders directly inside (choose
+  **Files**, **Folders** or **Both**); **Show more** lists more. Click a file to select it in its
+  folder, a folder to go there, or right-click for the usual menu.
+- **Folders**: the folder tree described above.
+- **Shortcuts**: **Open in Storage Analysis**, **Find Duplicates** (in Storage Analysis),
+  **Compare Folders** (with the other pane's folder) and **Ask AI**.
+
+Click a section's heading to fold it away; Filescape remembers which are folded. The overview only
+reads: nothing in it moves, changes or deletes a file. **↻** at the top reads the folder and adds it
+up again. The figures come from the same adding up as the tree's sizes, so on network shares and
+mounted cloud drives they appear after you click **Calculate sizes**.
 
 ### Previous and next file
 

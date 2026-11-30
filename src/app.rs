@@ -77,6 +77,7 @@ mod viz;
 mod appmap;
 mod focusui;
 mod ftree;
+mod overview;
 pub(crate) mod style;
 use files::Workspace;
 
@@ -250,6 +251,8 @@ pub struct App {
     icons: Icons,
     /// The preview panel's folder tree (see `ftree.rs`).
     ftree: ftree::FolderTree,
+    /// The current folder's overview in the preview pane.
+    overview: overview::Overview,
     /// The drag card and drop highlight (see `drag.rs`).
     drag: drag::Drag,
     /// `--all-fs` on the command line overrides the "stay on drive" setting for this run.
@@ -438,6 +441,7 @@ impl App {
             dialog: Default::default(),
             icons: Icons::default(),
             ftree: Default::default(),
+            overview: Default::default(),
             drag: Default::default(),
             force_all_fs,
             applied_theme: None,

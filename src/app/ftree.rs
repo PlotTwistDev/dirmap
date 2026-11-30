@@ -182,6 +182,10 @@ impl FolderTree {
     }
 }
 
+/// A scan covering a folder: the scanned tree, where it starts, whether it stopped early, items
+/// that couldn't be read, and when it was made (None for the analysis).
+pub(super) type ScannedBelow = (Arc<crate::scan::Node>, PathBuf, bool, u64, Option<std::time::Instant>);
+
 /// Where sizes come from this frame: the analysis, when it covers the folder, else the sizer.
 struct SizeSource<'a> {
     analysis: Option<(&'a Path, &'a crate::scan::Node)>,
@@ -338,16 +342,8 @@ impl App {
             t.filter.clear();
         }
         let top = t.reader.get(root);
-        let slow = crate::foldertree::slow_place(root, &self.drives);
-        // Sizes: from the analysis when it covers this folder, else worked out here.
+        let (in_analysis, slow, sizable) = self.tree_sizes(ui.ctx(), root);
         let analysis = self.tree.as_ref().filter(|_| self.job.is_none()).map(|t| (self.scanned_path.as_path(), &**t));
-        let in_analysis = analysis.is_some_and(|(base, tree)| crate::foldertree::node_at(tree, base, root).is_some());
-        let sizable = !crate::fsys::remote::is_remote(root) && crate::fsys::archive::split(root).is_none();
-        if !in_analysis && sizable {
-            let opts = || crate::scan::Options { one_file_system: self.settings.one_file_system && !self.force_all_fs, threads: 2, metric: self.metric, cloud_mounts: self.settings.cloud_mounts, ..Default::default() };
-            let ctx = ui.ctx().clone();
-            self.ftree.sizer.want(root, prefs.auto_sizes && !slow, opts, move || ctx.request_repaint());
-        }
         let mut sizes = SizeSource { analysis, sizer: &self.ftree.sizer, metric: self.metric, memo: HashMap::new() };
         let root_sizes = sizes.kids(root);
         let counting = self.ftree.sizer.counting(root);
@@ -784,6 +780,66 @@ impl App {
 }
 
 impl App {
+    /// Make sure `root`'s sizes are known or on their way: from the analysis when it covers the
+    /// folder, else worked out here (by themselves only on this computer's drives). Returns
+    /// whether the analysis covers it, whether it's somewhere slow, and whether it can be sized.
+    pub(super) fn tree_sizes(&mut self, ctx: &egui::Context, root: &Path) -> (bool, bool, bool) {
+        let slow = crate::foldertree::slow_place(root, &self.drives);
+        let in_analysis = self.tree.as_ref().filter(|_| self.job.is_none()).is_some_and(|t| crate::foldertree::node_at(t, &self.scanned_path, root).is_some());
+        let sizable = !crate::fsys::remote::is_remote(root) && crate::fsys::archive::split(root).is_none();
+        if !in_analysis && sizable {
+            let opts = || crate::scan::Options { one_file_system: self.settings.one_file_system && !self.force_all_fs, threads: 2, metric: self.metric, cloud_mounts: self.settings.cloud_mounts, ..Default::default() };
+            let ctx = ctx.clone();
+            self.ftree.sizer.want(root, self.files.prefs.tree.auto_sizes && !slow, opts, move || ctx.request_repaint());
+        }
+        (in_analysis, slow, sizable)
+    }
+
+    /// Everything below `dir`, as scanned: the scanned tree it's in and where that tree starts,
+    /// whether the count stopped early, how many items couldn't be read, and when it was worked
+    /// out (None when it's the analysis's).
+    pub(super) fn scanned_below(&self, dir: &Path) -> Option<ScannedBelow> {
+        if let Some(t) = self.tree.as_ref().filter(|_| self.job.is_none())
+            && crate::foldertree::node_at(t, &self.scanned_path, dir).is_some()
+        {
+            return Some((t.clone(), self.scanned_path.clone(), false, 0, None));
+        }
+        let s = self.ftree.sizer.sized_for(dir)?;
+        crate::foldertree::node_at(&s.node, &s.root, dir)?;
+        Some((s.node.clone(), s.root.clone(), s.partial, s.errors, Some(s.at)))
+    }
+
+    /// Files counted so far for `dir`, while its sizes are being worked out.
+    pub(super) fn tree_counting(&self, dir: &Path) -> Option<u64> {
+        self.ftree.sizer.counting(dir)
+    }
+
+    /// Ask for `dir`'s sizes to be worked out in full (no file limit, and on slow drives too).
+    pub(super) fn tree_size_asked(&mut self, dir: &Path) {
+        self.ftree.sizer.asked.insert(dir.to_path_buf());
+    }
+
+    /// Forget what's known of `dir`, so it's read and added up again.
+    pub(super) fn tree_refresh(&mut self, dir: &Path) {
+        self.ftree.sizer.forget(dir);
+        self.ftree.reader.forget_under(dir);
+    }
+
+    /// `dir` as read (its folders and files directly inside), asking for it when not known.
+    pub(super) fn tree_read(&mut self, ctx: &egui::Context, dir: &Path) -> Option<Arc<Read>> {
+        let t = &mut self.ftree;
+        if !t.waker_set {
+            let ctx = ctx.clone();
+            t.reader.set_waker(move || ctx.request_repaint());
+            t.waker_set = true;
+        }
+        t.reader.poll();
+        if t.sizer.poll() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
+        t.reader.get(dir)
+    }
+
     /// A folder's size and file count worked out for the tree, when the analysis doesn't cover it.
     pub(super) fn tree_total(&self, dir: &Path) -> Option<(Size, u64)> {
         self.ftree.sizer.total(dir, self.metric)

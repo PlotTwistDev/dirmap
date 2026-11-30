@@ -148,6 +148,8 @@ pub(super) struct FilesPrefs {
     pub remote_desk: super::remoteui::DeskSave,
     /// The preview pane's folder tree: sort, units and sizes.
     pub tree: super::ftree::TreePrefs,
+    /// The current folder's overview: folded sections, which largest items.
+    pub overview: super::overview::OverviewPrefs,
 }
 
 /// How a folder is shown: its view, sort and grouping.
@@ -230,6 +232,7 @@ impl Default for FilesPrefs {
             base_look: None,
             remote_desk: Default::default(),
             tree: Default::default(),
+            overview: Default::default(),
         }
     }
 }
