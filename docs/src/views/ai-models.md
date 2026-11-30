@@ -62,7 +62,7 @@ The second line gives the details:
 | Format | **GGUF** (used by Ollama, LM Studio and llama.cpp), **safetensors**, **PyTorch**, **ONNX** or **Core ML**. |
 | Family | The model's architecture, such as llama, qwen3 or gemma3, from a GGUF file. |
 | Parameters | The number of parameters, such as 8B (8 billion). Larger models know more and need more memory. |
-| Precision | How the numbers in the model are stored. **F16**, **BF16** and **F32** are full precision; names like **Q4_K_M** or **Q8_0** are smaller, compressed (quantized) versions. |
+| Precision | How the numbers in the model are stored. **F16**, **BF16** and **F32** are full precision; names like **Q4_K_M** or **Q8_0** are smaller, compressed (quantized) versions. Safetensors models compressed by another tool show the method from their `config.json`, such as **GPTQ 4-bit**, **AWQ 4-bit**, **MLX 4-bit**, **EXL2 4.65-bit** or **BitNet 1.58-bit**. |
 | Context | The longest text the model can read at once, in tokens (roughly ¾ of a word each). |
 | Add-on | A vision projector or adapter that works together with a model, not on its own. |
 
@@ -124,8 +124,15 @@ explanation of the term.
 The tabs on the left (**Overview**, **Health**, **Will it run?**, **Structure**) are for everyone.
 The ones under **Advanced** (**Tensors**, **Tokens**, **Metadata**) show the model's raw parts.
 
-**Overview** lists what's known about the model in groups (about it, its shape, how it handles
-text, and the file), such as its architecture, layers, attention heads, context length,
+At the top of **Overview**, **What Filescape can do** shows six steps: **Identified**,
+**Inspected**, **Memory estimated**, **Benchmarked**, **Can convert** and **Runs in Filescape**.
+A step is green only when Filescape has done it for this model; hover over one to see why it
+isn't. Recognising a format doesn't mean Filescape can run it: Filescape runs GGUF models, and a
+GPTQ, AWQ, EXL2, MLX or LittleBit model is listed, inspected and explained, but needs its own
+software to run.
+
+**Overview** lists what's known about the model in groups (about it, how it's compressed, its
+shape, how it handles text, and the file), such as its architecture, layers, attention heads, context length,
 vocabulary, licence and number of parameters. A tag beside each fact says where it comes from:
 
 | Tag | Meaning |
@@ -133,6 +140,16 @@ vocabulary, licence and number of parameters. A tag beside each fact says where 
 | **file** | Read from the model file itself. |
 | **calculated** | Worked out by Filescape from the model file, for example the number of parameters, by adding up its tensors. |
 | **publisher** | Stated in the publisher's files beside the model (`config.json` or the README of a Hugging Face download). Filescape hasn't checked it against the weights. |
+
+The **Compression** group says how small the weights are stored (from full precision down to
+ternary, 1.58 bits, and research methods under 1 bit), the average **bits per weight**, any
+low-rank factor pairs found in the shapes, and what software runs a model stored this way.
+Compressed safetensors pack several weights into each stored number, so Filescape unpacks them to
+count the parameters; where it can't (EXL2, LittleBit), it says so rather than showing a wrong
+number. **Commercial use** reads the licence name: **Allowed** for licences such as Apache 2.0 or
+MIT, **Allowed, with conditions** for licences such as Llama's or Gemma's, **Not allowed** for
+non-commercial licences such as CC BY-NC, and **Unknown** for anything else. Read the licence
+itself before relying on it.
 
 Below, **How the numbers are stored** shows how much of the model is kept in each number type. A
 **Q4_K_M** model, for example, keeps most of its numbers as Q4_K and a few important ones at the
