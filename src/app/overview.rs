@@ -13,6 +13,7 @@ use crate::categories::Category;
 use crate::fsys::history::Location;
 use crate::kit::{self, Icon, Kind as K};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -38,6 +39,8 @@ enum Sect {
     Largest = 2,
     Folders = 4,
     Shortcuts = 8,
+    Cleanup = 16,
+    Ages = 32,
 }
 
 /// What the overview remembers between runs.
@@ -82,6 +85,148 @@ pub(super) struct Stats {
     pub by_kind: Vec<(Category, Vec<Item>)>,
     /// The folders directly inside, largest first.
     pub dirs_top: Vec<Item>,
+    /// Files by when they last changed ([`AGES`]).
+    pub ages: Vec<Group>,
+    /// What might be worth a look, by [`Rule`] (only those found).
+    pub clean: Vec<(Rule, Group)>,
+}
+
+/// Some of the files below: how many, how much, and the largest of them.
+#[derive(Debug, Default)]
+pub(super) struct Group {
+    pub bytes: u64,
+    pub files: u64,
+    pub top: Vec<Item>,
+}
+
+/// When files last changed: up to so many days ago, and how that's said.
+pub(super) const AGES: [(i64, &str); 5] = [(31, "In the last month"), (183, "1 to 6 months ago"), (365, "6 to 12 months ago"), (3 * 365, "1 to 3 years ago"), (i64::MAX, "Over 3 years ago")];
+
+/// Files over this size that haven't changed for a year are worth a look.
+const LARGE: u64 = 100 << 20;
+
+/// Something worth a look when tidying up. Only ever lists files: nothing is moved or deleted.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Rule {
+    /// Downloads that never finished, and temporary files.
+    Unfinished,
+    /// Installers and setup files, usually not needed once installed.
+    Installers,
+    /// "name (1).ext", "name copy.ext"… beside a file of the same name and size.
+    Copies,
+    /// An archive beside a folder of the same name: probably unpacked already.
+    Unpacked,
+    /// Large files that haven't changed in over a year.
+    OldLarge,
+    /// Folders with nothing in them.
+    Empty,
+}
+
+impl Rule {
+    const ALL: [Rule; 6] = [Rule::Unfinished, Rule::Installers, Rule::Copies, Rule::Unpacked, Rule::OldLarge, Rule::Empty];
+
+    fn title(self) -> &'static str {
+        match self {
+            Rule::Unfinished => "Unfinished downloads",
+            Rule::Installers => "Installers",
+            Rule::Copies => "Likely copies",
+            Rule::Unpacked => "Unpacked archives",
+            Rule::OldLarge => "Large and unchanged for a year",
+            Rule::Empty => "Empty folders",
+        }
+    }
+
+    fn about(self) -> &'static str {
+        match self {
+            Rule::Unfinished => "Files a browser or download tool left unfinished (.crdownload, .part, .download…) and temporary files (.tmp). Usually safe to remove once nothing is downloading.",
+            Rule::Installers => "Disk images, packages and setup programs (.dmg, .pkg, .msi, setup .exe, .deb, .AppImage…). Often not needed once the app is installed.",
+            Rule::Copies => "Files named like \"report (1).pdf\" or \"photo copy.jpg\" next to a file of the same name and the same size. Probably the same file downloaded or copied twice; Filescape doesn't read the contents to be sure.",
+            Rule::Unpacked => "Archives (.zip, .tar.gz, .7z…) next to a folder with the same name, so their contents are probably there already.",
+            Rule::OldLarge => "Files over 100 MB that haven't changed in more than a year.",
+            Rule::Empty => "Folders with nothing in them at all.",
+        }
+    }
+
+    fn icon(self) -> Icon {
+        match self {
+            Rule::Unfinished => Icon::Clock,
+            Rule::Installers => Icon::Unpack,
+            Rule::Copies => Icon::Copy,
+            Rule::Unpacked => Icon::Unpack,
+            Rule::OldLarge => Icon::Ruler,
+            Rule::Empty => Icon::Folder,
+        }
+    }
+}
+
+/// A download that never finished, or a temporary file.
+fn unfinished(ext: &str) -> bool {
+    matches!(ext, "crdownload" | "part" | "partial" | "download" | "opdownload" | "tmp" | "temp" | "aria2" | "!ut" | "!qb")
+}
+
+/// An installer or setup file (lowercase name and extension).
+fn installer(lower: &str, ext: &str) -> bool {
+    matches!(ext, "dmg" | "pkg" | "mpkg" | "xip" | "msi" | "msix" | "msixbundle" | "appx" | "appxbundle" | "appimage" | "deb" | "rpm" | "flatpakref" | "apk")
+        || (ext == "exe" && (lower.contains("setup") || lower.contains("install")))
+}
+
+/// The name of the original of a copy: "report (1).pdf", "report copy.pdf", "report copy 2.pdf"
+/// and "report - Copy.pdf" give "report.pdf".
+fn copy_of(name: &str) -> Option<String> {
+    let (stem, ext) = match name.rfind('.') {
+        Some(i) if i > 0 => (&name[..i], &name[i..]),
+        _ => (name, ""),
+    };
+    let base = if let Some(open) = stem.strip_suffix(')').and_then(|s| s.rfind(" (").map(|i| (i, s))) {
+        let (i, s) = open;
+        let n = &s[i + 2..];
+        (!n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).then(|| &s[..i])?
+    } else {
+        let s = stem.trim_end_matches(|c: char| c.is_ascii_digit()).trim_end();
+        s.strip_suffix(" - Copy").or_else(|| s.strip_suffix(" copy")).or_else(|| s.strip_suffix(" Copy"))?
+    };
+    let base = base.strip_suffix(" - Copy").unwrap_or(base);
+    (!base.is_empty()).then(|| format!("{base}{ext}"))
+}
+
+/// The folder an archive would unpack to: "photos.zip" and "photos.tar.gz" give "photos".
+fn archive_stem(lower: &str, name: &str) -> Option<String> {
+    const EXTS: [&str; 10] = [".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst", ".tgz", ".zip", ".7z", ".rar", ".tar", ".xip"];
+    let e = EXTS.iter().find(|e| lower.ends_with(*e))?;
+    let stem = &name[..name.len() - e.len()];
+    (!stem.is_empty()).then(|| stem.to_string())
+}
+
+/// Which of [`AGES`] a file changed at `modified` falls in.
+fn age_of(now: i64, modified: i64) -> Option<usize> {
+    if modified <= 0 {
+        return None;
+    }
+    let days = (now - modified).max(0) / 86_400;
+    AGES.iter().position(|(d, _)| days < *d)
+}
+
+/// A [`Group`] being counted.
+#[derive(Default)]
+struct GroupAcc {
+    bytes: u64,
+    files: u64,
+    top: Top,
+}
+
+impl GroupAcc {
+    fn add(&mut self, b: u64, item: impl FnOnce() -> Item) {
+        self.bytes += b;
+        self.files += 1;
+        // Empty folders (no size) are kept until the list is full.
+        if (b == 0 && self.top.items.len() < TOP) || (b > 0 && self.top.wants(b)) {
+            self.top.push(item());
+        }
+    }
+
+    fn done(self) -> Group {
+        Group { bytes: self.bytes, files: self.files, top: self.top.done() }
+    }
 }
 
 /// Keeps the largest items seen, cheaply: items below the smallest kept are never built.
@@ -123,21 +268,52 @@ fn is_app(name: &str) -> bool {
 }
 
 /// Works out a folder's figures from its scanned node.
-pub(super) fn stats(n: &crate::scan::Node, m: crate::scan::Metric) -> Stats {
+pub(super) fn stats(n: &crate::scan::Node, m: crate::scan::Metric, now: i64) -> Stats {
     let mut s = Stats { logical: n.logical, alloc: n.alloc, files: n.files, ..Default::default() };
     let mut kinds = [(0u64, 0u64); Category::ALL.len()];
     let mut all = Top::default();
     let mut by_kind: Vec<Top> = (0..Category::ALL.len()).map(|_| Top::default()).collect();
+    let mut ages: Vec<GroupAcc> = AGES.iter().map(|_| GroupAcc::default()).collect();
+    let mut clean: Vec<GroupAcc> = Rule::ALL.iter().map(|_| GroupAcc::default()).collect();
     let mut stack: Vec<(&crate::scan::Node, Arc<PathBuf>, bool)> = vec![(n, Arc::new(PathBuf::new()), false)];
     while let Some((d, rel, in_app)) = stack.pop() {
+        // The folder's items by name, made when a copy or an archive needs a look beside it.
+        let mut names: Option<HashMap<&str, &crate::scan::Node>> = None;
         for c in &d.children {
+            let item = |bytes: u64, cat: Category| Item { rel: rel.join(&*c.name), bytes, is_dir: c.is_dir, cat };
             if c.is_dir {
                 s.dirs += 1;
+                if c.children.is_empty() && !in_app {
+                    clean[Rule::Empty as usize].add(0, || item(0, Category::Other));
+                }
                 stack.push((c, Arc::new(rel.join(&*c.name)), in_app || is_app(&c.name)));
                 continue;
             }
             let b = c.size_by(m);
             let cat = crate::categories::of_in(&c.name, in_app);
+            if let Some(a) = age_of(now, c.modified) {
+                ages[a].add(b, || item(b, cat));
+                if a >= 3 && c.logical >= LARGE {
+                    clean[Rule::OldLarge as usize].add(b, || item(b, cat));
+                }
+            }
+            if !in_app {
+                let lower = c.name.to_lowercase();
+                let ext = crate::scan::ext_of(&lower);
+                if unfinished(ext) {
+                    clean[Rule::Unfinished as usize].add(b, || item(b, cat));
+                }
+                if installer(&lower, ext) {
+                    clean[Rule::Installers as usize].add(b, || item(b, cat));
+                }
+                let mut beside = |name: &str| names.get_or_insert_with(|| d.children.iter().map(|k| (&*k.name, k)).collect::<HashMap<_, _>>()).get(name).copied();
+                if copy_of(&c.name).and_then(|o| beside(&o)).is_some_and(|o| !o.is_dir && o.logical == c.logical) {
+                    clean[Rule::Copies as usize].add(b, || item(b, cat));
+                }
+                if archive_stem(&lower, &c.name).and_then(|st| beside(&st)).is_some_and(|o| o.is_dir) {
+                    clean[Rule::Unpacked as usize].add(b, || item(b, cat));
+                }
+            }
             let k = &mut kinds[cat as usize];
             k.0 += b;
             k.1 += 1;
@@ -161,6 +337,8 @@ pub(super) fn stats(n: &crate::scan::Node, m: crate::scan::Metric) -> Stats {
     dirs.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.rel.cmp(&b.rel)));
     dirs.truncate(TOP);
     s.dirs_top = dirs;
+    s.ages = ages.into_iter().map(GroupAcc::done).collect();
+    s.clean = Rule::ALL.iter().zip(clean).map(|(&r, g)| (r, g.done())).filter(|(_, g)| g.files > 0).collect();
     s
 }
 
@@ -175,11 +353,21 @@ pub(super) struct Overview {
     pub kind: Option<Category>,
     /// Largest items shown.
     shown: usize,
+    /// A cleanup suggestion or age opened to list its files, and how many are shown.
+    review: Option<Review>,
+    review_shown: usize,
     /// The folder the choices above were made in.
     dir: PathBuf,
 }
 
 type Key = (PathBuf, usize, crate::scan::Metric);
+
+/// A group of files opened in the overview to look through.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Review {
+    Clean(Rule),
+    Age(usize),
+}
 
 impl Overview {
     /// `dir`'s figures from the scan `root` (made of `base`), when worked out; starts working
@@ -207,7 +395,8 @@ impl Overview {
         let (out, root, base, at, ctx) = (slot.clone(), root.clone(), base.to_path_buf(), dir.to_path_buf(), ctx.clone());
         let started = std::thread::Builder::new().name("filescape-overview".into()).spawn(move || {
             if let Some(n) = crate::foldertree::node_at(&root, &base, &at) {
-                *out.lock().unwrap() = Some(stats(n, m));
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+                *out.lock().unwrap() = Some(stats(n, m, now));
                 ctx.request_repaint();
             }
         });
@@ -233,6 +422,30 @@ fn kind_colour(c: Category) -> Color32 {
         Category::DiskImages => Color32::from_rgb(200, 150, 110),
         Category::Other => Color32::from_rgb(140, 145, 155),
     }
+}
+
+/// Newer files are brighter.
+fn age_colour(i: usize) -> Color32 {
+    [Color32::from_rgb(70, 170, 255), Color32::from_rgb(90, 150, 220), Color32::from_rgb(110, 130, 185), Color32::from_rgb(125, 120, 150), Color32::from_rgb(130, 115, 120)][i.min(4)]
+}
+
+/// A row that opens a group of files: icon, title, and how many on the right.
+fn review_row(ui: &mut egui::Ui, icon: Icon, title: &str, what: &str, on: bool) -> egui::Response {
+    let pal = style::pal(ui);
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H + 2.0), Sense::click());
+    if on {
+        ui.painter().rect_filled(r, 3.0, kit::tokens(ui).accent_soft);
+    } else if resp.hovered() {
+        ui.painter().rect_filled(r, 3.0, pal.hover);
+    }
+    crate::kit::icons::paint(ui.painter(), Rect::from_center_size(pos2(r.left() + 10.0, r.center().y), vec2(13.0, 13.0)), icon, pal.weak);
+    let small = FontId::proportional(11.5);
+    let g = ui.painter().layout_no_wrap(what.to_string(), small, pal.weak);
+    let wx = r.right() - 4.0 - g.size().x;
+    ui.painter().galley(pos2(wx, r.center().y - g.size().y / 2.0), g, pal.weak);
+    let tr = Rect::from_min_max(pos2(r.left() + 22.0, r.top()), pos2(wx - 6.0, r.bottom()));
+    ui.painter().with_clip_rect(tr).text(pos2(tr.left(), r.center().y), Align2::LEFT_CENTER, title, FontId::proportional(12.0), pal.strong);
+    resp
 }
 
 /// A kind's name without the emoji the filter menus put before it.
@@ -282,6 +495,7 @@ impl App {
             self.overview.dir = dir.to_path_buf();
             self.overview.kind = None;
             self.overview.shown = SHOWN;
+            self.overview.review = None;
         }
         let top = self.tree_read(&ctx, dir);
         let (in_analysis, slow, sizable) = self.tree_sizes(&ctx, dir);
@@ -289,7 +503,7 @@ impl App {
         let stats = below.as_ref().and_then(|(root, base, ..)| self.overview.stats(&ctx, root, base, dir, self.metric));
         let w = ui.available_width();
         egui::ScrollArea::vertical().id_salt(("folder-overview", dir)).auto_shrink([false, true]).max_height(tall).show(ui, |ui| {
-            ui.set_width(w - 2.0);
+            ui.set_width(w - 10.0);
             self.overview_summary(ui, dir, top.as_deref(), stats.as_deref(), below.as_ref().map(|b| (b.2, b.3, b.4)), (in_analysis, slow, sizable));
             let closed = self.files.prefs.overview.closed;
             let open = |s: Sect| closed & s as u8 == 0;
@@ -308,6 +522,24 @@ impl App {
                 }
                 if open(Sect::Largest) {
                     self.overview_largest(ui, dir, s);
+                }
+                if !s.clean.is_empty() {
+                    ui.add_space(4.0);
+                    if heading(ui, "Worth a look", open(Sect::Cleanup)) {
+                        fold |= Sect::Cleanup as u8;
+                    }
+                    if open(Sect::Cleanup) {
+                        self.overview_cleanup(ui, dir, s);
+                    }
+                }
+                if s.ages.iter().any(|g| g.files > 0) {
+                    ui.add_space(4.0);
+                    if heading(ui, "Last changed", open(Sect::Ages)) {
+                        fold |= Sect::Ages as u8;
+                    }
+                    if open(Sect::Ages) {
+                        self.overview_ages(ui, dir, s);
+                    }
                 }
             } else if stats.is_none() && sizable {
                 ui.add_space(6.0);
@@ -506,7 +738,6 @@ impl App {
     /// The largest files and folders, five at first. Click to select a file (going to its
     /// folder) or go into a folder; right-click for the usual menu.
     fn overview_largest(&mut self, ui: &mut egui::Ui, dir: &Path, s: &Stats) {
-        let pal = style::pal(ui);
         let kind = self.overview.kind;
         let mut which = self.files.prefs.overview.largest;
         if kind.is_none() {
@@ -542,8 +773,18 @@ impl App {
             ui.weak(if which == Largest::Folders { "No folders inside." } else { "No files inside." });
             return;
         }
-        let shown = self.overview.shown.max(SHOWN).min(list.len());
+        if let Some(n) = self.overview_items(ui, dir, &list, self.overview.shown) {
+            self.overview.shown = n;
+        }
+    }
+
+    /// A list of items, `shown` of them, with Show more and Show fewer under it. Click to go to
+    /// a folder or select a file; right-click for the usual menu. Returns a new count to show.
+    fn overview_items(&mut self, ui: &mut egui::Ui, dir: &Path, list: &[&Item], shown: usize) -> Option<usize> {
+        let pal = style::pal(ui);
+        let shown = shown.max(SHOWN).min(list.len());
         let mut act = None;
+        let mut more = None;
         let w = ui.available_width();
         for it in &list[..shown] {
             let (r, resp) = ui.allocate_exact_size(vec2(w, ROW_H + 2.0), Sense::click());
@@ -557,7 +798,7 @@ impl App {
             let ir = Rect::from_center_size(pos2(r.left() + 10.0, r.center().y), vec2(14.0, 14.0));
             self.icons.paint_on(&p, ir, it.is_dir, &ext, tint);
             let small = FontId::proportional(11.5);
-            let size_g = p.layout_no_wrap(crate::scan::human(it.bytes), small.clone(), pal.weak);
+            let size_g = p.layout_no_wrap(if it.is_dir && it.bytes == 0 { "empty".into() } else { crate::scan::human(it.bytes) }, small.clone(), pal.weak);
             let sx = r.right() - 4.0 - size_g.size().x;
             p.galley(pos2(sx, r.center().y - size_g.size().y / 2.0), size_g, pal.weak);
             let name_r = Rect::from_min_max(pos2(ir.right() + 5.0, r.top()), pos2(sx - 8.0, r.bottom()));
@@ -585,15 +826,95 @@ impl App {
         }
         ui.horizontal(|ui| {
             if shown < list.len() && ui.link(egui::RichText::new("Show more").size(11.5)).clicked() {
-                self.overview.shown = shown + 10;
+                more = Some(shown + 10);
             }
             if shown > SHOWN && ui.link(egui::RichText::new("Show fewer").size(11.5)).clicked() {
-                self.overview.shown = SHOWN;
+                more = Some(SHOWN);
             }
         });
         if let Some(it) = act {
             self.overview_open(dir, &it);
         }
+        more
+    }
+
+    /// Suggestions for tidying up: each one lists its files when clicked. Nothing is moved or
+    /// deleted from here; that's left to the usual commands, one file at a time or selected.
+    fn overview_cleanup(&mut self, ui: &mut egui::Ui, dir: &Path, s: &Stats) {
+        let pal = style::pal(ui);
+        ui.label(egui::RichText::new("Files that are often no longer needed. Click one to list them; nothing is deleted from here.").size(11.5).color(pal.weak));
+        ui.add_space(2.0);
+        for (rule, g) in &s.clean {
+            let on = self.overview.review == Some(Review::Clean(*rule));
+            let what = if *rule == Rule::Empty { count(g.files, "folder", "folders") } else { format!("{} · {}", count(g.files, "file", "files"), crate::scan::human(g.bytes)) };
+            let resp = review_row(ui, rule.icon(), rule.title(), &what, on);
+            if resp.on_hover_text(rule.about()).clicked() {
+                self.overview_review(Review::Clean(*rule), on);
+            }
+            if on {
+                self.overview_review_list(ui, dir, &g.top, g.files);
+            }
+        }
+    }
+
+    /// Files by when they last changed: a bar and a row per age, each listing its files when
+    /// clicked.
+    fn overview_ages(&mut self, ui: &mut egui::Ui, dir: &Path, s: &Stats) {
+        let pal = style::pal(ui);
+        let total: u64 = s.ages.iter().map(|g| g.bytes).sum::<u64>().max(1);
+        let colour = |i: usize| age_colour(i);
+        let w = ui.available_width();
+        let (bar, _) = ui.allocate_exact_size(vec2(w, 8.0), Sense::hover());
+        ui.painter().rect_filled(bar, 3.0, pal.weak.gamma_multiply(0.12));
+        let mut x = bar.left();
+        for (i, g) in s.ages.iter().enumerate() {
+            let seg = Rect::from_min_max(pos2(x, bar.top()), pos2((x + w * g.bytes as f32 / total as f32).min(bar.right()), bar.bottom()));
+            x = seg.right();
+            if seg.width() >= 0.5 {
+                ui.painter().rect_filled(seg.shrink2(vec2(0.5, 0.0)), 2.0, colour(i));
+            }
+        }
+        ui.add_space(4.0);
+        for (i, g) in s.ages.iter().enumerate().filter(|(_, g)| g.files > 0) {
+            let on = self.overview.review == Some(Review::Age(i));
+            let what = format!("{} · {} · {}", count(g.files, "file", "files"), crate::scan::human(g.bytes), percent(g.bytes as f64 * 100.0 / total as f64));
+            let (r, resp) = ui.allocate_exact_size(vec2(w, ROW_H), Sense::click());
+            if on {
+                ui.painter().rect_filled(r, 3.0, kit::tokens(ui).accent_soft);
+            } else if resp.hovered() {
+                ui.painter().rect_filled(r, 3.0, pal.hover);
+            }
+            ui.painter().rect_filled(Rect::from_center_size(pos2(r.left() + 9.0, r.center().y), vec2(9.0, 9.0)), 2.0, colour(i));
+            let small = FontId::proportional(11.5);
+            ui.painter().text(pos2(r.right() - 4.0, r.center().y), Align2::RIGHT_CENTER, &what, small, pal.weak);
+            ui.painter().with_clip_rect(r).text(pos2(r.left() + 20.0, r.center().y), Align2::LEFT_CENTER, AGES[i].1, FontId::proportional(12.0), pal.strong);
+            if resp.on_hover_text("When the files were last changed. Click to list the largest of them.").clicked() {
+                self.overview_review(Review::Age(i), on);
+            }
+            if on {
+                self.overview_review_list(ui, dir, &g.top, g.files);
+            }
+        }
+    }
+
+    /// Open a group to look through, or close it when it was open.
+    fn overview_review(&mut self, r: Review, was_on: bool) {
+        self.overview.review = (!was_on).then_some(r);
+        self.overview.review_shown = SHOWN;
+    }
+
+    /// The files of an opened group, indented under its row.
+    fn overview_review_list(&mut self, ui: &mut egui::Ui, dir: &Path, top: &[Item], all: u64) {
+        let list: Vec<&Item> = top.iter().collect();
+        ui.indent("overview-review", |ui| {
+            if let Some(n) = self.overview_items(ui, dir, &list, self.overview.review_shown) {
+                self.overview.review_shown = n;
+            }
+            if all > top.len() as u64 {
+                ui.label(egui::RichText::new(format!("The {} largest of {} are listed.", top.len(), group(all))).size(11.0).color(style::pal(ui).weak));
+            }
+        });
+        ui.add_space(2.0);
     }
 
     /// Go to a folder from the overview, or select a file (in its folder).
@@ -654,7 +975,7 @@ mod tests {
         let mut big = vec![file("a.jpg", 500), file("b.pdf", 300)];
         big.extend((0..300).map(|i| file(&format!("n{i}.txt"), i)));
         let root = dir("Downloads", vec![dir("Photos", vec![file("c.jpg", 900), dir("Old", vec![file("d.png", 50)])]), dir("Stuff", big), file("e.zip", 700)]);
-        let s = stats(&root, crate::scan::Metric::Logical);
+        let s = stats(&root, crate::scan::Metric::Logical, 0);
         assert_eq!(s.dirs, 3);
         assert_eq!(s.files, root.files);
         assert_eq!(s.files_top.len(), TOP);
@@ -667,5 +988,59 @@ mod tests {
         assert_eq!(docs[1].rel, PathBuf::from("Stuff/n299.txt"));
         assert_eq!(s.dirs_top.iter().map(|d| d.rel.to_string_lossy().into_owned()).collect::<Vec<_>>(), ["Stuff", "Photos"]);
         assert_eq!(s.kinds[0].cat, Category::Documents);
+    }
+
+    #[test]
+    fn names_copies_and_unpacked_archives() {
+        assert_eq!(copy_of("report (1).pdf").as_deref(), Some("report.pdf"));
+        assert_eq!(copy_of("report copy.pdf").as_deref(), Some("report.pdf"));
+        assert_eq!(copy_of("report copy 2.pdf").as_deref(), Some("report.pdf"));
+        assert_eq!(copy_of("report - Copy.pdf").as_deref(), Some("report.pdf"));
+        assert_eq!(copy_of("report - Copy (2).pdf").as_deref(), Some("report.pdf"));
+        assert_eq!(copy_of("Makefile (3)").as_deref(), Some("Makefile"));
+        assert_eq!(copy_of("track 12.flac"), None);
+        assert_eq!(copy_of("report (draft).pdf"), None);
+        assert_eq!(copy_of("(1).pdf"), None);
+        assert_eq!(archive_stem("photos.tar.gz", "Photos.tar.gz").as_deref(), Some("Photos"));
+        assert_eq!(archive_stem("a.zip", "a.zip").as_deref(), Some("a"));
+        assert_eq!(archive_stem("a.pdf", "a.pdf"), None);
+        assert!(installer("blender.dmg", "dmg") && installer("zoomsetup.exe", "exe") && !installer("game.exe", "exe"));
+    }
+
+    #[test]
+    fn suggests_what_is_worth_a_look() {
+        let now = 2_000_000_000;
+        let day = 86_400;
+        let mut old = file("old-backup.bin", 200 << 20);
+        old.modified = now - 800 * day;
+        let mut fresh = file("new.bin", 300 << 20);
+        fresh.modified = now - 2 * day;
+        let root = dir(
+            "Downloads",
+            vec![
+                file("report.pdf", 10),
+                file("report (1).pdf", 10),
+                file("notes (1).txt", 5),
+                file("notes.txt", 6),
+                file("photos.zip", 40),
+                dir("photos", vec![file("a.jpg", 20)]),
+                file("movie.mp4.crdownload", 70),
+                file("Blender.dmg", 90),
+                dir("Nothing", vec![]),
+                old,
+                fresh,
+            ],
+        );
+        let s = stats(&root, crate::scan::Metric::Logical, now);
+        let rule = |r: Rule| s.clean.iter().find(|(k, _)| *k == r).map(|(_, g)| (g.files, g.top.iter().map(|i| i.rel.to_string_lossy().into_owned()).collect::<Vec<_>>()));
+        assert_eq!(rule(Rule::Copies), Some((1, vec!["report (1).pdf".to_string()])));
+        assert_eq!(rule(Rule::Unpacked), Some((1, vec!["photos.zip".to_string()])));
+        assert_eq!(rule(Rule::Unfinished), Some((1, vec!["movie.mp4.crdownload".to_string()])));
+        assert_eq!(rule(Rule::Installers), Some((1, vec!["Blender.dmg".to_string()])));
+        assert_eq!(rule(Rule::Empty), Some((1, vec!["Nothing".to_string()])));
+        assert_eq!(rule(Rule::OldLarge), Some((1, vec!["old-backup.bin".to_string()])));
+        assert_eq!(s.ages[0].files, 1);
+        assert_eq!(s.ages[4].files, 0);
+        assert_eq!(s.ages[3].files, 1);
     }
 }

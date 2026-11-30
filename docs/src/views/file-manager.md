@@ -574,6 +574,15 @@ With nothing selected, the preview pane gives an overview of the folder you are 
 - **Largest items**: the five largest files anywhere below and folders directly inside (choose
   **Files**, **Folders** or **Both**); **Show more** lists more. Click a file to select it in its
   folder, a folder to go there, or right-click for the usual menu.
+- **Worth a look**: files that are often no longer needed, each with how many and how much.
+  *Unfinished downloads* (.crdownload, .part, .tmp…), *Installers* (.dmg, .pkg, .msi, setup
+  programs…), *Likely copies* (such as "report (1).pdf" next to a "report.pdf" of the same size;
+  the contents aren't compared), *Unpacked archives* (a .zip next to a folder of the same name),
+  *Large and unchanged for a year* (over 100 MB) and *Empty folders*. Click one to list its files
+  under it, then click a file to select it in its folder, where you can decide what to do with it.
+  Nothing is moved or deleted from the overview.
+- **Last changed**: how much of the folder changed in the last month, 1 to 6 months ago, 6 to 12
+  months ago, 1 to 3 years ago and longer. Click an age to list its largest files.
 - **Folders**: the folder tree described above.
 - **Shortcuts**: **Open in Storage Analysis**, **Find Duplicates** (in Storage Analysis),
   **Compare Folders** (with the other pane's folder) and **Ask AI**.
