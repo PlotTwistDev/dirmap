@@ -901,12 +901,13 @@ impl App {
     }
 
     fn confirm_window(&mut self, ctx: &egui::Context) {
+        const TRASH_VERB: &str = if cfg!(windows) { "Move to Recycle Bin" } else { "Move to Trash" };
         let Some(c) = &self.ops.confirm else { return };
         let many = c.paths.len() > 1;
         let what = if many { format!("{} items", c.paths.len()) } else if c.is_dir { "folder".to_string() } else { "file".to_string() };
         let (title, verb, warn) = match c.action {
             TreeAction::Delete => ("Delete permanently", "Delete", format!("This {what} will be deleted for good. It won't go to the {}, and Undo can't bring it back.", actions::BIN)),
-            TreeAction::Recycle => (if cfg!(windows) { "Delete to Recycle Bin" } else { "Move to Trash" }, "Delete", format!("This {what} will be moved to the {}.", actions::BIN)),
+            TreeAction::Recycle => (TRASH_VERB, TRASH_VERB, format!("This {what} will be moved to the {}. Undo puts it back.", actions::BIN)),
             _ => ("Empty folder", "Empty Folder", format!("Everything inside this folder will be deleted for good. It won't go to the {}.", actions::BIN)),
         };
         let warn = if many { warn.replacen("This ", "These ", 1) } else { warn };
@@ -923,6 +924,15 @@ impl App {
         let mut go = false;
         let mut cancel = false;
         let mut eject = None;
+        // "Don't ask again" turned off: straight to the bin, unless there's something to say
+        // (moving failed, or a disk image is open as a drive).
+        let trash = c.action == TreeAction::Recycle && why.is_none() && open.is_empty();
+        if trash && !self.settings.confirm_trash {
+            go = true;
+        }
+        let dont_ask_id = egui::Id::new("confirm-delete-dont-ask");
+        let mut dont_ask = ctx.data(|d| d.get_temp::<bool>(dont_ask_id)).unwrap_or(false);
+        if !go {
         egui::Modal::new(egui::Id::new("confirm-delete")).show(ctx, |ui| {
             ui.set_max_width(460.0);
             ui.heading(title);
@@ -963,11 +973,24 @@ impl App {
             }
             ui.colored_label(if c.action == TreeAction::Recycle { ui.visuals().text_color() } else { ui.visuals().warn_fg_color }, warn);
             ui.add_space(10.0);
+            if trash {
+                ui.checkbox(&mut dont_ask, "Don't ask again")
+                    .on_hover_text(format!("Move items to the {} straight away from now on. Turn asking back on in Settings › Files › Deleting.", actions::BIN));
+                ui.add_space(6.0);
+            }
             ui.horizontal(|ui| {
                 go = ui.button(if why.is_some() { "Delete Permanently" } else { verb }).clicked();
                 cancel = ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
             });
         });
+        }
+        if go && trash && dont_ask {
+            self.settings.confirm_trash = false;
+        }
+        if go || cancel {
+            dont_ask = false;
+        }
+        ctx.data_mut(|d| d.insert_temp(dont_ask_id, dont_ask));
         if let Some(root) = eject {
             self.ops.confirm = None;
             self.ask_eject(&root);

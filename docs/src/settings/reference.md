@@ -64,6 +64,12 @@ How the Files workspace shows and opens applications. See [Applications](../view
 | **Double-click to launch applications** <!-- setting:app_double_click --> | On | Double-click or **Enter** launches an application. Off, they show its contents instead; **Open Application** on the right-click menu still launches it. Greyed out while the next setting is on. |
 | **Treat application bundles as folders** <!-- setting:app_as_folders --> | Off | For developers and administrators: double-click and **Enter** go inside applications like any folder, and the right-click menu has the folder commands too. Applications keep their icons and names. |
 
+### Deleting
+
+| Setting | Default | Effect |
+|---|---|---|
+| **Ask before moving to the Trash** <!-- setting:confirm_trash --> | On | Asks before items go to the Trash (Recycle Bin on Windows). Off moves them straight away; **Undo** puts them back. Ticking **Don't ask again** in the confirmation turns this off. **Delete Permanently** always asks. |
+
 ### Ask AI
 
 | Setting | Default | Effect |

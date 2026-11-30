@@ -154,6 +154,9 @@ pub struct Settings {
     pub ask_text: u8,
     /// The Lab's Workshop page: making changed copies of a model (experimental). Off by default.
     pub model_workshop: bool,
+    /// Ask before moving items to the Trash / Recycle Bin. Off moves them straight away (Undo
+    /// puts them back). Delete Permanently always asks.
+    pub confirm_trash: bool,
     /// Open With: pinned and recent apps, and Filescape's own default apps.
     pub open_with: crate::openapps::prefs::OpenPrefs,
 
@@ -322,6 +325,7 @@ impl Default for Settings {
             ask_in_files: true,
             ask_text: 1,
             model_workshop: false,
+            confirm_trash: true,
             open_with: Default::default(),
             col_percent: true,
             col_files: true,
@@ -417,6 +421,7 @@ impl Settings {
             Tab::Files => {
                 (self.app_recognise, self.app_icons, self.app_hide_ext, self.app_double_click, self.app_as_folders, self.ask_in_files, self.ask_text, self.model_workshop) =
                     (def.app_recognise, def.app_icons, def.app_hide_ext, def.app_double_click, def.app_as_folders, def.ask_in_files, def.ask_text, def.model_workshop);
+                self.confirm_trash = def.confirm_trash;
             }
             Tab::Apps => self.open_with = def.open_with,
             Tab::Filtering => {
@@ -582,7 +587,7 @@ impl Tab {
     pub fn description(self) -> &'static str {
         match self {
             Tab::General => "Appearance, how sizes are written, scanning and updates.",
-            Tab::Files => "How the Files workspace shows and opens applications.",
+            Tab::Files => "How the Files workspace shows and opens applications, and asks before deleting.",
             Tab::Apps => "Which apps Filescape opens files in, and what Open With lists. Your system's own default apps are never changed here.",
             Tab::Filtering => "Choose what scans skip and what they count. These rules apply from the next scan.",
             Tab::FolderList => "Choose the columns of the folder list in Storage Analysis.",
