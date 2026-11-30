@@ -73,6 +73,7 @@ mod probe;
 mod lens;
 mod getmodel;
 mod inspect;
+mod lineage;
 mod mailview;
 mod midiview;
 mod palette;

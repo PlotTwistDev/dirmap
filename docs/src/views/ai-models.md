@@ -134,6 +134,24 @@ vocabulary, licence and number of parameters. A tag beside each fact says where 
 | **calculated** | Worked out by Filescape from the model file, for example the number of parameters, by adding up its tensors. |
 | **publisher** | Stated in the publisher's files beside the model (`config.json` or the README of a Hugging Face download). Filescape hasn't checked it against the weights. |
 
+**Where it came from** shows the model it was made from and any changes its files declare:
+fine-tuned, merged, LoRA adapter, quantised, distilled, pruned, converted, or refusals changed
+(models described as "abliterated" or "uncensored"). Each line has a tag for where the claim
+comes from, strongest first:
+
+| Tag | Meaning |
+|---|---|
+| **Filescape** | Filescape made this change itself and recorded it in a `.lineage.json` file beside the model. |
+| **file** | Written in the model file's metadata by whoever made it, such as GGUF's base model entries. |
+| **publisher** | Stated in the publisher's files beside the model: the README's `base_model` and `tags`, `adapter_config.json` or `mergekit_config.yml`. |
+| **name only** | Only suggested by the model's name. Names are often wrong, so this is a guess. |
+
+None of these are checked against the weights, and a name never counts as proof. When Filescape
+made the model, **Modification history** lists every step from the original, with the settings
+and measured results. Notes below explain licence rules that pass on to models made from this
+one, such as Llama's and Gemma's terms or a non-commercial licence, and warn when a model's
+refusals have been changed, since it may answer requests the original would decline.
+
 Below, **How the numbers are stored** shows how much of the model is kept in each number type. A
 **Q4_K_M** model, for example, keeps most of its numbers as Q4_K and a few important ones at the
 higher Q6_K precision.
