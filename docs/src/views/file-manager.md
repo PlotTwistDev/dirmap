@@ -628,9 +628,16 @@ last, and **Shuffle** plays the files in a random order. The loop button plays t
 and over.
 
 With several items selected, the top of the pane counts them: how many files and folders, their
-total size, and a line for each kind (**JPG image**, **ZIP archive**, **SH source**…) with how
-many there are and their size. Click a kind to preview one of those items, and click it again for
-the next. The selection stays as it is.
+**Size** (with everything inside the selected folders), the space they take **On disk**, and
+**Frees up to**: about what deleting them would give back. Only data on this computer counts, so
+files that are only in the cloud add nothing, and a file with other hard links frees nothing
+until every link is gone. Folders are added up as for the [folder overview](#the-current-folders-overview);
+until they are, the figures read **≥** and say how many folders are still to come. Under them
+are **Copy**, **Ask AI** and **Move to Trash** (**Recycle Bin** on Windows), and **⋯** for
+**Copy paths**, copying or moving to the other pane and **Analyse**. Then comes a line for each
+kind (**JPG image**, **ZIP archive**, **SH source**…) with how many there are and their size.
+Click a kind to preview one of those items, and click it again for the next. The selection stays
+as it is.
 
 | Kind | What you see |
 |---|---|

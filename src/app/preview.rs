@@ -1455,18 +1455,26 @@ impl App {
         }
     }
 
-    /// The preview pane at the right of the list.
-    /// With several items selected: how many of each kind and their size. Clicking a kind
-    /// previews one of those items (the next one on each click).
+    /// With several items selected: their size, the space they take and would give back, a few
+    /// actions, and how many of each kind. Clicking a kind previews one of those items (the next
+    /// one on each click).
     fn selection_tally(&mut self, ui: &mut egui::Ui) {
-        let t = self.files.cur();
-        if t.selected.len() < 2 {
+        if self.files.cur().selected.len() < 2 {
             return;
         }
+        let Some(here) = self.files.here().dir().map(Path::to_path_buf) else { return };
+        // Folders are sized as the overview sizes this folder: from the analysis or the tree's run.
+        let any_dir = self.files.cur().listing.as_ref().is_some_and(|l| l.entries.iter().any(|e| e.is_dir && self.files.cur().selected.contains(&e.name)));
+        if any_dir {
+            self.tree_sizes(ui.ctx(), &here);
+        }
+        let t = self.files.cur();
         let Some(l) = t.listing.as_ref() else { return };
+        // Bytes of data, space on disk, of that what's on this computer, and folders not sized yet.
+        let (mut logical, mut alloc, mut unknown, mut cloud) = (0u64, 0u64, 0usize, false);
         // kind -> (items, bytes, names in list order)
         let mut kinds: std::collections::BTreeMap<String, (usize, u64, Vec<Box<str>>)> = Default::default();
-        let (mut total, mut files, mut folders) = (0u64, 0usize, 0usize);
+        let (mut files, mut folders) = (0usize, 0usize);
         for &i in &t.order {
             let e = &l.entries[i as usize];
             if !t.selected.contains(&e.name) {
@@ -1476,14 +1484,33 @@ impl App {
             let (kind, size) = match t.seqs.get(&i) {
                 Some(s) => (format!("{} {}", s.seq.extension().to_uppercase(), if s.seq.is_pictures() { "sequence" } else { "numbered set" }), s.seq.bytes),
                 // A folder's size is known only from an analysis that covers it.
-                None if e.is_dir => (browser::entry_kind(e), t.sizes.as_ref().and_then(|s| s.1.get(&e.name)).map_or(0, |s| s.0)),
-                None => (browser::kind_for(&e.name, false), e.size),
+                None if e.is_dir => {
+                    let p = here.join(&*e.name);
+                    let node = self.scanned_below(&p);
+                    match node.as_ref().and_then(|(root, base, ..)| crate::foldertree::node_at(root, base, &p)) {
+                        Some(n) => {
+                            logical += n.logical;
+                            alloc += n.alloc;
+                            cloud |= n.flags & crate::scan::store::ONLINE_ONLY != 0;
+                            (browser::entry_kind(e), n.size_by(self.metric))
+                        }
+                        None => {
+                            unknown += 1;
+                            (browser::entry_kind(e), t.sizes.as_ref().and_then(|s| s.1.get(&e.name)).map_or(0, |s| s.0))
+                        }
+                    }
+                }
+                None => {
+                    logical += e.size;
+                    alloc += e.alloc;
+                    cloud |= e.not_local();
+                    (browser::kind_for(&e.name, false), e.size)
+                }
             };
             let k = kinds.entry(kind).or_default();
             k.0 += 1;
             k.1 += size;
             k.2.push(e.name.clone());
-            total += size;
             if e.is_dir { folders += 1 } else { files += 1 }
         }
         let mut rows: Vec<_> = kinds.into_iter().collect();
@@ -1491,12 +1518,28 @@ impl App {
         let cursor = t.cursor.clone();
         let pal = style::pal(ui);
         ui.add_space(4.0);
+        let plural = |n: usize, one: &str, many: &str| format!("{} {}", group(n as u64), if n == 1 { one } else { many });
         let what = match (files, folders) {
-            (_, 0) => format!("{files} files"),
-            (0, _) => format!("{folders} folders"),
-            _ => format!("{files} files, {folders} folders"),
+            (_, 0) => plural(files, "file", "files"),
+            (0, _) => plural(folders, "folder", "folders"),
+            _ => format!("{}, {}", plural(files, "file", "files"), plural(folders, "folder", "folders")),
         };
-        ui.label(egui::RichText::new(format!("{} selected · {what} · {}", group(t.selected.len() as u64), crate::scan::human(total))).strong());
+        let n_selected = t.selected.len() as u64;
+        ui.label(egui::RichText::new(format!("{} selected · {what}", group(n_selected))).strong());
+        let at_least = if unknown > 0 { "≥ " } else { "" };
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
+            super::summary::stat(ui, "Size", &format!("{at_least}{}", crate::scan::human(logical)), "The selected files' own sizes, with everything inside the selected folders", None);
+            super::summary::stat(ui, "On disk", &format!("{at_least}{}", crate::scan::human(alloc)), "Space they take on this computer's drive", None);
+            let tip = format!(
+                "About what deleting them would give back: only data on this computer counts{}. A file with other hard links frees nothing until every link is gone, so it can be less.",
+                if cloud { " (files that are only in the cloud take no space here)" } else { "" }
+            );
+            super::summary::stat(ui, "Frees up to", &format!("{at_least}{}", crate::scan::human(alloc)), &tip, None);
+        });
+        if unknown > 0 {
+            ui.label(egui::RichText::new(format!("{} not added up yet.", if unknown == 1 { "1 folder".to_string() } else { format!("{unknown} folders") })).size(11.5).color(pal.weak));
+        }
         ui.add_space(2.0);
         let mut show = None;
         egui::Grid::new("preview-tally").num_columns(3).spacing([10.0, 2.0]).striped(false).show(ui, |ui| {
@@ -1522,8 +1565,57 @@ impl App {
             t.cursor = Some(name);
             t.scroll_to_cursor = true;
         }
+        self.selection_actions(ui, &here);
         ui.add_space(6.0);
         ui.separator();
+    }
+
+    /// What can be done with the whole selection: the usual commands, as on its menu.
+    fn selection_actions(&mut self, ui: &mut egui::Ui, here: &Path) {
+        use crate::kit::{self, Icon, Kind as K};
+        let paths = self.files.chosen_paths();
+        if paths.is_empty() {
+            return;
+        }
+        let local = !crate::fsys::remote::is_remote(here) && !crate::fsys::archive::inside(here);
+        let mut act = None;
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+            if kit::button(ui, K::Secondary, Some(Icon::Copy), "Copy").on_hover_text("Copy them, to paste somewhere else (Ctrl+C)").clicked() {
+                act = Some(files::FAction::Copy);
+            }
+            if self.ask_in_files() && local && kit::button(ui, K::Secondary, Some(Icon::Ai), "Ask AI").on_hover_text("Ask a model running on this computer about them").clicked() {
+                act = Some(files::FAction::AskAi);
+            }
+            if local && kit::button(ui, K::Secondary, Some(Icon::Trash), &format!("Move to {}", crate::actions::BIN)).on_hover_text(format!("Move them to the {}, where they can be put back", crate::actions::BIN)).clicked() {
+                act = Some(files::FAction::Trash);
+            }
+            let r = kit::icon_button(ui, Icon::More, "More");
+            egui::Popup::menu(&r).show(|ui| {
+                if ui.button("Copy paths").clicked() {
+                    act = Some(files::FAction::CopyPath);
+                    ui.close();
+                }
+                if self.files.panes.len() > 1 {
+                    if ui.button("Copy to other pane").clicked() {
+                        act = Some(files::FAction::CopyToOther);
+                        ui.close();
+                    }
+                    if ui.button("Move to other pane").clicked() {
+                        act = Some(files::FAction::MoveToOther);
+                        ui.close();
+                    }
+                }
+                if local && ui.button("Analyse").on_hover_text("See them in Storage Analysis").clicked() {
+                    act = Some(files::FAction::Analyse);
+                    ui.close();
+                }
+            });
+        });
+        if let Some(a) = act {
+            self.files_action(a, paths);
+        }
     }
 
     /// The Files preview pane's tabs: Preview, Details and (unless turned off in Settings) Ask AI,
