@@ -46,6 +46,11 @@ Not released yet.
   **Ctrl+Shift** on Linux makes symbolic links, named as each system does (**report.pdf -
   Shortcut**, **report.pdf alias**, **Link to report.pdf**) when the name is taken. Alt no longer
   copies on Windows; Ctrl does.
+- Drag with the right mouse button and Filescape asks what to do when you let go: **Move here**,
+  **Copy here**, a shortcut, alias or link here, or **Cancel**, with what a plain drag would do
+  first, in bold. Let go in the folder the items are already in, on empty space or among its
+  files, and it offers **Create a copy here**, which duplicates them (**Photos copy**). With the
+  left button, holding the copy key (**Ctrl**, **⌥** on a Mac) does the same straight away.
 - Keys let go at the same moment as the mouse button no longer change what a drop does.
 - Dragging pictures out of Filescape on a Mac shows the pictures themselves, not their icons.
 - **Settings > General > Appearance > Drag and drop**: Enhanced (the card), Minimal (one line) or
