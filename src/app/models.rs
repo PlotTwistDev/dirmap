@@ -437,6 +437,7 @@ impl App {
         }
         let mut close = ui.input(|i| i.key_pressed(egui::Key::Escape)) && !ui.ctx().egui_wants_keyboard_input();
         let mut open = None;
+        let mut open_alternative: Option<usize> = None;
         let mut act = None;
         let t = kit::tokens(ui);
         let (kind, sure) = crate::modelkind::of(m);
@@ -617,7 +618,9 @@ impl App {
             }
             (Some(d), PageTab::Fit) => {
                 let d = d.clone();
-                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| page_fit(ui, &mut page, m, &d));
+                if let Some(j) = egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| page_fit(ui, &mut page, m, &d, &list)).inner {
+                    open_alternative = Some(j);
+                }
             }
             (Some(d), PageTab::Structure) => {
                 let d = d.clone();
@@ -649,7 +652,17 @@ impl App {
         if let Some(a) = act {
             self.model_act(&list, model, a);
         }
-        self.models.list = Some(list);
+        if let Some(j) = open_alternative
+            && let Some(a) = list.get(j).cloned()
+        {
+            self.models.list = Some(list);
+            self.inspect_model(j, &a);
+            if let Some(p) = &mut self.models.page {
+                p.tab = PageTab::Fit;
+            }
+        } else {
+            self.models.list = Some(list);
+        }
         if let Some(p) = open {
             self.show_model_file(&p);
         }
@@ -1030,6 +1043,9 @@ fn this_computer(ui: &mut egui::Ui, hw: &crate::fit::Hardware, detected: u64, vr
             ui.weak("Graphics");
             if hw.unified {
                 ui.label(format!("Shares main memory; about {} of it can hold a model", scan::human(detected)));
+            } else if let Some(g) = hw.shared_graphics() {
+                ui.label(format!("{} (built in, shares main memory; up to {} for a model)", g.description.trim(), scan::human(hw.usable_vram())))
+                    .on_hover_text("Integrated graphics have no memory of their own: what a model uses there comes out of main memory.");
             } else if hw.gpus.is_empty() {
                 ui.horizontal(|ui| {
                     ui.label("Not found. Graphics memory:");
@@ -1050,6 +1066,12 @@ fn this_computer(ui: &mut egui::Ui, hw: &crate::fit::Hardware, detected: u64, vr
                 ui.label(gpus);
             }
             ui.end_row();
+            if let Some(bw) = hw.bandwidth {
+                ui.weak("Memory speed");
+                ui.label(format!("about {:.0} GB/s copying", bw / 1e9))
+                    .on_hover_text("Measured by copying memory for a moment. How fast a model writes on the processor depends mostly on this.");
+                ui.end_row();
+            }
             ui.weak("Filescape runs models on");
             let gpu = hw.runtime.iter().find(|d| d.gpu);
             match (crate::fit::filescape_gpu(), gpu) {
@@ -1064,15 +1086,32 @@ fn this_computer(ui: &mut egui::Ui, hw: &crate::fit::Hardware, detected: u64, vr
     });
 }
 
+/// Models in the list that Filescape can run and that fit this computer, for when `m` can't
+/// run here: the same family first, then other models that chat, largest first; at most three.
+fn alternatives(list: &[Model], m: &Model, hw: &crate::fit::Hardware) -> Vec<usize> {
+    let family = crate::modelkind::family_key(m);
+    let mut picks: Vec<(bool, u64, usize)> = list
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| !std::ptr::eq(*a, m) && a.runnable() && crate::fit::fits_roughly(a.size, hw))
+        .filter_map(|(j, a)| {
+            let same = crate::modelkind::family_key(a) == family;
+            (same || crate::modelkind::chats(a)).then_some((same, a.size, j))
+        })
+        .collect();
+    picks.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
+    picks.into_iter().take(3).map(|(_, _, j)| j).collect()
+}
+
 /// Will it run? Memory needed at a chosen context length, against this computer.
-fn page_fit(ui: &mut egui::Ui, page: &mut ModelPage, m: &Model, d: &Inspection) {
+fn page_fit(ui: &mut egui::Ui, page: &mut ModelPage, m: &Model, d: &Inspection, list: &[Model]) -> Option<usize> {
     use crate::fit::{self, Verdict};
     let Some(hw) = hardware(ui.ctx()) else {
         ui.horizontal(|ui| {
             ui.spinner();
             ui.label("Looking at this computer's memory…");
         });
-        return;
+        return None;
     };
     let weights = match d.tensors.iter().map(|t| t.bytes).sum::<u64>() {
         0 => m.size,
@@ -1116,7 +1155,7 @@ fn page_fit(ui: &mut egui::Ui, page: &mut ModelPage, m: &Model, d: &Inspection) 
     ui.add_space(8.0);
 
     let cache_bytes = if page.cache_q8 { 1.0625 } else { 2.0 };
-    let Some(n) = fit::need(d, weights, page.context, cache_bytes) else { return };
+    let Some(n) = fit::need(d, weights, page.context, cache_bytes) else { return None };
     let here = fit::verdict_here(&n, hw);
     let other = fit::verdict(&n, hw, vram);
     let total = scan::human(n.total());
@@ -1181,8 +1220,55 @@ fn page_fit(ui: &mut egui::Ui, page: &mut ModelPage, m: &Model, d: &Inspection) 
                 );
             }
             None => {
-                ui.weak("Its speed here hasn't been measured. The Lab's Speed tab measures it on this computer.");
+                // A range from another model the Lab measured here, or from memory speed.
+                let gpu = here == Verdict::Gpu && fit::filescape_gpu();
+                let results = crate::lab::results_file().map(|f| crate::lab::load_results(&f)).unwrap_or_default();
+                match (here, fit::estimate_speed(weights, gpu, hw.bandwidth, &results)) {
+                    (Verdict::TooBig, _) | (_, None) => {
+                        ui.weak("Its speed here hasn't been measured. The Lab's Speed tab measures it on this computer.");
+                    }
+                    (_, Some(e)) => {
+                        let from = match &e.basis {
+                            fit::SpeedBasis::Measured { model } => format!("scaled from {model}, which the Lab measured here"),
+                            fit::SpeedBasis::Bandwidth { bytes_per_sec } => format!("from this computer's memory speed (about {:.0} GB/s)", bytes_per_sec / 1e9),
+                        };
+                        let experts = d.facts.iter().any(|f| f.label == "Experts");
+                        kit::note(
+                            ui,
+                            format!(
+                                "Estimate, not measured: about {:.0} to {:.0} words a second ({:.1} to {:.1} tokens), {from}.{} The Lab's Speed tab measures it.",
+                                e.low * 0.75,
+                                e.high * 0.75,
+                                e.low,
+                                e.high,
+                                if experts { " A mixture-of-experts model reads only some of its weights for each token, so it's likely faster than this." } else { "" }
+                            ),
+                        );
+                    }
+                }
             }
+        }
+    }
+
+    // Something that would run, when this doesn't.
+    let mut open = None;
+    if !runs_here || here == Verdict::TooBig {
+        let picks = alternatives(list, m, hw);
+        if !picks.is_empty() {
+            ui.add_space(8.0);
+            heading_small(ui, "ON THIS COMPUTER INSTEAD");
+            for &j in &picks {
+                let a = &list[j];
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(&a.name).strong());
+                    ui.weak(format!("{} · {}", a.info.quant.clone().unwrap_or_else(|| "unknown precision".into()), scan::human(a.size)));
+                    kit::badge(ui, "Fits in memory", Tone::Success);
+                    if kit::button(ui, kit::Kind::Ghost, None, "Open").clicked() {
+                        open = Some(j);
+                    }
+                });
+            }
+            ui.weak("Models already on this computer that Filescape can run and that fit in its memory, the same family first. Fitting says nothing about how well they answer: compare them in the Lab.");
         }
     }
     ui.add_space(8.0);
@@ -1288,6 +1374,7 @@ fn page_fit(ui: &mut egui::Ui, page: &mut ModelPage, m: &Model, d: &Inspection) 
     }
     ui.add_space(8.0);
     ui.weak("These are estimates in the way llama.cpp lays a model out, which Filescape, Ollama and LM Studio all use. Each app adds a little of its own, and the system and other open apps need memory too.");
+    open
 }
 
 /// The picked tensor: its facts, and a sample of its numbers as statistics and a histogram.
