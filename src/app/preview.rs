@@ -189,7 +189,7 @@ pub(super) struct ShaderShown {
     /// The latest picture drawn live (turned, another object or light, another time), by its
     /// number, and the drawing last asked for.
     #[allow(clippy::type_complexity)]
-    live: std::sync::Mutex<(Option<(u64, egui::TextureHandle, crate::shaderhelper::Answer, crate::shaderhelper::Draw, crate::shaderlive::Values)>, Option<(crate::shaderhelper::Draw, crate::shaderlive::Values)>)>,
+    live: std::sync::Mutex<(Option<(u64, egui::TextureHandle, crate::shaderhelper::Answer, crate::shaderhelper::Draw, crate::shaderlive::Inputs)>, Option<(crate::shaderhelper::Draw, crate::shaderlive::Inputs)>)>,
 }
 
 struct ShaderPicture {
@@ -1455,18 +1455,26 @@ impl App {
         }
     }
 
-    /// The preview pane at the right of the list.
-    /// With several items selected: how many of each kind and their size. Clicking a kind
-    /// previews one of those items (the next one on each click).
+    /// With several items selected: their size, the space they take and would give back, a few
+    /// actions, and how many of each kind. Clicking a kind previews one of those items (the next
+    /// one on each click).
     fn selection_tally(&mut self, ui: &mut egui::Ui) {
-        let t = self.files.cur();
-        if t.selected.len() < 2 {
+        if self.files.cur().selected.len() < 2 {
             return;
         }
+        let Some(here) = self.files.here().dir().map(Path::to_path_buf) else { return };
+        // Folders are sized as the overview sizes this folder: from the analysis or the tree's run.
+        let any_dir = self.files.cur().listing.as_ref().is_some_and(|l| l.entries.iter().any(|e| e.is_dir && self.files.cur().selected.contains(&e.name)));
+        if any_dir {
+            self.tree_sizes(ui.ctx(), &here);
+        }
+        let t = self.files.cur();
         let Some(l) = t.listing.as_ref() else { return };
+        // Bytes of data, space on disk, of that what's on this computer, and folders not sized yet.
+        let (mut logical, mut alloc, mut unknown, mut cloud) = (0u64, 0u64, 0usize, false);
         // kind -> (items, bytes, names in list order)
         let mut kinds: std::collections::BTreeMap<String, (usize, u64, Vec<Box<str>>)> = Default::default();
-        let (mut total, mut files, mut folders) = (0u64, 0usize, 0usize);
+        let (mut files, mut folders) = (0usize, 0usize);
         for &i in &t.order {
             let e = &l.entries[i as usize];
             if !t.selected.contains(&e.name) {
@@ -1476,14 +1484,33 @@ impl App {
             let (kind, size) = match t.seqs.get(&i) {
                 Some(s) => (format!("{} {}", s.seq.extension().to_uppercase(), if s.seq.is_pictures() { "sequence" } else { "numbered set" }), s.seq.bytes),
                 // A folder's size is known only from an analysis that covers it.
-                None if e.is_dir => (browser::entry_kind(e), t.sizes.as_ref().and_then(|s| s.1.get(&e.name)).map_or(0, |s| s.0)),
-                None => (browser::kind_for(&e.name, false), e.size),
+                None if e.is_dir => {
+                    let p = here.join(&*e.name);
+                    let node = self.scanned_below(&p);
+                    match node.as_ref().and_then(|(root, base, ..)| crate::foldertree::node_at(root, base, &p)) {
+                        Some(n) => {
+                            logical += n.logical;
+                            alloc += n.alloc;
+                            cloud |= n.flags & crate::scan::store::ONLINE_ONLY != 0;
+                            (browser::entry_kind(e), n.size_by(self.metric))
+                        }
+                        None => {
+                            unknown += 1;
+                            (browser::entry_kind(e), t.sizes.as_ref().and_then(|s| s.1.get(&e.name)).map_or(0, |s| s.0))
+                        }
+                    }
+                }
+                None => {
+                    logical += e.size;
+                    alloc += e.alloc;
+                    cloud |= e.not_local();
+                    (browser::kind_for(&e.name, false), e.size)
+                }
             };
             let k = kinds.entry(kind).or_default();
             k.0 += 1;
             k.1 += size;
             k.2.push(e.name.clone());
-            total += size;
             if e.is_dir { folders += 1 } else { files += 1 }
         }
         let mut rows: Vec<_> = kinds.into_iter().collect();
@@ -1491,12 +1518,28 @@ impl App {
         let cursor = t.cursor.clone();
         let pal = style::pal(ui);
         ui.add_space(4.0);
+        let plural = |n: usize, one: &str, many: &str| format!("{} {}", group(n as u64), if n == 1 { one } else { many });
         let what = match (files, folders) {
-            (_, 0) => format!("{files} files"),
-            (0, _) => format!("{folders} folders"),
-            _ => format!("{files} files, {folders} folders"),
+            (_, 0) => plural(files, "file", "files"),
+            (0, _) => plural(folders, "folder", "folders"),
+            _ => format!("{}, {}", plural(files, "file", "files"), plural(folders, "folder", "folders")),
         };
-        ui.label(egui::RichText::new(format!("{} selected · {what} · {}", group(t.selected.len() as u64), crate::scan::human(total))).strong());
+        let n_selected = t.selected.len() as u64;
+        ui.label(egui::RichText::new(format!("{} selected · {what}", group(n_selected))).strong());
+        let at_least = if unknown > 0 { "≥ " } else { "" };
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
+            super::summary::stat(ui, "Size", &format!("{at_least}{}", crate::scan::human(logical)), "The selected files' own sizes, with everything inside the selected folders", None);
+            super::summary::stat(ui, "On disk", &format!("{at_least}{}", crate::scan::human(alloc)), "Space they take on this computer's drive", None);
+            let tip = format!(
+                "About what deleting them would give back: only data on this computer counts{}. A file with other hard links frees nothing until every link is gone, so it can be less.",
+                if cloud { " (files that are only in the cloud take no space here)" } else { "" }
+            );
+            super::summary::stat(ui, "Frees up to", &format!("{at_least}{}", crate::scan::human(alloc)), &tip, None);
+        });
+        if unknown > 0 {
+            ui.label(egui::RichText::new(format!("{} not added up yet.", if unknown == 1 { "1 folder".to_string() } else { format!("{unknown} folders") })).size(11.5).color(pal.weak));
+        }
         ui.add_space(2.0);
         let mut show = None;
         egui::Grid::new("preview-tally").num_columns(3).spacing([10.0, 2.0]).striped(false).show(ui, |ui| {
@@ -1522,8 +1565,57 @@ impl App {
             t.cursor = Some(name);
             t.scroll_to_cursor = true;
         }
+        self.selection_actions(ui, &here);
         ui.add_space(6.0);
         ui.separator();
+    }
+
+    /// What can be done with the whole selection: the usual commands, as on its menu.
+    fn selection_actions(&mut self, ui: &mut egui::Ui, here: &Path) {
+        use crate::kit::{self, Icon, Kind as K};
+        let paths = self.files.chosen_paths();
+        if paths.is_empty() {
+            return;
+        }
+        let local = !crate::fsys::remote::is_remote(here) && !crate::fsys::archive::inside(here);
+        let mut act = None;
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+            if kit::button(ui, K::Secondary, Some(Icon::Copy), "Copy").on_hover_text("Copy them, to paste somewhere else (Ctrl+C)").clicked() {
+                act = Some(files::FAction::Copy);
+            }
+            if self.ask_in_files() && local && kit::button(ui, K::Secondary, Some(Icon::Ai), "Ask AI").on_hover_text("Ask a model running on this computer about them").clicked() {
+                act = Some(files::FAction::AskAi);
+            }
+            if local && kit::button(ui, K::Secondary, Some(Icon::Trash), &format!("Move to {}", crate::actions::BIN)).on_hover_text(format!("Move them to the {}, where they can be put back", crate::actions::BIN)).clicked() {
+                act = Some(files::FAction::Trash);
+            }
+            let r = kit::icon_button(ui, Icon::More, "More");
+            egui::Popup::menu(&r).show(|ui| {
+                if ui.button("Copy paths").clicked() {
+                    act = Some(files::FAction::CopyPath);
+                    ui.close();
+                }
+                if self.files.panes.len() > 1 {
+                    if ui.button("Copy to other pane").clicked() {
+                        act = Some(files::FAction::CopyToOther);
+                        ui.close();
+                    }
+                    if ui.button("Move to other pane").clicked() {
+                        act = Some(files::FAction::MoveToOther);
+                        ui.close();
+                    }
+                }
+                if local && ui.button("Analyse").on_hover_text("See them in Storage Analysis").clicked() {
+                    act = Some(files::FAction::Analyse);
+                    ui.close();
+                }
+            });
+        });
+        if let Some(a) = act {
+            self.files_action(a, paths);
+        }
     }
 
     /// The Files preview pane's tabs: Preview, Details and (unless turned off in Settings) Ask AI,
@@ -1573,17 +1665,9 @@ impl App {
         let details = self.files.prefs.map_preview_tab == PreviewTab::Details;
         self.selection_tally(ui);
         let Some((path, e)) = self.look_target() else {
-            // Nothing selected in a folder: the tree of the folder itself, so a jump made from
-            // the tree can carry on down.
+            // Nothing selected in a folder: an overview of the folder itself.
             if let Some(dir) = self.files.here().dir().map(Path::to_path_buf).filter(|_| self.files.cur().selected.is_empty()) {
-                ui.add_space(6.0);
-                ui.add(egui::Label::new(egui::RichText::new(dir.file_name().map_or_else(|| dir.shown(), |n| n.to_string_lossy().into_owned())).strong()).truncate());
-                ui.add_space(2.0);
-                let w = ui.available_width();
-                let h = (tall - 96.0).max(140.0);
-                self.folder_tree(ui, &dir, vec2(w, h), super::ftree::TreeIn::Files);
-                ui.add_space(6.0);
-                ui.label(egui::RichText::new("Select an item to see its preview. Space opens a large preview.").color(pal.weak).size(11.5));
+                self.folder_overview(ui, &dir, tall - 34.0);
                 return;
             }
             ui.add_space((tall * 0.28).max(30.0));
@@ -2819,6 +2903,104 @@ fn shader_params(ui: &mut egui::Ui, path: &Path, params: &[crate::shaderhelper::
     });
 }
 
+/// A texture the user can give their own picture for: its name, and the file's picture if
+/// the file names one (otherwise it's drawn with the reference picture).
+struct TextureSlot {
+    name: String,
+    file: Option<PathBuf>,
+}
+
+/// The textures of a drawn shader that take a picture: those drawn with the reference picture
+/// (`reference`, as the helper lists them) and the pictures a material names.
+fn texture_slots(reference: &[String], named: &[(String, PathBuf)]) -> Vec<TextureSlot> {
+    let mut out: Vec<TextureSlot> = named.iter().map(|(n, f)| TextureSlot { name: n.clone(), file: f.is_file().then(|| f.clone()) }).collect();
+    for r in reference {
+        if let Some(n) = r.strip_suffix(" (the reference picture)")
+            && !out.iter().any(|s| s.name == n)
+        {
+            out.push(TextureSlot { name: n.to_string(), file: None });
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod texture_slot_tests {
+    use super::*;
+
+    #[test]
+    fn textures_that_take_a_picture() {
+        let dir = std::env::temp_dir().join("filescape-slots");
+        std::fs::create_dir_all(&dir).unwrap();
+        let there = dir.join("there.png");
+        std::fs::write(&there, b"x").unwrap();
+        let named = vec![("tex0".to_string(), there.clone()), ("tex1".to_string(), dir.join("missing.png"))];
+        let reference = vec!["iChannel0 (the reference picture)".to_string(), "sky (the reference sky)".to_string(), "tex1 (the reference picture)".to_string()];
+        let s = texture_slots(&reference, &named);
+        let got: Vec<(&str, bool)> = s.iter().map(|s| (s.name.as_str(), s.file.is_some())).collect();
+        assert_eq!(got, [("tex0", true), ("tex1", false), ("iChannel0", false)], "skies aren't pictures; a missing picture is drawn with the reference one");
+    }
+}
+
+/// The picture files the user can choose for a shader's textures.
+const PICTURE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "bmp", "tga", "tif", "tiff", "gif", "exr", "hdr"];
+
+/// A row of the shader's textures, each with a menu to draw it with a picture of the user's
+/// own. Nothing here changes the file.
+fn shader_pictures(ui: &mut egui::Ui, path: &Path, slots: &[TextureSlot], chosen: &mut crate::shaderlive::Pictures) {
+    let pick_id = egui::Id::new(("preview-shader-pick", path));
+    // A picker that's open: which texture it's for, and where the answer lands.
+    let picking: Option<(String, crate::asking::Mailbox)> = ui.data(|d| d.get_temp(pick_id)).flatten();
+    if let Some((name, mailbox)) = &picking {
+        let got = mailbox.lock().ok().and_then(|mut m| m.take());
+        if let Some(file) = got {
+            chosen.retain(|(n, _)| n != name);
+            chosen.push((name.clone(), file));
+            ui.data_mut(|d| d.insert_temp::<Option<(String, crate::asking::Mailbox)>>(pick_id, None));
+        }
+    }
+    let name_of = |f: &Path| f.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Pictures").on_hover_text("The textures this shader reads. Draw it with pictures of your own to see how it treats them. Nothing here changes the file");
+        for s in slots {
+            let mine = chosen.iter().find(|(n, _)| n == &s.name).map(|c| c.1.clone());
+            let shown = match (&mine, &s.file) {
+                (Some(f), Some(was)) if s.name.starts_with("tex") => egui::RichText::new(format!("{} → {}", name_of(was), name_of(f))).strong(),
+                (Some(f), _) => egui::RichText::new(format!("{}: {}", s.name, name_of(f))).strong(),
+                (None, Some(f)) if s.name.starts_with("tex") => egui::RichText::new(name_of(f)),
+                (None, Some(f)) => egui::RichText::new(format!("{}: {}", s.name, name_of(f))),
+                (None, None) => egui::RichText::new(format!("{}: reference", s.name)),
+            };
+            let tip = match (&mine, &s.file) {
+                (Some(f), _) => format!("Drawn with your picture {}", f.display()),
+                (None, Some(f)) => format!("Drawn with the file's picture {}", f.display()),
+                (None, None) => "Drawn with Filescape's reference picture".to_string(),
+            };
+            ui.menu_button(shown, |ui| {
+                if ui.button("Choose a picture…").clicked() {
+                    let mut d = crate::asking::Dialog::new().set_title(format!("A picture for {}", s.name)).add_filter("Pictures", PICTURE_EXTENSIONS);
+                    if let Some(dir) = mine.as_deref().or(s.file.as_deref()).and_then(Path::parent).or(path.parent()) {
+                        d = d.set_directory(dir);
+                    }
+                    let mailbox = crate::asking::ask_into(d, crate::asking::Pick::File, ui.ctx());
+                    ui.data_mut(|m| m.insert_temp(pick_id, Some((s.name.clone(), mailbox))));
+                    ui.close();
+                }
+                let back = if s.file.is_some() { "Use the file's picture" } else { "Use the reference picture" };
+                if ui.add_enabled(mine.is_some(), egui::Button::new(back)).clicked() {
+                    chosen.retain(|(n, _)| n != &s.name);
+                    ui.close();
+                }
+            })
+            .response
+            .on_hover_text(tip);
+        }
+        if chosen.len() > 1 && ui.small_button("Reset pictures").clicked() {
+            chosen.clear();
+        }
+    });
+}
+
 /// The pane's Render Shader button, or that it's drawing.
 fn render_button(ui: &mut egui::Ui, running: bool, render: &mut bool) {
     if running {
@@ -2862,13 +3044,20 @@ fn shader_picture(ui: &mut egui::Ui, path: &Path, sh: &ShaderShown, view: crate:
             let dragging = ctx.input(|i| i.pointer.any_down()) && ui.data(|d| d.get_temp::<bool>(egui::Id::new("preview-shader-drag"))).unwrap_or(false);
             // The user's values for the shader's inputs, for this file only.
             let set_id = egui::Id::new(("preview-shader-set", path));
-            let mut set: crate::shaderlive::Values = ui.data(|d| d.get_temp(set_id)).unwrap_or_default();
-            let live_wanted = playing || !look.standard(view) || !set.is_empty();
+            let mut set: crate::shaderlive::Inputs = ui.data(|d| d.get_temp(set_id)).unwrap_or_default();
+            let slots = texture_slots(&base_answer.reference, sh.ready.as_ref().map(|r| &r.textures[..]).unwrap_or(&[]));
+            // Before and after: what a filter starts from, or the object before a vertex stage
+            // moves it.
+            let mover = sh.info.stages.contains(&crate::shader::Stage::Vertex);
+            let comparable = if view == crate::shaderrun::View::Object { mover } else { !slots.is_empty() && !mover };
+            let before_id = egui::Id::new(("preview-shader-before", path));
+            let mut before = comparable && ui.data(|d| d.get_temp::<bool>(before_id)).unwrap_or(false);
+            let live_wanted = playing || before || !look.standard(view) || !set.0.is_empty() || !set.1.is_empty();
             // Drawn live: smaller while it moves, full size once it stops.
             let mut live = sh.live.lock().unwrap_or_else(|e| e.into_inner());
             if live_wanted {
                 let size = if playing || dragging { [400, 300] } else { crate::shaderrun::PANE_SIZE };
-                let want = (look.draw(view, size), set.clone());
+                let want = (crate::shaderhelper::Draw { before, ..look.draw(view, size) }, set.clone());
                 if live.1.as_ref() != Some(&want) {
                     crate::shaderlive::ask(path, want.0, &want.1);
                     live.1 = Some(want);
@@ -2884,9 +3073,9 @@ fn shader_picture(ui: &mut egui::Ui, path: &Path, sh: &ShaderShown, view: crate:
                 live.1 = None;
             }
             let shown = live.0.as_ref().filter(|x| live_wanted && x.3.view == view);
-            let (tex, a, drawn_at) = match shown {
-                Some((_, t, a, d, _)) => (t.clone(), a.clone(), d.time),
-                None => (base.clone(), base_answer.clone(), crate::shaderhelper::Draw::TIME),
+            let (tex, a, drawn_at, shows_before) = match shown {
+                Some((_, t, a, d, _)) => (t.clone(), a.clone(), d.time, d.before),
+                None => (base.clone(), base_answer.clone(), crate::shaderhelper::Draw::TIME, false),
             };
             let waiting = live_wanted && (crate::shaderlive::busy() || shown.is_none_or(|x| live.1.as_ref().is_some_and(|w| w.0 != x.3 || w.1 != x.4)));
             drop(live);
@@ -2900,7 +3089,8 @@ fn shader_picture(ui: &mut egui::Ui, path: &Path, sh: &ShaderShown, view: crate:
             let params_open_id = egui::Id::new("preview-shader-params-open");
             let params_open = !params.is_empty() && ui.data_mut(|d| *d.get_persisted_mut_or_insert_with(params_open_id, || true));
             let params_h = if params.is_empty() { 0.0 } else if params_open && roomy { (params.len() as f32 * 24.0 + 28.0).min(avail.y * 0.3) } else { 24.0 };
-            let room = vec2(avail.x, (avail.y - params_h - if roomy { 86.0 } else { 56.0 }).max(avail.y * 0.45));
+            let pictures_h = if slots.is_empty() { 0.0 } else { 26.0 };
+            let room = vec2(avail.x, (avail.y - params_h - pictures_h - if roomy { 86.0 } else { 56.0 }).max(avail.y * 0.45));
             let ts = tex.size_vec2();
             let k = (room.x / ts.x).min(room.y / ts.y).max(0.05);
             let object = view == crate::shaderrun::View::Object;
@@ -2938,7 +3128,10 @@ fn shader_picture(ui: &mut egui::Ui, path: &Path, sh: &ShaderShown, view: crate:
                 resp.on_hover_text("Drag to turn it, right-drag or Shift-drag to move it, scroll to zoom, double-click to put it back");
             }
             if !params.is_empty() {
-                shader_params(ui, path, params, sh.ready.as_ref().map(|r| &r.ranges[..]).unwrap_or(&[]), &mut set, params_open_id, params_h);
+                shader_params(ui, path, params, sh.ready.as_ref().map(|r| &r.ranges[..]).unwrap_or(&[]), &mut set.0, params_open_id, params_h);
+            }
+            if !slots.is_empty() {
+                shader_pictures(ui, path, &slots, &mut set.1);
             }
             // Object, light and time.
             ui.horizontal_wrapped(|ui| {
@@ -2957,6 +3150,10 @@ fn shader_picture(ui: &mut egui::Ui, path: &Path, sh: &ShaderShown, view: crate:
                     if ui.add_enabled(!look.is_reset(), egui::Button::new("Reset").small()).on_hover_text("The standard view: the shader ball in the studio, from the front").clicked() {
                         look.reset_view();
                     }
+                }
+                if comparable {
+                    let what = if object { "Show the reference object as it is, before the vertex stage moves it. Click again for after" } else { "Show the picture this filter starts from. Click again for after" };
+                    ui.toggle_value(&mut before, "Before").on_hover_text(what);
                 }
                 if animated {
                     if ui.small_button(if playing { "⏸ Pause" } else { "▶ Play" }).on_hover_text("Run it with time moving. It stops when you look at another file or switch away from Filescape").clicked() {
@@ -2981,6 +3178,7 @@ fn shader_picture(ui: &mut egui::Ui, path: &Path, sh: &ShaderShown, view: crate:
                     ui.label(egui::RichText::new("Preview").strong());
                 }
                 let what = if object { format!("{} · {}", look.shape.label(), look.lighting.label()) } else { view.label().to_string() };
+                let what = if shows_before { format!("Before · {what}") } else { what };
                 if matches!(job, Some(Job::Running)) {
                     ui.add(egui::Spinner::new().size(12.0));
                 } else if ui.small_button("Render again").on_hover_text("Draw the standard view again, for the map and this preview").clicked() {
@@ -2994,6 +3192,7 @@ fn shader_picture(ui: &mut egui::Ui, path: &Path, sh: &ShaderShown, view: crate:
             ui.data_mut(|d| {
                 d.insert_persisted(look_id, look);
                 d.insert_temp(play_id, playing);
+                d.insert_temp(before_id, before);
                 d.insert_temp(set_id, set);
             });
             if playing || waiting || dragging {

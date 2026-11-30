@@ -112,9 +112,21 @@ libraries in Blender, Xcode and the system), 19 `.usda` scenes with UsdPreviewSu
    for the 3D view only. Pictures are read by the app (≤ 64 MB files, made ≤ 1024 px) and sent
    after the `Load` message (`Request::Load.textures`, ≤ 8), with mipmaps made in the helper.
    The preview keeps the file's tree on a **Nodes**/**Scene** tab.
-2. The user's own pictures for a shader's or material's textures (not built).
-3. Before and after: a filter beside its reference picture, a moved mesh beside the unmoved
-   one (not built).
+2. The user's own pictures for a shader's or material's textures (built). Under the
+   parameters, **Pictures** lists the 2D textures drawn with the reference picture (from the
+   helper's `reference` list) and a material's `texN` pictures, each with a menu: choose a picture
+   (`asking::ask_into`, async rfd) or put the original back. Choices are per file for the session
+   (`shaderlive::Inputs = (Values, Pictures)`), so any choice draws live; the live thread reads each
+   picture once (`shaderrun::load_picture`) and sends it in place of the file's by name. The
+   helper matches a texture by its name or the name plus `_fst` (GLSL's split samplers). Cubes,
+   volumes and arrays keep their reference pictures. The cached picture is always the file's own.
+3. Before and after (built). `Draw.before` asks the helper for what the shader starts from: in
+   the flat views the picture it reads (the first picture sent, else the reference picture),
+   stretched to the frame as the shader's coordinates see it (`before_picture`); in the 3D view
+   the reference object unmoved, in the same clay (`fs_object` with `sc.params.y`). The preview
+   offers **Before** as a toggle in the flat views of shaders that read a picture, and in the 3D
+   view of vertex stages; it's per file for the session and draws live. A toggle rather than a
+   side-by-side wipe, since the live drawing keeps one picture at a time.
 
 The earlier list, for reference:
 

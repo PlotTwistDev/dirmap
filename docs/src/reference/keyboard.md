@@ -53,7 +53,7 @@ After you've clicked in the list or the sidebar, unless the cursor is in a text 
 | **Delete** | **Delete or ⌘Backspace** | Move the selected items to the Recycle Bin or Trash (it asks first). |
 | **Shift+Delete** | **⇧Delete** | Delete the selected items for good (it asks first). |
 | **Ctrl+Shift+N** | **⌘⇧N** | New folder here, with its name ready to type. |
-| **Ctrl+Z** | **⌘Z** | Undo the last copy, move, rename, new item or Move to Trash. Press again to undo the one before. |
+| **Ctrl+Z** | **⌘Z** | Undo the last copy, move, rename, new item or Move to Trash, wherever you are in the window. Press again to undo the one before. |
 | **Ctrl+Y or Ctrl+Shift+Z** | **⌘Y or ⇧⌘Z** | Redo what was just undone. |
 | **F6** | **F6** | Move the keyboard to the sidebar, and back to the list. In the sidebar ↑ and ↓ move, Enter opens and Escape goes back. |
 | **Alt+Enter** | **⌥Enter** | Properties: size, contents and dates. |

@@ -4,6 +4,20 @@
 
 Not released yet.
 
+### How AI models are compressed
+
+- AI Models recognises GPTQ, AWQ, EXL2, EXL3, MLX, bitsandbytes, HQQ, FP8, BitNet and LittleBit
+  models from the files their publishers put beside them, and says which software runs each.
+  Their parameter counts are now right (they were up to 8 times too low), and precision shows
+  the method, such as **GPTQ 4-bit**.
+- The Inspector's Overview shows **What Filescape can do** with each model, a **Compression &
+  Efficiency** card (sizes at other precisions with this file among them, memory needed here,
+  commercial use, and other versions on this computer) and a **Commercial use** line.
+- **Will it run?** knows that integrated graphics share main memory, measures memory speed,
+  gives a labelled speed estimate, and lists models that would run instead.
+- **Get a model…** in Ask AI now offers four models Filescape has tried, Lightweight to Larger,
+  and says which fit this computer. A model Filescape can't run has **Get a ready-made build…**.
+
 ### Drag and drop
 
 - Dragging files shows a card by the pointer: thumbnails or icons of up to three of the items in
@@ -64,6 +78,19 @@ Not released yet.
   the surface's default and listed under **Adapted preview**, as are missing pictures.
 - The **Nodes** tab (**Scene** for USD) keeps the tree of the material's nodes or the scene's
   prims beside the picture.
+
+### Your own pictures in shaders
+
+- Once a shader or material is drawn, **Pictures** lists the textures it reads. Each has a menu
+  to draw it with a picture of your own (PNG, JPEG, WebP, TIFF, EXR and other picture files) in
+  place of Filescape's reference picture or the picture the material names, and to put the
+  original back. Your pictures last while Filescape is open and never change the file.
+
+### Before and after
+
+- **Before** shows what a shader starts from, so you can flick between the two: the picture a
+  filter reads (yours, if you chose one), or the reference object as it is before a vertex
+  shader moves it. Click it again for after.
 
 ## Version 0.4.0
 

@@ -16,7 +16,7 @@ looked:
 | LM Studio (`~/.lmstudio/models`, or the older `~/.cache/lm-studio/models`) | Each model file. |
 | Hugging Face (`~/.cache/huggingface/hub`, or the folder `HF_HUB_CACHE` or `HF_HOME` points to) | Each downloaded model by its Hugging Face name, such as `google/gemma-3-1b-it`. A repository with several GGUF versions shows each one. |
 | Downloads | Model files you downloaded by hand. |
-| Filescape | The model [Ask AI](ask-ai.md) downloads with **Get a small model…**. |
+| Filescape | The models [Ask AI](ask-ai.md) downloads with **Get a model…**. |
 | Folders you add | Press **✚ Add folder…** to also look in a folder of your choice. Press **✖** beside it to stop. |
 | The Storage Analysis scan | If you've scanned a drive or folder in Storage Analysis, its model files are included without scanning again. |
 
@@ -62,7 +62,7 @@ The second line gives the details:
 | Format | **GGUF** (used by Ollama, LM Studio and llama.cpp), **safetensors**, **PyTorch**, **ONNX** or **Core ML**. |
 | Family | The model's architecture, such as llama, qwen3 or gemma3, from a GGUF file. |
 | Parameters | The number of parameters, such as 8B (8 billion). Larger models know more and need more memory. |
-| Precision | How the numbers in the model are stored. **F16**, **BF16** and **F32** are full precision; names like **Q4_K_M** or **Q8_0** are smaller, compressed (quantized) versions. |
+| Precision | How the numbers in the model are stored. **F16**, **BF16** and **F32** are full precision; names like **Q4_K_M** or **Q8_0** are smaller, compressed (quantized) versions. Safetensors models compressed by another tool show the method from their `config.json`, such as **GPTQ 4-bit**, **AWQ 4-bit**, **MLX 4-bit**, **EXL2 4.65-bit** or **BitNet 1.58-bit**. |
 | Context | The longest text the model can read at once, in tokens (roughly ¾ of a word each). |
 | Add-on | A vision projector or adapter that works together with a model, not on its own. |
 
@@ -106,6 +106,7 @@ right-click menu. Only actions that apply to it are shown:
 | **Show in Storage Analysis** | Selects it on the map when the current scan includes it; otherwise scans the folder it was found in. |
 | **Copy path** | Copies the path of its first file (menu only). |
 | **Optimise size…** | Makes a smaller copy at a lower precision: see [Shrinking a model](#shrinking-a-model). Professional. |
+| **Get a ready-made build…** | For a chat model in a format Filescape can't run or shrink (GPTQ, AWQ, EXL2, MLX, LittleBit and other safetensors): opens [Get a model](ask-ai.md#getting-a-model) in Ask AI, with the same model picked when Filescape offers it. The model you have stays as it is. |
 | **Move to Trash…** | Removes the model after showing everything it removes. **Move to Recycle Bin…** on Windows. |
 
 ## Inspecting a model
@@ -124,8 +125,15 @@ explanation of the term.
 The tabs on the left (**Overview**, **Health**, **Will it run?**, **Structure**) are for everyone.
 The ones under **Advanced** (**Tensors**, **Tokens**, **Metadata**) show the model's raw parts.
 
-**Overview** lists what's known about the model in groups (about it, its shape, how it handles
-text, and the file), such as its architecture, layers, attention heads, context length,
+At the top of **Overview**, **What Filescape can do** shows six steps: **Identified**,
+**Inspected**, **Memory estimated**, **Benchmarked**, **Can convert** and **Runs in Filescape**.
+A step is green only when Filescape has done it for this model; hover over one to see why it
+isn't. Recognising a format doesn't mean Filescape can run it: Filescape runs GGUF models, and a
+GPTQ, AWQ, EXL2, MLX or LittleBit model is listed, inspected and explained, but needs its own
+software to run.
+
+**Overview** lists what's known about the model in groups (about it, how it's compressed, its
+shape, how it handles text, and the file), such as its architecture, layers, attention heads, context length,
 vocabulary, licence and number of parameters. A tag beside each fact says where it comes from:
 
 | Tag | Meaning |
@@ -133,6 +141,16 @@ vocabulary, licence and number of parameters. A tag beside each fact says where 
 | **file** | Read from the model file itself. |
 | **calculated** | Worked out by Filescape from the model file, for example the number of parameters, by adding up its tensors. |
 | **publisher** | Stated in the publisher's files beside the model (`config.json` or the README of a Hugging Face download). Filescape hasn't checked it against the weights. |
+
+The **Compression** group says how small the weights are stored (from full precision down to
+ternary, 1.58 bits, and research methods under 1 bit), the average **bits per weight**, any
+low-rank factor pairs found in the shapes, and what software runs a model stored this way.
+Compressed safetensors pack several weights into each stored number, so Filescape unpacks them to
+count the parameters; where it can't (EXL2, LittleBit), it says so rather than showing a wrong
+number. **Commercial use** reads the licence name: **Allowed** for licences such as Apache 2.0 or
+MIT, **Allowed, with conditions** for licences such as Llama's or Gemma's, **Not allowed** for
+non-commercial licences such as CC BY-NC, and **Unknown** for anything else. Read the licence
+itself before relying on it.
 
 **Where it came from** shows the model it was made from and any changes its files declare:
 fine-tuned, merged, LoRA adapter, quantised, distilled, pruned, converted, or refusals changed
@@ -151,6 +169,26 @@ made the model, **Modification history** lists every step from the original, wit
 and measured results. Notes below explain licence rules that pass on to models made from this
 one, such as Llama's and Gemma's terms or a non-commercial licence, and warn when a model's
 refusals have been changed, since it may answer requests the original would decline.
+
+**Compression & Efficiency** puts the compression facts side by side. Bars show how big the
+weights would be at 16, 8, 4 and 2 bits, worked out from the parameter count, with **This file**
+placed among them at its real size. A 4-bit file is usually a little bigger than the 4-bit bar,
+because real formats keep scales beside the weights and some layers at higher precision. For chat
+models of a billion parameters or more, a dimmed **LittleBit · Research reference** row shows the
+size the LittleBit paper's method would reach at 0.1 bits per weight. It is a research result
+only: Filescape can't make or run such a model, its code is for non-commercial use, and quality
+drops a lot at that size.
+
+Below the bars, the card lists the method, bits per weight, size on disk, the memory needed here
+(an estimate, compared with what this computer can give a model), the software that runs it,
+commercial use, and the Lab's measured speed when there is one. **Quality** always says **Not
+measured**: how small a model is stored doesn't tell how well it answers, so compare models in
+the Lab. **Other versions on this computer** lists other copies of the same model at different
+precisions, with **Open** to inspect one. When Filescape can't run the model, or it needs more
+memory than this computer has, **Ready-made builds Filescape can download** lists up to two
+models from [Get a model](ask-ai.md#getting-a-model) that fit here, the same model first when
+Filescape has it. **Get…** shows its details in Ask AI before anything is downloaded, and nothing
+on your computer is removed or replaced. Click the card's title to fold it away.
 
 Below, **How the numbers are stored** shows how much of the model is kept in each number type. A
 **Q4_K_M** model, for example, keeps most of its numbers as Q4_K and a few important ones at the
@@ -185,7 +223,10 @@ run:
   graphics chip. If Filescape can't find the graphics card's memory, type it in. **Filescape runs
   models on** says where Filescape's own Ask AI and Lab run models, as its runtime reports it: the
   graphics chip on a Mac with Apple silicon, the graphics card on Windows and Linux when its
-  drivers support Vulkan, and otherwise the processor.
+  drivers support Vulkan, and otherwise the processor. Graphics built into the processor (Intel
+  or AMD integrated graphics) have no memory of their own, so Filescape says how much of main
+  memory they can use and never counts the same memory twice. **Memory speed** comes from copying
+  memory for a moment; on the processor, how fast a model writes depends mostly on it.
 - Move **Context** to choose how much text the model reads at once, in tokens (about ¾ of a word
   each). The memory a model needs grows with it, because it keeps a cache of everything it has
   read. **Compact (Q8)** stores that cache in about half the space.
@@ -197,7 +238,16 @@ run:
   processor, or not at all. Where Filescape uses the graphics chip or card too, there is one
   answer.
 - If the Lab's **Speed** tab has measured the model on this computer, its newest result is shown,
-  with the context, the processor or graphics chip and the threads it ran with.
+  with the context, the processor or graphics chip and the threads it ran with. If it hasn't,
+  **Estimate, not measured** gives a range of how fast it would write: scaled from another model
+  the Lab measured here, or else from the memory speed. On a graphics chip there's no estimate
+  until something has been measured.
+- When Filescape can't run the model, or it's too big for this computer, **On this computer
+  instead** lists up to three models you already have that Filescape can run and that fit, the
+  same family first. **Open** goes to that model's **Will it run?**. Fitting in memory says nothing
+  about how well a model answers. Below it, **Ready-made builds Filescape can download** lists
+  models from [Get a model](ask-ai.md#getting-a-model) that would fit; **Get…** shows one's details
+  in Ask AI first.
 - The bar shows the model itself, the cache and working space, against the memory available.
 - **At other context lengths** lists the same for each length, and **Smaller versions of this
   model** what a compressed version would need, such as Q4_K_M.
@@ -400,6 +450,16 @@ already-shrunk model is allowed with a warning: it loses more than shrinking the
 llama.cpp does the work in a separate copy of Filescape, so a model it can't handle can't take the
 app down with it.
 
+Before it starts, the window checks the computer: whether the drive has room for the new file
+(it won't start without it, and warns when the drive would be nearly full afterwards), and how much
+memory shrinking needs at once against what's free now. That figure comes from the model's largest
+tensor, because llama.cpp works on one tensor at a time and reads the original straight from disk.
+Short memory only warns: the computer may slow down, but the result is the same.
+
+While it runs, Filescape keeps a note of the job, so if Filescape quits or the computer restarts
+half way, the Lab's [Workshop](model-lab.md#the-model-workshop) page lists it with **Discard**
+(removes the unfinished file) and **Start again**.
+
 Before the new file is named, Filescape reopens it and checks it: it must read as a model, say the
 precision you chose, hold every part (tensor) of the original with the same shape, and be long
 enough for all of them. If any check fails, the new file isn't kept and the window says which.
@@ -411,6 +471,11 @@ normalisation weights, stay precise on purpose). **Compare with the original** o
 model's page to compare every tensor; **Show in Files** shows the new file. The checks say the file
 is complete and well formed, not how well it writes: try it in Ask AI or on the Lab's **Compare**
 page for that.
+
+Filescape also writes the new file's history beside it, as `name.gguf.lineage.json`: that it was
+shrunk, from which model, to which size, and the sizes and bits per weight before and after. The
+new model's page shows it under **Where it came from**, and a copy made from that copy keeps the
+earlier steps too.
 
 ## On the command line
 

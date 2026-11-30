@@ -22,6 +22,9 @@ pub struct Hardware {
     pub cpu_features: Vec<&'static str>,
     /// Where Filescape's own runtime (llama.cpp) can run a model, as it lists them.
     pub runtime: Vec<Device>,
+    /// How fast main memory copies, in bytes a second, from a short test (None when not
+    /// measured). Writing speed on the processor is limited mostly by this.
+    pub bandwidth: Option<f64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -43,6 +46,8 @@ pub struct Device {
     pub total: u64,
     pub free: u64,
     pub gpu: bool,
+    /// A graphics chip built into the processor, sharing main memory.
+    pub integrated: bool,
 }
 
 impl Hardware {
@@ -54,10 +59,26 @@ impl Hardware {
         } else {
             // The card's memory as its driver tool reports it, or else as Vulkan does (Intel and
             // AMD cards on Windows, which have no such tool).
+            if self.shared_graphics().is_some() {
+                // Integrated graphics take their memory from main memory: never more than a
+                // model could have there anyway.
+                let v = self.runtime.iter().filter(|d| d.gpu).map(|d| d.total).max().unwrap_or(0);
+                return v.min(self.usable_ram());
+            }
             let found = self.gpus.iter().map(|g| g.vram).max().unwrap_or(0);
             let v = if found > 0 { found } else { self.runtime.iter().filter(|d| d.gpu).map(|d| d.total).max().unwrap_or(0) };
             v.saturating_sub(v / 10).saturating_sub(300 << 20)
         }
+    }
+
+    /// Graphics that share main memory on a PC (Intel or AMD integrated graphics): no
+    /// separate card was found, and every graphics chip llama.cpp lists is integrated.
+    pub fn shared_graphics(&self) -> Option<&Device> {
+        if self.unified || !self.gpus.is_empty() {
+            return None;
+        }
+        let gpus: Vec<&Device> = self.runtime.iter().filter(|d| d.gpu).collect();
+        (!gpus.is_empty() && gpus.iter().all(|d| d.integrated)).then(|| gpus[0])
     }
 
     /// Main memory a model can use, leaving room for the system and other apps.
@@ -106,7 +127,69 @@ pub fn detect() -> Hardware {
         threads: std::thread::available_parallelism().map_or(1, |n| n.get()),
         cpu_features: cpu_features(),
         runtime,
+        bandwidth: memory_bandwidth(),
     }
+}
+
+/// How fast this computer copies memory, in bytes a second: the best of a few copies of a
+/// 64 MB buffer, about a tenth of a second in all. One thread copying is slower than llama.cpp
+/// reading with every thread, so this is a floor rather than the peak.
+pub fn memory_bandwidth() -> Option<f64> {
+    const SIZE: usize = 64 << 20;
+    let src = vec![1u8; SIZE];
+    let mut dst = vec![0u8; SIZE];
+    let mut best = f64::MAX;
+    for _ in 0..4 {
+        let t = std::time::Instant::now();
+        dst.copy_from_slice(&src);
+        std::hint::black_box(&dst);
+        best = best.min(t.elapsed().as_secs_f64());
+    }
+    // A copy reads and writes every byte.
+    (best > 0.0 && best < 10.0).then(|| 2.0 * SIZE as f64 / best)
+}
+
+/// How a writing-speed estimate was made.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SpeedBasis {
+    /// Scaled from what the Lab measured for another model on this computer.
+    Measured { model: String },
+    /// From the memory speed test alone.
+    Bandwidth { bytes_per_sec: f64 },
+}
+
+/// Tokens a second a model would likely write here: a range, never a promise.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpeedEstimate {
+    pub low: f32,
+    pub high: f32,
+    pub basis: SpeedBasis,
+}
+
+/// Writing a token reads every weight once, so writing speed is about memory speed divided by
+/// the weights' size. `results` are the Lab's measurements (newest first); a measurement of
+/// another model on the same kind of chip (`gpu`) is scaled to this one's size, which is far
+/// better than the memory test. On a graphics chip there's no estimate without a measurement.
+pub fn estimate_speed(weights: u64, gpu: bool, bandwidth: Option<f64>, results: &[crate::lab::BenchResult]) -> Option<SpeedEstimate> {
+    if weights == 0 {
+        return None;
+    }
+    let measured = results.iter().filter(|r| r.gpu == gpu && r.write_speed > 0.0).find_map(|r| {
+        let size = std::fs::metadata(&r.path).ok()?.len();
+        (size > 0).then(|| (r.write_speed as f64 * size as f64, r.model.clone()))
+    });
+    if let Some((rate, model)) = measured {
+        let t = rate / weights as f64;
+        return Some(SpeedEstimate { low: (t * 0.8) as f32, high: (t * 1.2) as f32, basis: SpeedBasis::Measured { model } });
+    }
+    if gpu {
+        return None;
+    }
+    // llama.cpp reads with every thread, typically somewhere between one and two of these
+    // single-threaded copies' speed.
+    let bw = bandwidth?;
+    let t = bw / weights as f64;
+    Some(SpeedEstimate { low: (t * 0.6) as f32, high: (t * 1.6) as f32, basis: SpeedBasis::Bandwidth { bytes_per_sec: bw } })
 }
 
 /// The name of what Filescape's runtime runs a model on: the graphics chip when `gpu`, else the
@@ -126,6 +209,7 @@ fn runtime_devices() -> Vec<Device> {
         .into_iter()
         .map(|d| Device {
             gpu: matches!(d.device_type, llama_cpp_2::LlamaBackendDeviceType::Gpu | llama_cpp_2::LlamaBackendDeviceType::IntegratedGpu),
+            integrated: matches!(d.device_type, llama_cpp_2::LlamaBackendDeviceType::IntegratedGpu),
             backend: d.backend,
             description: d.description,
             total: d.memory_total as u64,
@@ -283,7 +367,9 @@ pub fn verdict(n: &Need, hw: &Hardware, vram: u64) -> Verdict {
         return Verdict::Gpu;
     }
     let ram = hw.usable_ram();
-    if hw.unified {
+    // Shared memory can't be added to itself: a model that doesn't fit the graphics share
+    // doesn't fit main memory either, once both are counted.
+    if hw.unified || hw.shared_graphics().is_some() {
         return if total <= ram { Verdict::Cpu } else { Verdict::TooBig };
     }
     if vram > 0 && total <= vram + ram {
@@ -379,6 +465,51 @@ mod tests {
             assert!(fits_roughly(4 << 30, &pc));
             assert!(!fits_roughly(40 << 30, &pc));
         }
+    }
+
+    #[test]
+    fn integrated_graphics_share_main_memory() {
+        let n = Need { weights: 9 << 30, cache: 1 << 30, work: 1 << 28 };
+        let igpu = Device { backend: "Vulkan".into(), description: "Intel(R) Iris(R) Xe Graphics".into(), total: 8 << 30, free: 8 << 30, gpu: true, integrated: true };
+        let laptop = Hardware { ram: 16 << 30, gpus: vec![], unified: false, runtime: vec![igpu.clone()], ..Default::default() };
+        assert!(laptop.shared_graphics().is_some());
+        // 10 GB doesn't fit the 8 GB graphics share; it runs from main memory, never "split"
+        // across the same memory counted twice.
+        assert_eq!(verdict(&n, &laptop, laptop.usable_vram()), Verdict::Cpu);
+        let card = Hardware { gpus: vec![Gpu { name: "RTX".into(), vram: 8 << 30, vram_free: None }], ..laptop.clone() };
+        assert!(card.shared_graphics().is_none());
+    }
+
+    #[test]
+    fn speed_is_scaled_from_a_measurement() {
+        let dir = std::env::temp_dir().join(format!("filescape-fit-speed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("m.gguf");
+        std::fs::File::create(&p).unwrap().set_len(1 << 30).unwrap();
+        let r = crate::lab::BenchResult {
+            model: "small".into(),
+            path: p.clone(),
+            when: 0,
+            context: 2048,
+            gpu: false,
+            threads: 8,
+            read: 512,
+            write: 128,
+            runs: 3,
+            read_speed: 100.0,
+            write_speed: 20.0,
+            first_token: 1.0,
+            device: String::new(),
+        };
+        // Four times the size: about a quarter of the speed.
+        let e = estimate_speed(4 << 30, false, None, &[r]).unwrap();
+        assert!(e.low < 5.0 && e.high > 5.0, "{e:?}");
+        assert!(matches!(e.basis, SpeedBasis::Measured { .. }));
+        // No measurement on a graphics chip: no guess.
+        assert!(estimate_speed(4 << 30, true, Some(50e9), &[]).is_none());
+        let b = estimate_speed(5 << 30, false, Some(10e9), &[]).unwrap();
+        assert!(b.low < 2.0 && b.high > 2.0, "{b:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

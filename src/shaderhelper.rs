@@ -77,6 +77,10 @@ pub struct Draw {
     /// Lines over the object's surface, showing its mesh.
     #[serde(default)]
     pub wireframe: bool,
+    /// Without the shader, to compare: the picture it filters, or the reference object as it
+    /// is, unmoved and in clay.
+    #[serde(default)]
+    pub before: bool,
 }
 
 impl Draw {
@@ -85,7 +89,7 @@ impl Draw {
     pub const TIME: f32 = 2.0;
 
     pub fn new(view: View, width: u32, height: u32) -> Draw {
-        Draw { view, width, height, time: Draw::TIME, yaw: Draw::YAW, pitch: Draw::PITCH, zoom: 1.0, pan: [0.0; 2], shape: Default::default(), lighting: Default::default(), wireframe: false }
+        Draw { view, width, height, time: Draw::TIME, yaw: Draw::YAW, pitch: Draw::PITCH, zoom: 1.0, pan: [0.0; 2], shape: Default::default(), lighting: Default::default(), wireframe: false, before: false }
     }
 }
 
@@ -538,6 +542,14 @@ impl Program {
         let (mut w, mut h) = (d.width.clamp(16, MAX_SIDE), d.height.clamp(16, MAX_SIDE));
         // A tiny drawing first: a shader too slow for this chip is drawn smaller, or not at all.
         let d = if self.vertex.is_some() { Draw { view: View::Object, ..d } } else { d };
+        if d.before {
+            // Cheap, so never made smaller.
+            let px = match d.view {
+                View::Object => self.object(gpu, w, h, 16, d, &mut Vec::new())?,
+                View::Flat | View::Filter => before_picture(self.textures.first(), w, h),
+            };
+            return Ok((Answer { error: None, width: w, height: h, ms: 0.0, reference: Vec::new(), notes: Vec::new(), adapter: None, params: Vec::new() }, px));
+        }
         if self.probe_ms.is_none() {
             let mut reference = Vec::new();
             // Twice: the first drawing also pays for setting up.
@@ -734,7 +746,7 @@ impl Program {
                             (_, true) => (gpu.scene.picture_array.clone(), wgpu::TextureViewDimension::D2Array),
                             _ => (gpu.scene.picture.clone(), wgpu::TextureViewDimension::D2),
                         };
-                        let given = (vd == wgpu::TextureViewDimension::D2).then(|| self.textures.iter().find(|t| Some(t.name.as_str()) == g.name.as_deref())).flatten();
+                        let given = (vd == wgpu::TextureViewDimension::D2).then(|| self.textures.iter().find(|t| g.name.as_deref().is_some_and(|n| n == t.name || n.strip_suffix("_fst") == Some(t.name.as_str())))).flatten();
                         if let Some(t) = given {
                             // A picture the file names, sent with the shader.
                             // With smaller copies, so it doesn't shimmer where it's small.
@@ -861,15 +873,16 @@ impl Program {
     fn object(&self, gpu: &Gpu, w: u32, h: u32, wrap: u32, d: Draw, reference: &mut Vec<String>) -> Result<Vec<u8>, String> {
         let dev = &gpu.device;
         let sc = &gpu.scene;
-        let direct = self.direct();
+        // Before the shader: the object as it is, in clay.
+        let direct = self.direct() && !d.before;
         // The shader's own picture, to wrap onto the object.
         let pic = target(dev, wrap, wrap, 1, wgpu::TextureUsages::TEXTURE_BINDING);
-        if !direct {
+        if !direct && !d.before {
             self.flat(gpu, wrap, wrap, d.time, reference, Some(&pic))?;
         }
         let scope = dev.push_error_scope(wgpu::ErrorFilter::Validation);
         let cam = camera(d, w as f32 / h as f32);
-        let uniforms = sc.uniforms(&cam, !direct, d.lighting, [w, h]);
+        let uniforms = sc.uniforms(&cam, !direct && !d.before, d.before, d.lighting, [w, h]);
         let ubuf = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck_f32(&uniforms), usage: wgpu::BufferUsages::UNIFORM });
         let pic_view = pic.create_view(&Default::default());
         let bg = dev.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1007,6 +1020,18 @@ impl Program {
 }
 
 const SAMPLES: u32 = 4;
+
+/// What a filter starts from: the picture it reads (the user's or the file's, or Filescape's
+/// reference picture), filling the frame as the shader's texture coordinates do. Rows top first.
+fn before_picture(given: Option<&Texture>, w: u32, h: u32) -> Vec<u8> {
+    let img = match given {
+        Some(t) => image::RgbaImage::from_raw(t.width, t.height, t.rgba.clone()),
+        None => image::RgbaImage::from_raw(512, 512, crate::shadergeom::reference_picture(512)),
+    };
+    let Some(img) = img else { return vec![0; (w * h * 4) as usize] };
+    let img = image::imageops::resize(&img, w, h, image::imageops::FilterType::Triangle);
+    image::imageops::flip_vertical(&img).into_raw()
+}
 
 thread_local! {
     /// How long the last drawing took on the graphics chip (not counting setting it up).
@@ -1542,7 +1567,8 @@ impl Scene {
     }
 
     /// The scene's uniforms: camera, then the lights (see shaderscene.wgsl).
-    fn uniforms(&self, cam: &Camera, textured: bool, lighting: Lighting, size: [u32; 2]) -> Vec<f32> {
+    /// `textured`: the shader's picture is wrapped on the object; `clay`: the object is in clay.
+    fn uniforms(&self, cam: &Camera, textured: bool, clay: bool, lighting: Lighting, size: [u32; 2]) -> Vec<f32> {
         let mut u: Vec<f32> = cam.view_proj.to_vec();
         u.extend_from_slice(&[cam.eye[0], cam.eye[1], cam.eye[2], 1.0]);
         // Key, fill and rim: a direction the light travels, and colour with strength. Then the
@@ -1593,7 +1619,7 @@ impl Scene {
         for c in [rig.sky, rig.bounce, rig.top, rig.bottom] {
             u.extend_from_slice(&[c[0], c[1], c[2], 1.0]);
         }
-        u.extend_from_slice(&[if textured { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0]);
+        u.extend_from_slice(&[if textured { 1.0 } else { 0.0 }, if clay { 1.0 } else { 0.0 }, 0.0, 0.0]);
         // For surfaces a vertex shader moved: back from the frame to the world.
         u.extend_from_slice(&inverse(&cam.view_proj));
         u.extend_from_slice(&[size[0] as f32, size[1] as f32, 0.0, 0.0]);
@@ -1626,6 +1652,18 @@ mod tests {
         let mut obj = vec![255, 0, 0, 128];
         assert!(!over_checker(&mut obj, 1, false));
         assert_eq!(obj[3], 255);
+    }
+
+    #[test]
+    fn what_a_filter_starts_from() {
+        // A 2 × 2 picture, red on its top row: stretched to fill the frame, bottom row first
+        // as the shader's own drawing comes back.
+        let t = Texture { name: "iChannel0".into(), width: 2, height: 2, rgba: [[255, 0, 0, 255], [255, 0, 0, 255], [0, 0, 255, 255], [0, 0, 255, 255]].concat() };
+        let px = before_picture(Some(&t), 8, 6);
+        assert_eq!(px.len(), 8 * 6 * 4);
+        assert_eq!(&px[..3], &[0, 0, 255], "first row is the picture's bottom");
+        assert_eq!(&px[px.len() - 4..px.len() - 1], &[255, 0, 0]);
+        assert_eq!(before_picture(None, 4, 4).len(), 64, "the reference picture when none is given");
     }
 
     #[test]
@@ -1721,8 +1759,15 @@ mod tests {
         let gpu = Gpu::open().unwrap();
         let lang = crate::shaderrun::prepare(&path, None).and_then(|r| r.source).map_or("glsl", |s| s.0);
         let mut p = Program::load(&gpu, lang, &src, a.map(|a| a.defaults).unwrap_or_default()).unwrap();
+        // SHADER_PICTURE=name=file: a picture of the user's own for a texture.
+        if let Some((n, f)) = std::env::var("SHADER_PICTURE").ok().as_deref().and_then(|s| s.split_once('=')) {
+            p.textures = crate::shaderrun::load_picture(n, std::path::Path::new(f)).into_iter().collect();
+        }
         for v in views {
-            let (a, px) = p.draw(&gpu, Draw::new(v, 480, 360)).unwrap();
+            // SHADER_BEFORE=1: what it starts from instead.
+            let before = std::env::var_os("SHADER_BEFORE").is_some();
+            let (a, px) = p.draw(&gpu, Draw { before, ..Draw::new(v, 480, 360) }).unwrap();
+            eprintln!("{v:?}: reference {:?}", a.reference);
             let o = std::path::Path::new(&out).join(format!("{}-{:?}.png", path.file_stem().unwrap().to_string_lossy(), v));
             image::RgbaImage::from_raw(a.width, a.height, px).unwrap().save(&o).unwrap();
             eprintln!("{} {:.0} ms reference {:?}", o.display(), a.ms, a.reference);

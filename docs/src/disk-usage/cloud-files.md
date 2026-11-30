@@ -7,6 +7,13 @@ until you open it. Such a file takes (almost) no space on your drive.
 Filescape tells these files apart, shows where each file's data is, and never downloads them
 unless you ask.
 
+## Finding your cloud storage
+
+The **Cloud** group in the file manager's sidebar lists every cloud service Filescape finds on
+this computer, and **This PC** / **Computer** shows them below the drives. Click one to open
+it. iCloud Drive opens at the folder Finder shows. Opening one lists its folders the same way
+Finder or Explorer does: nothing is downloaded.
+
 ## What Filescape shows
 
 With the **Size** menu above the map on **On disk** (the default), online-only files count as

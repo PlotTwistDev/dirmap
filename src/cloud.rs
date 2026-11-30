@@ -165,6 +165,74 @@ pub fn roots_below<'a>(roots: &'a [Root], path: &Path) -> Vec<&'a Root> {
     roots.iter().filter(|r| { let n = norm(&r.path); n != p && inside(&n, &p) }).collect()
 }
 
+/// A cloud folder as the sidebar shows it: a name people know, the folder to open, and the
+/// account (or folder name) that tells two of the same service apart.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Place {
+    pub name: String,
+    pub path: PathBuf,
+    pub provider: Provider,
+    pub kind: Kind,
+    /// The account or folder the service calls it, when there's more to say than its name.
+    pub account: Option<String>,
+}
+
+/// The account a cloud folder belongs to, from its folder name: "GoogleDrive-me@example.com"
+/// gives "me@example.com", "OneDrive - Contoso" gives "Contoso", GNOME's
+/// "google-drive:host=example.com,user=me" gives "me@example.com".
+fn account_of(folder: &str) -> Option<String> {
+    let f = folder.trim();
+    if let Some(rest) = f.split_once(':').map(|(_, r)| r).filter(|r| r.contains('=')) {
+        let get = |k: &str| rest.split(',').find_map(|kv| kv.strip_prefix(k)?.strip_prefix('=')).map(str::to_string);
+        return match (get("user"), get("host")) {
+            (Some(u), Some(h)) if !u.contains('@') => Some(format!("{u}@{h}")),
+            (Some(u), _) => Some(u),
+            (None, h) => h,
+        };
+    }
+    let rest = f.split_once(" - ").or_else(|| f.split_once('-')).map(|(_, r)| r.trim())?;
+    // macOS names folders "<Service>-<account>"; "Box-Box" and "OneDrive-Personal" add nothing.
+    let rest = rest.strip_prefix("SharedLibraries-").unwrap_or(rest);
+    (!rest.is_empty() && !matches!(rest, "Box" | "Personal")).then(|| rest.to_string())
+}
+
+/// The cloud folders to list in the sidebar, from `roots`, named by service. iCloud Drive
+/// opens at the folder Finder shows (com~apple~CloudDocs) rather than every app's container.
+/// Nothing inside a cloud folder is read, only whether that one folder exists.
+pub fn places(roots: &[Root]) -> Vec<Place> {
+    let mut out: Vec<Place> = roots
+        .iter()
+        .map(|r| {
+            let folder = r.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let mut path = r.path.clone();
+            if r.provider == Provider::ICloud && folder == "Mobile Documents" {
+                let docs = r.path.join("com~apple~CloudDocs");
+                if docs.is_dir() {
+                    path = docs;
+                }
+            }
+            let account = if r.provider == Provider::ICloud { None } else { account_of(&folder) };
+            let name = match r.provider {
+                Provider::Other if !folder.is_empty() => folder.split('-').next().unwrap_or(&folder).to_string(),
+                p => p.name().to_string(),
+            };
+            Place { name, path, provider: r.provider, kind: r.kind, account }
+        })
+        .collect();
+    // Two of the same name: tell them apart by account, or else by folder name.
+    let names: Vec<String> = out.iter().map(|p| p.name.clone()).collect();
+    for (i, p) in out.iter_mut().enumerate() {
+        if names.iter().filter(|n| **n == names[i]).count() > 1 {
+            let extra = p.account.clone().or_else(|| p.path.file_name().map(|n| n.to_string_lossy().into_owned()));
+            if let Some(extra) = extra.filter(|e| *e != p.name) {
+                p.name = format!("{} ({extra})", p.name);
+            }
+        }
+    }
+    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out
+}
+
 static CACHE: Mutex<Option<Arc<Vec<Root>>>> = Mutex::new(None);
 
 /// The cloud folders on this computer, found once and then remembered. Blocks the first time
@@ -181,6 +249,22 @@ pub fn roots() -> Arc<Vec<Root>> {
 /// What's known so far, without waiting: empty until detection has run.
 pub fn known() -> Arc<Vec<Root>> {
     CACHE.lock().unwrap().clone().unwrap_or_default()
+}
+
+/// [`places`] for what's known so far, worked out again only when detection runs again.
+pub fn known_places() -> Arc<Vec<Place>> {
+    static LAST: Mutex<Option<(usize, Arc<Vec<Place>>)>> = Mutex::new(None);
+    let roots = known();
+    let key = Arc::as_ptr(&roots) as usize;
+    let mut last = LAST.lock().unwrap();
+    if let Some((k, v)) = last.as_ref()
+        && *k == key
+    {
+        return v.clone();
+    }
+    let v = Arc::new(places(&roots));
+    *last = Some((key, v.clone()));
+    v
 }
 
 /// Find the cloud folders in the background, and again later if `again` (a drive was mounted).
@@ -528,6 +612,38 @@ gvfsd-fuse /run/user/1000/gvfs fuse.gvfsd-fuse rw 0 0
         let got: Vec<(&str, Provider)> = m.iter().map(|r| (r.path.to_str().unwrap(), r.provider)).collect();
         assert_eq!(got, vec![("/home/rich/GDrive", Provider::Rclone), ("/home/rich/pCloudDrive", Provider::PCloud), ("/mnt/my cloud", Provider::Nextcloud)]);
         assert!(m.iter().all(|r| r.kind == Kind::Mount));
+    }
+
+    #[test]
+    fn names_sidebar_places_by_service_and_account() {
+        let r = |p: &str, provider| Root { path: PathBuf::from(p), provider, kind: Kind::OnDemand };
+        let roots = vec![
+            r("/Users/a/Library/CloudStorage/GoogleDrive-me@example.com", Provider::GoogleDrive),
+            r("/Users/a/Library/CloudStorage/GoogleDrive-work@example.org", Provider::GoogleDrive),
+            r("/Users/a/Library/CloudStorage/OneDrive-Personal", Provider::OneDrive),
+            r("/Users/a/Library/CloudStorage/Box-Box", Provider::Box),
+            r("/Users/a/Library/CloudStorage/Dropbox", Provider::Dropbox),
+            r("/Users/a/Library/CloudStorage/Acme-Files", Provider::Other),
+            r("/Users/a/Library/Mobile Documents", Provider::ICloud),
+        ];
+        let got: Vec<(String, Option<String>)> = places(&roots).into_iter().map(|p| (p.name, p.account)).collect();
+        let s = |x: &str| x.to_string();
+        assert_eq!(
+            got,
+            vec![
+                (s("Acme"), Some(s("Files"))),
+                (s("Box"), None),
+                (s("Dropbox"), None),
+                (s("Google Drive (me@example.com)"), Some(s("me@example.com"))),
+                (s("Google Drive (work@example.org)"), Some(s("work@example.org"))),
+                (s("iCloud Drive"), None),
+                (s("OneDrive"), None),
+            ]
+        );
+        assert_eq!(account_of("OneDrive - Contoso").as_deref(), Some("Contoso"));
+        assert_eq!(account_of("OneDrive-SharedLibraries-Contoso").as_deref(), Some("Contoso"));
+        assert_eq!(account_of("google-drive:host=example.com,user=me").as_deref(), Some("me@example.com"));
+        assert_eq!(account_of("Dropbox"), None);
     }
 
     #[test]

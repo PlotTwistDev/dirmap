@@ -97,6 +97,8 @@ pub(super) enum Act {
     ShowFiles,
     ShowAnalysis,
     Shrink,
+    /// Ask AI's "Get a model" screen, for a model Filescape can't run or shrink.
+    ReadyMade,
     Trash,
 }
 
@@ -313,7 +315,7 @@ impl App {
                     .wrap(),
                 );
                 ui.add_space(10.0);
-                if kit::button(ui, kit::Kind::Primary, Some(Icon::Chat), "Get a small model to try").on_hover_text("Ask AI can download a small, free model (you see what and how big first)").clicked() {
+                if kit::button(ui, kit::Kind::Primary, Some(Icon::Chat), "Get a model to try").on_hover_text("Ask AI can download a free model in a size that suits this computer (you see what and how big first)").clicked() {
                     self.ask.open = true;
                     self.ask.offer_starter();
                 }
@@ -746,6 +748,14 @@ impl App {
             if m.runnable() && kit::button(ui, kit::Kind::Ghost, Some(Icon::Layers), "Optimise size…").on_hover_text("Make a smaller copy at a lower precision (quantise). The original is kept. Professional.").clicked() {
                 act = Some(Act::Shrink);
             }
+            if !m.runnable()
+                && modelkind::chats(m)
+                && kit::button(ui, kit::Kind::Ghost, Some(Icon::Layers), "Get a ready-made build…")
+                    .on_hover_text("Filescape can't run or shrink this format. See models Filescape has tried that run here; this one stays as it is.")
+                    .clicked()
+            {
+                act = Some(Act::ReadyMade);
+            }
             if kit::button(ui, kit::Kind::Ghost, Some(Icon::Trash), if cfg!(windows) { "Move to Recycle Bin…" } else { "Move to Trash…" }).on_hover_text("Remove this model. You see everything it removes first.").clicked() {
                 act = Some(Act::Trash);
             }
@@ -849,6 +859,16 @@ impl App {
                 }
             }
             Act::Shrink => self.ask_shrink(m),
+            Act::ReadyMade => {
+                self.ask.open = true;
+                self.ask.lab = false;
+                self.models.storage.open = false;
+                let family = modelkind::family_key(m);
+                match crate::catalogue::CATALOGUE.iter().find(|e| e.family == family) {
+                    Some(e) => self.ask.offer_entry(e.file.file),
+                    None => self.ask.offer_starter(),
+                }
+            }
             Act::Trash => self.ask_remove_model(m),
         }
     }
@@ -948,6 +968,12 @@ fn why_not_runnable(m: &Model) -> String {
     }
     if m.files.iter().any(|f| f.not_local) {
         return "Some of its files are only in the cloud. Download them to run it.".into();
+    }
+    if m.info.unknown_types {
+        return "It uses a number type Filescape's llama.cpp doesn't know, such as the I2_S of Microsoft's bitnet.cpp, so it needs the app it was made for. A GGUF build in a standard type (TQ1_0, TQ2_0, Q4_K_M...) would run here.".into();
+    }
+    if let Some(q) = m.info.quant.as_deref().filter(|q| m.format == Format::Safetensors && !q.starts_with('F') && !q.starts_with("BF")) {
+        return format!("Filescape runs GGUF models. This one is {q} in safetensors format: it can be inspected here, and runs in the software made for it. A GGUF build of the same model would run here.");
     }
     match m.format {
         Format::Gguf => "Filescape can't run this file.".into(),

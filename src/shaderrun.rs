@@ -871,21 +871,20 @@ pub fn start(path: &Path, views: Vec<View>) {
 /// The pictures for a shader's textures, read and made small enough to send (missing or
 /// unreadable ones are left out, and get the reference picture).
 pub fn load_textures(ready: &Ready) -> Vec<crate::shaderhelper::Texture> {
+    ready.textures.iter().filter_map(|(name, file)| load_picture(name, file)).collect()
+}
+
+/// The picture `file` for the texture `name`, made smaller if it's large. Pictures over
+/// 64 MB, and files that aren't pictures, aren't read.
+pub fn load_picture(name: &str, file: &Path) -> Option<crate::shaderhelper::Texture> {
     let side = crate::shaderhelper::TEXTURE_SIDE;
-    ready
-        .textures
-        .iter()
-        .filter_map(|(name, file)| {
-            // Pictures over 64 MB aren't read.
-            if std::fs::metadata(file).ok()?.len() > 64 << 20 {
-                return None;
-            }
-            let img = image::ImageReader::open(file).ok()?.with_guessed_format().ok()?.decode().ok()?;
-            let img = if img.width().max(img.height()) > side { img.resize(side, side, image::imageops::FilterType::Triangle) } else { img };
-            let rgba = img.to_rgba8();
-            Some(crate::shaderhelper::Texture { name: name.clone(), width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw() })
-        })
-        .collect()
+    if std::fs::metadata(file).ok()?.len() > 64 << 20 {
+        return None;
+    }
+    let img = image::ImageReader::open(file).ok()?.with_guessed_format().ok()?.decode().ok()?;
+    let img = if img.width().max(img.height()) > side { img.resize(side, side, image::imageops::FilterType::Triangle) } else { img };
+    let rgba = img.to_rgba8();
+    Some(crate::shaderhelper::Texture { name: name.to_string(), width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw() })
 }
 
 fn draw_now(path: &Path, views: &[View]) -> Result<(), String> {

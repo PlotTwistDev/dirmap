@@ -40,6 +40,7 @@ click it for details.
 | **Quick access** | Home, Desktop, Documents, Downloads, Pictures, Music and Videos (and Applications on a Mac). These are your real folders, including ones that have been moved, such as Documents on OneDrive. |
 | **Favourites** | Folders you've bookmarked, in as many groups as you like. See [Favourites](#favourites). |
 | **Drives** | **This PC** (Windows) or **Computer** (Linux and macOS), then each local drive or mounted volume, and any phone or camera plugged in. Each drive has a bar showing how full it is, red when over 90%. Hover for its details. See [Drive details](#drive-details). |
+| **Cloud** | Each cloud storage service Filescape finds on this computer (iCloud Drive, Google Drive, OneDrive, Dropbox, Box and others), by name. Two accounts with the same service show their account names. Hover one for its account, how it keeps files here and where its folder is. Filescape only looks for these folders and never reads inside them to find them. See [Cloud files](../disk-usage/cloud-files.md). Cloud storage also appears under the drives in **This PC** / **Computer**. |
 | **Linux** | Windows only, when WSL is installed: each Linux distribution, as in Explorer (`\\wsl.localhost\Ubuntu`). Opening one starts it if it isn't running. |
 | **Network & Remote** | Network drives and shares, saved servers, and **Connect to Server…**. See [Network & Remote](#network--remote). |
 | **Saved searches** | Searches you've kept with **☆**. Click one to run it again. See [Searching subfolders](#searching-subfolders). |
@@ -516,7 +517,7 @@ to make it wider.
 
 Select a folder and the preview pane shows what is inside it as a tree, up to three levels deep
 when they fit (one level on network shares, servers, mounted cloud drives and inside archives).
-With nothing selected, it shows the tree of the folder you are in.
+With nothing selected, it shows an overview of the folder you are in (see below).
 
 - Click a folder's name to go straight there in the pane you are working in. The path bar and
   **Back** follow, so **Back** returns to where you were.
@@ -559,6 +560,39 @@ Folders are read a level at a time as they come into view, only their names and 
 the files' contents, so nothing is downloaded from the cloud and selecting a folder never starts a
 scan of everything below it. Folders you looked at recently show again at once.
 
+#### The current folder's overview
+
+With nothing selected, the preview pane gives an overview of the folder you are in:
+
+- **Size**, **On disk**, **Files** and **Folders**: the totals of this folder and everything
+  below it, with how many hidden items are directly inside and its largest file and folder (click
+  either to go to it). The line under them says where the figures come from: the current
+  analysis, or when they were added up here. **≥** and **≈** mean the same as on the tree's total.
+- **Types**: a bar and a list of the kinds of file in the folder (images, video, documents,
+  archives…), how much space each takes and how many files it has. Click a kind, on the bar or in
+  the list, to list only its files under **Largest items**; click it again, or the **×** beside
+  *Only…*, to show every kind again. Nothing is hidden from the file list.
+- **Largest items**: the five largest files anywhere below and folders directly inside (choose
+  **Files**, **Folders** or **Both**); **Show more** lists more. Click a file to select it in its
+  folder, a folder to go there, or right-click for the usual menu.
+- **Worth a look**: files that are often no longer needed, each with how many and how much.
+  *Unfinished downloads* (.crdownload, .part, .tmp…), *Installers* (.dmg, .pkg, .msi, setup
+  programs…), *Likely copies* (such as "report (1).pdf" next to a "report.pdf" of the same size;
+  the contents aren't compared), *Unpacked archives* (a .zip next to a folder of the same name),
+  *Large and unchanged for a year* (over 100 MB) and *Empty folders*. Click one to list its files
+  under it, then click a file to select it in its folder, where you can decide what to do with it.
+  Nothing is moved or deleted from the overview.
+- **Last changed**: how much of the folder changed in the last month, 1 to 6 months ago, 6 to 12
+  months ago, 1 to 3 years ago and longer. Click an age to list its largest files.
+- **Folders**: the folder tree described above.
+- **Shortcuts**: **Open in Storage Analysis**, **Find Duplicates** (in Storage Analysis),
+  **Compare Folders** (with the other pane's folder) and **Ask AI**.
+
+Click a section's heading to fold it away; Filescape remembers which are folded. The overview only
+reads: nothing in it moves, changes or deletes a file. **↻** at the top reads the folder and adds it
+up again. The figures come from the same adding up as the tree's sizes, so on network shares and
+mounted cloud drives they appear after you click **Calculate sizes**.
+
 ### Previous and next file
 
 Quick Look and the preview pane (here and in Storage Analysis) have **◀** and **▶** at the top, with
@@ -595,9 +629,16 @@ last, and **Shuffle** plays the files in a random order. The loop button plays t
 and over.
 
 With several items selected, the top of the pane counts them: how many files and folders, their
-total size, and a line for each kind (**JPG image**, **ZIP archive**, **SH source**…) with how
-many there are and their size. Click a kind to preview one of those items, and click it again for
-the next. The selection stays as it is.
+**Size** (with everything inside the selected folders), the space they take **On disk**, and
+**Frees up to**: about what deleting them would give back. Only data on this computer counts, so
+files that are only in the cloud add nothing, and a file with other hard links frees nothing
+until every link is gone. Folders are added up as for the [folder overview](#the-current-folders-overview);
+until they are, the figures read **≥** and say how many folders are still to come. Under them
+are **Copy**, **Ask AI** and **Move to Trash** (**Recycle Bin** on Windows), and **⋯** for
+**Copy paths**, copying or moving to the other pane and **Analyse**. Then comes a line for each
+kind (**JPG image**, **ZIP archive**, **SH source**…) with how many there are and their size.
+Click a kind to preview one of those items, and click it again for the next. The selection stays
+as it is.
 
 | Kind | What you see |
 |---|---|
@@ -607,7 +648,7 @@ the next. The selection stays as it is.
 | Camera RAW | CR2, CR3, NEF, ARW, DNG, RAF, ORF, RW2, PEF, SRW and other RAW photos: the JPEG preview the camera stored in the file, turned the way the camera was held, and in the details the camera, lens, exposure and when it was taken. The RAW data itself isn't developed. |
 | Drawings | SVG and SVGZ, drawn sharp at any zoom. **Source** shows the markup. Only what's in the file is drawn: pictures it links to elsewhere are left out. |
 | Text | Text and source files, the first 256 KB, in UTF-8 or UTF-16 (as PowerShell and many Windows tools write). Code is shown in syntax colours, for about 200 languages and file types (Rust, Python, JavaScript, C and C++, shell scripts, JSON, YAML, Dockerfiles…), and the details name the language. |
-| Shaders | Shader source (GLSL and its `.vert`, `.frag`, `.comp` and other stage files, WGSL, HLSL, Cg, Metal, OSL, MDL, Core Image kernels, Godot, Unity, Unreal, OBS effects, ISF and Pixar's `.glslfx`) opens on a **Shader** tab, with **Source** beside it in syntax colours. **Shader** says which language and stage it is, whether it could run on its own (or needs a mesh, pictures to filter, its app or files that aren't there), the parameters it takes with what well-known names mean (`iTime`, `u_resolution`), the textures and files it includes (and whether they were found next to it), names it uses but doesn't declare, its entry points and functions, and what it probably does. Anything worked out from names rather than read from the file says so. Names shared with other kinds of file (`.fs` is also F#, `.shader` is also a SceneKit snippet, `.mdl` also a speech model) are only treated as shaders when their contents agree. Compiled shaders (SPIR-V `.spv`, Metal libraries `.metallib`, DirectX `.cso`, `.dxil` and `.dxbc`) show what their header says: kind, version, stages and function names. Map tiles big enough show the language and stage (`GLSL · Fragment`). The **Overview** tab ends with **Diagnostics**: GLSL, WGSL and SPIR-V are checked with the same compiler Filescape draws with, and problems point at the line of your file (or the file it includes) where they are. GLSL and WGSL fragment and vertex shaders that can run on their own show **Render Shader**; nothing runs until you click it. They're drawn in a separate helper process with limits on size and time (a shader that's slow on your graphics chip is drawn smaller, or not at all), as a flat picture (**2D**), as a filter on a reference picture, or wrapped onto a shader ball under studio lights (**3D**), on the **Rendered** tab. Inputs the shader's app would supply get reference values (time 2 s, the picture's size, mid-level audio, a reference picture, sky and noise for its textures), listed under **Adapted preview**, so a picture may differ from what its app shows. Once drawn, the **3D** view turns as you drag it (right-drag or Shift-drag moves it, the wheel zooms, double-click puts it back), and can show the shader on a sphere, bevelled cube, torus, plane, cylinder or head, lit as Studio, Outdoor, Neutral or High contrast; these stay as they are from file to file. Shaders that use the time have **Play** and a time slider, and only play when you press it. A drawn shader's own inputs get sliders and colour pickers (**Parameters**), and the picture follows as you change them; **Reset parameters** puts the file's values back. Vertex shaders move the reference object, shown in clay or with their own fragment stage, with matrices filled from the 3D view's camera by name. **Wireframe** shows the object's mesh, and see-through shaders are shown over a checkerboard. MaterialX documents (`.mtlx`) and USD text scenes (`.usda`) with a material open the same way, with a **Nodes** (or **Scene**) tab for their tree: **Render Shader** draws Filescape's physically based version of their surface (standard_surface, OpenPBR, UsdPreviewSurface, glTF PBR, unlit) with the pictures they name, and parts of a node graph it doesn't follow are drawn at the surface's default and listed under **Adapted preview**. Drawn pictures of the standard view are kept, and shown on the shader's map tile, until the shader or a file it includes changes; a tile has its own **Render Shader** button while you point at it. A graphics chip can still hang on a shader that loops for ever: the helper is stopped after a few seconds, but the chip's driver may need to recover. |
+| Shaders | Shader source (GLSL and its `.vert`, `.frag`, `.comp` and other stage files, WGSL, HLSL, Cg, Metal, OSL, MDL, Core Image kernels, Godot, Unity, Unreal, OBS effects, ISF and Pixar's `.glslfx`) opens on a **Shader** tab, with **Source** beside it in syntax colours. **Shader** says which language and stage it is, whether it could run on its own (or needs a mesh, pictures to filter, its app or files that aren't there), the parameters it takes with what well-known names mean (`iTime`, `u_resolution`), the textures and files it includes (and whether they were found next to it), names it uses but doesn't declare, its entry points and functions, and what it probably does. Anything worked out from names rather than read from the file says so. Names shared with other kinds of file (`.fs` is also F#, `.shader` is also a SceneKit snippet, `.mdl` also a speech model) are only treated as shaders when their contents agree. Compiled shaders (SPIR-V `.spv`, Metal libraries `.metallib`, DirectX `.cso`, `.dxil` and `.dxbc`) show what their header says: kind, version, stages and function names. Map tiles big enough show the language and stage (`GLSL · Fragment`). The **Overview** tab ends with **Diagnostics**: GLSL, WGSL and SPIR-V are checked with the same compiler Filescape draws with, and problems point at the line of your file (or the file it includes) where they are. GLSL and WGSL fragment and vertex shaders that can run on their own show **Render Shader**; nothing runs until you click it. They're drawn in a separate helper process with limits on size and time (a shader that's slow on your graphics chip is drawn smaller, or not at all), as a flat picture (**2D**), as a filter on a reference picture, or wrapped onto a shader ball under studio lights (**3D**), on the **Rendered** tab. Inputs the shader's app would supply get reference values (time 2 s, the picture's size, mid-level audio, a reference picture, sky and noise for its textures), listed under **Adapted preview**, so a picture may differ from what its app shows. Once drawn, the **3D** view turns as you drag it (right-drag or Shift-drag moves it, the wheel zooms, double-click puts it back), and can show the shader on a sphere, bevelled cube, torus, plane, cylinder or head, lit as Studio, Outdoor, Neutral or High contrast; these stay as they are from file to file. Shaders that use the time have **Play** and a time slider, and only play when you press it. A drawn shader's own inputs get sliders and colour pickers (**Parameters**), and the picture follows as you change them; **Reset parameters** puts the file's values back. **Pictures** lists the textures a drawn shader reads, and draws it with a picture of your own in place of the reference picture (or a material's own picture) until you put it back. **Before** shows what the shader starts from, the picture a filter reads or the object before a vertex shader moves it, to compare with after. Vertex shaders move the reference object, shown in clay or with their own fragment stage, with matrices filled from the 3D view's camera by name. **Wireframe** shows the object's mesh, and see-through shaders are shown over a checkerboard. MaterialX documents (`.mtlx`) and USD text scenes (`.usda`) with a material open the same way, with a **Nodes** (or **Scene**) tab for their tree: **Render Shader** draws Filescape's physically based version of their surface (standard_surface, OpenPBR, UsdPreviewSurface, glTF PBR, unlit) with the pictures they name, and parts of a node graph it doesn't follow are drawn at the surface's default and listed under **Adapted preview**. Drawn pictures of the standard view are kept, and shown on the shader's map tile, until the shader or a file it includes changes; a tile has its own **Render Shader** button while you point at it. A graphics chip can still hang on a shader that loops for ever: the helper is stopped after a few seconds, but the chip's driver may need to recover. |
 | Fonts | TrueType and OpenType fonts (.ttf, .otf and collections), and WOFF and WOFF2 web fonts (.woff, .woff2), unpacked first: the alphabet, numbers and sample sentences drawn in the font, with its family, style and number of glyphs. A font without Latin letters shows the characters it has. For a web font, the details give how small it's packed compared with the font itself. |
 | Videos | A frame from the video, made by the system (see below), with a play button: it plays right there, with its time and length beside the pause button; click the picture to pause. The filmstrip under it is where you jump about (a video without one gets a bar to drag instead). **Open** plays it in Quick Look on macOS or your usual player elsewhere. It stops when you move to another file. Under it, a filmstrip of frames from across the video: click one to play from there (where videos can play here). When a video's first frame is dull (black, or a fade or title card), the picture shown for it, in the pane and in Icons view, is the most interesting of a few frames from across it instead. |
 | Spreadsheets | Excel (.xlsx, .xlsm, .xlsb, .xls) and OpenDocument (.ods) workbooks: the cells of each sheet, with a switch between sheets, the first 500 rows and 40 columns. The values are those the file was last saved with: formulas aren't worked out and macros never run. |
@@ -868,15 +909,18 @@ separately). Copying an item into the folder it's already in never asks: the cop
 
 **Ctrl+Z** (**⌘Z** on a Mac) undoes the last change Filescape made: a copy, a move, a rename, a new
 folder or file, or **Move to Trash**. Press it again to undo the one before; Filescape remembers the
-last 30. After a change, the status bar also shows an **Undo** button beside its note, and the
-right-click menu of empty space in the list has **Undo**.
+last 30. It works wherever you are in the window (the file list, the sidebar, the map or the
+preview), except while you're typing in a box. After a change, the status bar also shows an
+**Undo** button beside its note, and the right-click menu of empty space in the list has **Undo**.
 
-- Undoing a copy or a new item sends it to the Recycle Bin or Trash, so nothing is lost.
+- Undoing a copy or a new item sends it to the Recycle Bin or Trash, so nothing is lost. A copy
+  you've changed since (a file saved, or something added to or removed from a copied folder) is
+  left where it is, and Filescape says so, so Undo never takes away later work.
 - Undoing a move or a rename puts the items back where they were.
 - Undoing **Move to Trash**, or a **Replace**, takes the items back out of the bin. If an item
   can't be found there (it was emptied, or the drive has no bin, as on a network share), Filescape
   says so and you can restore it yourself.
-- **Delete Permanently** can't be undone, which is why it asks first.
+- **Delete Permanently** can't be undone, which is why it asks first and says so.
 - If an item can't go to the Recycle Bin or Trash, Filescape says why and offers **Delete
   Permanently** instead.
 - A disk image (such as a `.sparsebundle` or `.dmg`) that's open as a drive can't be deleted until

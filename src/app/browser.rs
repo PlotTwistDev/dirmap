@@ -1383,8 +1383,6 @@ impl App {
             NextTab(bool),
             NewFolder,
             Paste(String),
-            Undo,
-            Redo,
             Find(String),
         }
         let layout = self.browser.layout();
@@ -1418,12 +1416,6 @@ impl App {
             }
             if i.consume_key(M::COMMAND | M::SHIFT, Key::N) {
                 return Some(Do::NewFolder);
-            }
-            if i.consume_key(M::COMMAND | M::SHIFT, Key::Z) || i.consume_key(M::COMMAND, Key::Y) {
-                return Some(Do::Redo);
-            }
-            if i.consume_key(M::COMMAND, Key::Z) {
-                return Some(Do::Undo);
             }
             let pasted = i.events.iter().find_map(|e| match e {
                 egui::Event::Paste(t) => Some(t.clone()),
@@ -1515,8 +1507,6 @@ impl App {
                 picks.switch_tab = Some(if fwd { (self.browser.active + 1) % n } else { (self.browser.active + n - 1) % n });
             }
             Do::NewFolder => picks.new_folder = true,
-            Do::Undo => self.undo_last(),
-            Do::Redo => self.redo_last(),
             Do::Paste(text) => {
                 let ours = self.browser.clip.as_ref().is_some_and(|c| text_of(&c.paths) == text.trim_end());
                 if ours || self.browser.clip.is_some() && text.trim().is_empty() {

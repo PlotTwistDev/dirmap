@@ -148,6 +148,8 @@ pub(super) struct FilesPrefs {
     pub remote_desk: super::remoteui::DeskSave,
     /// The preview pane's folder tree: sort, units and sizes.
     pub tree: super::ftree::TreePrefs,
+    /// The current folder's overview: folded sections, which largest items.
+    pub overview: super::overview::OverviewPrefs,
 }
 
 /// How a folder is shown: its view, sort and grouping.
@@ -230,6 +232,7 @@ impl Default for FilesPrefs {
             base_look: None,
             remote_desk: Default::default(),
             tree: Default::default(),
+            overview: Default::default(),
         }
     }
 }
@@ -1319,6 +1322,20 @@ impl App {
         } else if models {
             self.set_workspace(Workspace::Models);
         }
+        // Undo and Redo work wherever the pointer or focus is (the map, the sidebar, the
+        // preview), not only in a file list, except while typing.
+        if ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        let (redo, undo) = ctx.input_mut(|i| {
+            let redo = i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Z) || i.consume_key(egui::Modifiers::COMMAND, egui::Key::Y);
+            (redo, !redo && i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z))
+        });
+        if redo {
+            self.redo_last();
+        } else if undo {
+            self.undo_last();
+        }
     }
 
     /// Analyse `dir` without leaving the File Manager: the dock opens and shows the scan, and
@@ -2073,6 +2090,19 @@ impl App {
                 self.net_refresh();
             }
         });
+        let clouds = crate::cloud::known_places();
+        if !clouds.is_empty() {
+            side_section(ui, "fm-cloud", "Cloud", true, |ui| {
+                for c in clouds.iter() {
+                    let on = matches!(&here, Location::Dir(d) if d == &c.path);
+                    let resp = side_row(ui, "", &c.name, on, ROW_F).on_hover_text(cloud_place_tip(c));
+                    let pal = style::pal(ui);
+                    let at = Rect::from_center_size(pos2(resp.rect.left() + 17.0, resp.rect.center().y), vec2(14.0, 14.0));
+                    crate::kit::icons::paint(ui.painter(), at, crate::kit::icons::Icon::Cloud, if on { pal.accent } else { pal.weak });
+                    self.place_row(ui, &resp, &c.path, &mut picks);
+                }
+            });
+        }
         if !self.wsl.is_empty() {
             side_section(ui, "fm-linux", "Linux", true, |ui| {
                 for root in self.wsl.clone() {
@@ -2553,6 +2583,36 @@ impl App {
                     });
                 }
             });
+            let clouds = crate::cloud::known_places();
+            if !clouds.is_empty() {
+                ui.add_space(16.0);
+                ui.label(egui::RichText::new("Cloud storage").strong());
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
+                    for c in clouds.iter() {
+                        let (r, resp) = ui.allocate_exact_size(vec2(270.0, 52.0), Sense::click());
+                        let vis = ui.visuals();
+                        let bg = if resp.hovered() { vis.widgets.hovered.weak_bg_fill } else { vis.faint_bg_color };
+                        let p = ui.painter();
+                        p.rect_filled(r, 6.0, bg);
+                        crate::kit::icons::paint(p, Rect::from_center_size(pos2(r.left() + 23.0, r.center().y), vec2(22.0, 22.0)), crate::kit::icons::Icon::Cloud, vis.text_color());
+                        p.text(pos2(r.left() + 44.0, r.top() + 17.0), Align2::LEFT_CENTER, &c.name, FontId::proportional(14.0), vis.strong_text_color());
+                        let mut line = c.kind.describe().to_string();
+                        line[..1].make_ascii_uppercase();
+                        p.text(pos2(r.left() + 44.0, r.top() + 35.0), Align2::LEFT_CENTER, line, FontId::proportional(11.0), vis.weak_text_color());
+                        let resp = resp.on_hover_text(cloud_place_tip(c));
+                        if resp.clicked() {
+                            picks.go = Some(Location::Dir(c.path.clone()));
+                        }
+                        if resp.middle_clicked() {
+                            picks.new_tab = Some(Location::Dir(c.path.clone()));
+                        }
+                        let pinned = self.files.is_pinned(&c.path);
+                        resp.context_menu(|ui| place_menu(ui, &c.path, pinned, false, picks));
+                    }
+                });
+            }
         });
     }
 
@@ -3342,8 +3402,6 @@ impl App {
             Hidden,
             Act(FAction),
             NewFolder,
-            Undo,
-            Redo,
             OtherPane,
             Swap,
             Find(String),
@@ -3393,12 +3451,6 @@ impl App {
             }
             if i.consume_key(M::COMMAND, Key::U) {
                 return Some(Do::Swap);
-            }
-            if i.consume_key(M::COMMAND | M::SHIFT, Key::Z) || i.consume_key(M::COMMAND, Key::Y) {
-                return Some(Do::Redo);
-            }
-            if i.consume_key(M::COMMAND, Key::Z) {
-                return Some(Do::Undo);
             }
             if i.consume_key(M::ALT, Key::ArrowLeft) {
                 return Some(Do::Back);
@@ -3536,8 +3588,6 @@ impl App {
                 }
             }
             Do::Swap => self.files.swap_panes(),
-            Do::Undo => self.undo_last(),
-            Do::Redo => self.redo_last(),
             Do::Refresh => self.files.refresh(),
             Do::Hidden => self.files.prefs.show_hidden = !self.files.prefs.show_hidden,
             Do::NewFolder => {
@@ -4603,6 +4653,17 @@ fn drive_order(all: &[drives::Drive]) -> Vec<(&drives::Drive, bool)> {
 
 /// A sidebar line: icon and label, left-aligned. Where we are gets the selection tint and an
 /// accent bar at its left edge.
+/// A cloud folder's tooltip: service, account, how it keeps files here, and where it is.
+fn cloud_place_tip(c: &crate::cloud::Place) -> String {
+    let mut t = c.provider.name().to_string();
+    if let Some(a) = &c.account {
+        t.push_str(&format!(" · {a}"));
+    }
+    let mut how = c.kind.describe().to_string();
+    how[..1].make_ascii_uppercase();
+    format!("{t}\n{how} · {}", c.path.shown())
+}
+
 pub(super) fn side_row(ui: &mut egui::Ui, icon: &str, label: &str, on: bool, h: f32) -> egui::Response {
     side_row_sense(ui, icon, label, on, h, Sense::click())
 }

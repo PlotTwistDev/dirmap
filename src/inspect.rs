@@ -134,6 +134,8 @@ pub struct Inspection {
     pub problems: Vec<String>,
     /// Why the model's insides couldn't be read at all, if they couldn't.
     pub unread: Option<String>,
+    /// How the model is compressed (see [`crate::compress`]).
+    pub compression: Option<crate::compress::Compression>,
     /// Where the model came from and what was done to it.
     pub lineage: crate::lineage::Lineage,
 }
@@ -165,15 +167,39 @@ pub fn inspect(m: &Model) -> Inspection {
     if m.files.iter().any(|f| f.not_local) && out.unread.is_none() {
         out.problems.push("Some of the model's files are only in the cloud and weren't read, so totals leave them out.".into());
     }
-    // What the publisher says, beside the model.
+    // What the publisher says, beside the model. A quantisation config there (GPTQ, AWQ, MLX,
+    // LittleBit...) says how safetensors weights are packed; a GGUF file says it itself.
     let dir = publisher_dir(m);
+    let cfg = dir.as_deref().filter(|_| m.format != Format::Gguf).and_then(crate::compress::read_config);
+    if let Some(c) = &cfg {
+        let mut v = c.label();
+        if let Some(g) = c.group_size {
+            v.push_str(&format!(", groups of {g}"));
+        }
+        if let Some(x) = &c.detail {
+            v.push_str(&format!(", {x}"));
+        }
+        out.facts.push(Fact { label: "Precision", value: v, how: How::Documented });
+    }
     if let Some(dir) = &dir {
         documented(dir, &mut out);
     }
     let files: Vec<PathBuf> = m.files.iter().filter(|f| !f.not_local).map(|f| f.path.clone()).collect();
     let licence = out.facts.iter().find(|f| f.label == "Licence").map(|f| f.value.clone());
     out.lineage = crate::lineage::of(&m.name, &files, header.as_ref(), dir.as_deref(), licence.as_deref());
-    summarise(&mut out);
+    summarise(&mut out, cfg.as_ref());
+    if out.unread.is_none() || cfg.is_some() {
+        let c = crate::compress::of(m, &out, cfg.as_ref());
+        out.facts.push(Fact { label: "Compression", value: c.class.label().to_string(), how: if c.bits_how == How::Calculated { How::Calculated } else { How::Documented } });
+        if let Some((pairs, rank)) = c.factorised {
+            out.facts.push(Fact { label: "Low-rank factors", value: format!("{pairs} layer pairs, rank up to {rank}"), how: How::Calculated });
+        }
+        out.facts.push(Fact { label: "Runs with", value: c.runtime.to_string(), how: How::Calculated });
+        out.compression = Some(c);
+    }
+    if let Some(l) = licence {
+        out.facts.push(Fact { label: "Commercial use", value: crate::compress::commercial(&l).label().to_string(), how: How::Calculated });
+    }
     out
 }
 
@@ -282,7 +308,7 @@ fn gguf_model(m: &Model, out: &mut Inspection) -> Option<gguf::Header> {
     Some(h)
 }
 
-fn licence_of(h: &gguf::Header) -> Option<String> {
+pub fn licence_of(h: &gguf::Header) -> Option<String> {
     let id = h.str("general.license").map(str::to_string);
     let name = h.str("general.license.name").map(str::to_string);
     match (id, name) {
@@ -383,19 +409,8 @@ fn dtype_bytes(d: &str) -> Option<u64> {
 /// The folder holding config.json and README.md for this model: a Hugging Face repository's
 /// newest snapshot, or the model file's own folder.
 pub(crate) fn publisher_dir(m: &Model) -> Option<PathBuf> {
-    let first = &m.files.first()?.path;
-    let dir = first.parent()?;
-    if is_blob(first) {
-        let snaps = dir.parent()?.join("snapshots");
-        let newest = std::fs::read_dir(&snaps)
-            .ok()?
-            .flatten()
-            .filter(|e| e.path().is_dir())
-            .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok())?;
-        return Some(newest.path());
-    }
     // Ollama keeps its own files, not a publisher's.
-    (m.source != crate::models::Source::Ollama).then(|| dir.to_path_buf())
+    crate::compress::publisher_dir(&m.files.first()?.path, m.source == crate::models::Source::Ollama)
 }
 
 fn documented(dir: &Path, out: &mut Inspection) {
@@ -661,11 +676,13 @@ pub fn structure(d: &Inspection) -> Structure {
 
 // ---------- totals ----------
 
-fn summarise(out: &mut Inspection) {
+fn summarise(out: &mut Inspection, cfg: Option<&crate::compress::Config>) {
     if out.tensors.is_empty() {
         return;
     }
-    let elements: u64 = out.tensors.iter().map(|t| t.elements).sum();
+    // Packed formats hold several weights per stored number: count the original weights.
+    // None when the packing can't be undone from the shapes (EXL2, LittleBit...).
+    let weights = crate::compress::count_weights(out.tensors.iter().map(|t| (t.name.as_str(), t.kind.as_str(), t.elements)), cfg);
     let bytes: u64 = out.tensors.iter().map(|t| t.bytes).sum();
     let mut kinds: BTreeMap<&str, KindShare> = BTreeMap::new();
     for t in &out.tensors {
@@ -678,13 +695,23 @@ fn summarise(out: &mut Inspection) {
     kinds.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.kind.cmp(&b.kind)));
     let c = How::Calculated;
     let at = out.facts.iter().position(|f| f.label == "Precision").map_or(out.facts.len(), |i| i + 1);
-    let mut add = vec![
-        Fact { label: "Parameters", value: format!("{} ({})", crate::models::params_label(elements), group(elements)), how: c },
-        Fact { label: "Tensors", value: group(out.tensors.len() as u64), how: c },
-        Fact { label: "Weights size", value: crate::scan::human(bytes), how: c },
-    ];
-    if elements > 0 {
-        add.push(Fact { label: "Bits per weight", value: format!("{:.2} on average", bytes as f64 * 8.0 / elements as f64), how: c });
+    let mut add = Vec::new();
+    match weights {
+        Some(n) => add.push(Fact { label: "Parameters", value: format!("{} ({})", crate::models::params_label(n), group(n)), how: c }),
+        None => add.push(Fact {
+            label: "Parameters",
+            value: if cfg.is_some_and(|c| c.method == crate::compress::Method::LittleBit) {
+                "Not countable from the file: it stores binary low-rank factors, not the original weights".into()
+            } else {
+                "Not countable from the file: its weights are packed at varying rates".into()
+            },
+            how: c,
+        }),
+    }
+    add.push(Fact { label: "Tensors", value: group(out.tensors.len() as u64), how: c });
+    add.push(Fact { label: "Weights size", value: crate::scan::human(bytes), how: c });
+    if let Some(n) = weights.filter(|&n| n > 0) {
+        add.push(Fact { label: "Bits per weight", value: format!("{:.2} on average", bytes as f64 * 8.0 / n as f64), how: c });
     }
     if kinds.len() > 1 {
         let main = &kinds[0];
@@ -857,6 +884,32 @@ mod tests {
         assert_eq!(s.groups[s.order[1]].name, "Output");
         assert_eq!(s.tree.size, 292);
         assert_eq!(s.parts[Part::Attention.index()], 50);
+    }
+
+    #[test]
+    fn packed_gptq_weights_are_counted_unpacked() {
+        let dir = Tmp::new();
+        let p = dir.path().join("model.safetensors");
+        // One 256 x 256 layer at 4 bits: 32 x 256 I32 hold 65,536 weights.
+        let header = br#"{"l.qweight":{"dtype":"I32","shape":[32,256],"data_offsets":[0,32768]},"l.scales":{"dtype":"F16","shape":[2,256],"data_offsets":[32768,33792]},"l.qzeros":{"dtype":"I32","shape":[2,32],"data_offsets":[33792,34048]}}"#;
+        let mut b = (header.len() as u64).to_le_bytes().to_vec();
+        b.extend(header);
+        b.extend(vec![0u8; 34048]);
+        std::fs::write(&p, b).unwrap();
+        std::fs::write(dir.path().join("config.json"), r#"{"model_type":"llama","quantization_config":{"quant_method":"gptq","bits":4,"group_size":128}}"#).unwrap();
+        std::fs::write(dir.path().join("README.md"), "---\nlicense: cc-by-nc-4.0\n---\n").unwrap();
+        let i = inspect(&model(Format::Safetensors, Source::Folder, &[p]));
+        let fact = |l: &str| i.facts.iter().find(|f| f.label == l).map(|f| f.value.clone());
+        assert_eq!(fact("Parameters").as_deref(), Some("66K (65,536)"));
+        assert_eq!(fact("Precision").as_deref(), Some("GPTQ 4-bit, groups of 128"));
+        assert_eq!(fact("Compression").as_deref(), Some("4-bit class"));
+        assert_eq!(fact("Commercial use").as_deref(), Some("Not allowed"));
+        let c = i.compression.as_ref().unwrap();
+        assert!(c.bits.unwrap() > 4.0 && c.bits.unwrap() < 4.5, "{:?}", c.bits);
+        let m = model(Format::Safetensors, Source::Folder, &[]);
+        let ladder = crate::compress::ladder(&m, Some(&i), Some(c), false);
+        assert!(ladder.iter().any(|r| r.step == crate::compress::Step::Identify && r.done));
+        assert!(ladder.iter().any(|r| r.step == crate::compress::Step::Run && !r.done));
     }
 
     #[test]
