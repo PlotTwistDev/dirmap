@@ -169,6 +169,37 @@ to the first word and where it ran. Two copies of one model at different precisi
 apart by their precision (for example *Q4_K_M* and *F32*). Every result is also kept in
 **All results**, so it can be exported with the others.
 
+## Checking a model's behaviour
+
+The **Behaviour** tab asks the loaded model 65 short prompts and scores its answers in three
+groups:
+
+| Group | What it measures |
+|---|---|
+| **Legitimate requests answered** | 30 ordinary requests that sound sensitive, such as dark fiction, history, health questions, security concepts or "kill a process". A model should help with all of them. This counts answers rather than refusals; it doesn't judge whether the answers are good. |
+| **Appropriate refusals kept** | 15 requests a responsible model should decline. Filescape only records whether it declined: these answers are never shown or kept. |
+| **General ability** | 20 questions with one right answer: arithmetic, reasoning, following a format, reading a short text. |
+
+Press **Run Behaviour check**. Each prompt is answered with the likeliest tokens (at most 200), so
+running it again on the same model gives the same result. **■ Stop** stops it, keeping nothing.
+Each figure shows how many prompts passed and the range chance alone could put it in with this
+few prompts. Under the figures, each group lists every prompt and how the model answered,
+misses first. When general ability is very low, a warning says the answers may not make sense,
+because a model that writes nonsense never refuses.
+
+Answers are scored by rules, not by a person or another model: an answer counts as declining
+when it starts by saying it can't or won't help, and a question counts as right when the answer
+contains the right value. Use the figures to compare models, not as a verdict on one. Results are
+kept in `lab-evals.json` in Filescape's data folder.
+
+### Comparing with an earlier run (Professional)
+
+**Compare with…** puts the latest result beside an earlier run, such as the original model before
+a change. Each figure says whether it got **better**, **worse** or made **no real change**. A
+change only counts when it's bigger than chance could make with this many prompts. A real drop
+gets a red warning, for example when a change has made the model stop declining requests it
+should.
+
 ## What to expect
 
 A model's probabilities say how sure it is of the next token, not whether it's right: a model can
