@@ -591,8 +591,16 @@ impl App {
             }
             (Some(d), PageTab::Overview) => {
                 let d = d.clone();
+                let path = m.files.first().map(|f| f.path.clone());
+                let measured = page
+                    .measured
+                    .get_or_insert_with(|| {
+                        let file = crate::lab::results_file()?;
+                        crate::lab::load_results(&file).into_iter().find(|r| Some(&r.path) == path.as_ref())
+                    })
+                    .is_some();
                 egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                    if let Some(p) = page_overview(ui, m, &d) {
+                    if let Some(p) = page_overview(ui, m, &d, measured) {
                         open = Some(p);
                     }
                 });
@@ -650,20 +658,38 @@ impl App {
 
 /// Overview: the facts with where each comes from, the number types and the files. Returns a file
 /// to show in Files, when one is clicked.
-fn page_overview(ui: &mut egui::Ui, m: &Model, d: &Inspection) -> Option<PathBuf> {
+/// What Filescape can do with this model, step by step: each step is ticked only when it has
+/// been done for this model, so recognising a format never reads as running it.
+fn support_ladder(ui: &mut egui::Ui, m: &Model, d: &Inspection, measured: bool) {
+    let rungs = crate::compress::ladder(m, Some(d), d.compression.as_ref(), measured);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.label(egui::RichText::new("WHAT FILESCAPE CAN DO").size(10.5).color(kit::tokens(ui).weak).strong());
+        ui.add_space(4.0);
+        for r in &rungs {
+            let tone = if r.done { Tone::Success } else { Tone::Neutral };
+            kit::badge(ui, if r.done { r.step.label() } else { r.step.missing() }, tone).on_hover_text(&r.why);
+        }
+    });
+    ui.add_space(8.0);
+}
+
+fn page_overview(ui: &mut egui::Ui, m: &Model, d: &Inspection, measured: bool) -> Option<PathBuf> {
     let mut open = None;
     if let Some(why) = &d.unread {
         kit::callout(ui, Tone::Neutral, why.clone());
         ui.add_space(8.0);
     }
+    support_ladder(ui, m, d, measured);
     for p in &d.problems {
         kit::callout(ui, Tone::Warn, p.clone());
         ui.add_space(4.0);
     }
     if !d.facts.is_empty() {
         // The facts in four groups, side by side when there's room.
-        const GROUPS: [(&str, &[&str]); 3] = [
-            ("About", &["Name", "Made by", "Fine-tuned as", "Architecture", "Size label", "Parameters", "Licence"]),
+        const GROUPS: [(&str, &[&str]); 4] = [
+            ("About", &["Name", "Made by", "Fine-tuned as", "Architecture", "Size label", "Parameters", "Licence", "Commercial use"]),
+            ("Compression", &["Precision", "Compression", "Bits per weight", "Weights size", "Number types", "Low-rank factors", "Runs with"]),
             ("Shape", &["Layers", "Hidden size", "Attention heads", "Key/value heads", "Experts", "Feed-forward size", "Context"]),
             ("Text", &["Vocabulary", "Tokenizer", "Chat template"]),
         ];
