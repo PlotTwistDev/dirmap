@@ -17,6 +17,9 @@ Not released yet.
   gives a labelled speed estimate, and lists models that would run instead.
 - **Get a model…** in Ask AI now offers four models Filescape has tried, Lightweight to Larger,
   and says which fit this computer. A model Filescape can't run has **Get a ready-made build…**.
+- The Lab has a **Tasks** tab: 16 file jobs (explaining a log or code, pulling facts out of a
+  CSV, following a format, remembering long text) scored by rules, to compare builds of a model.
+  Speed results now also record the model's size on disk, load time and Filescape's memory use.
 
 ### Drag and drop
 

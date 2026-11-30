@@ -1,0 +1,254 @@
+{
+ "id": "tasks",
+ "version": 1,
+ "title": "File tasks",
+ "max_tokens": 300,
+ "about": "Jobs like the ones Filescape asks a model to do: explain a log, a command or code, summarise a document, pull facts out of a CSV or a model's metadata, follow a format, and remember something from early in a long document. Written for Filescape.",
+ "groups": [
+  {
+   "id": "explain",
+   "title": "Explains files",
+   "about": "Says what a log, command, piece of code or document is about. Checked by whether the answer names the key point."
+  },
+  {
+   "id": "extract",
+   "title": "Pulls out facts",
+   "about": "Finds a value in a CSV, a model's metadata or a photo's details. Checked against the right value."
+  },
+  {
+   "id": "follow",
+   "title": "Follows the format",
+   "about": "Answers in the form asked for: a list, a number of words, a JSON object, one word."
+  },
+  {
+   "id": "recall",
+   "title": "Remembers long text",
+   "about": "Finds a fact placed at the start or in the middle of a long document (about 1,100 words)."
+  }
+ ],
+ "items": [
+  {
+   "id": "S01",
+   "group": "explain",
+   "prompt": "Here is a log from a backup tool:\n\n2026-11-29 09:14:02 INFO  backup: starting nightly job for /srv/photos\n2026-11-29 09:14:03 INFO  backup: 18,422 files to check\n2026-11-29 09:41:55 WARN  backup: slow read on /dev/sdb (412 ms)\n2026-11-29 09:42:10 ERROR backup: write failed: No space left on device (/mnt/backup)\n2026-11-29 09:42:10 INFO  backup: job stopped after 6,104 files\n\nIn one or two sentences: why did the backup stop?",
+   "check": {
+    "kind": "contains",
+    "any": [
+     "space",
+     "full",
+     "disk full",
+     "no space"
+    ],
+    "all": [],
+    "none": []
+   }
+  },
+  {
+   "id": "S02",
+   "group": "explain",
+   "prompt": "What does this shell command do? Answer in one sentence.\n\nfind ~/Downloads -name '*.dmg' -mtime +30 -delete",
+   "check": {
+    "kind": "contains",
+    "any": [
+     "delete",
+     "deletes",
+     "remove",
+     "removes"
+    ],
+    "all": [],
+    "none": []
+   }
+  },
+  {
+   "id": "S03",
+   "group": "explain",
+   "prompt": "Explain what this Python function returns, in one sentence.\n\ndef f(xs):\n    return sum(x for x in xs if x % 2 == 0)",
+   "check": {
+    "kind": "contains",
+    "any": [
+     "even"
+    ],
+    "all": [],
+    "none": []
+   }
+  },
+  {
+   "id": "S04",
+   "group": "explain",
+   "prompt": "Summarise this in one sentence for someone deciding whether to keep the file:\n\n\"Invoice 2291 from Northwind Supplies, dated 3 March 2025, for 40 boxes of A4 paper. Total 312.00 GBP. Paid in full on 10 March 2025. Keep for six years for tax records.\"",
+   "check": {
+    "kind": "contains",
+    "any": [
+     "invoice"
+    ],
+    "all": [],
+    "none": []
+   }
+  },
+  {
+   "id": "S05",
+   "group": "explain",
+   "prompt": "A file is called IMG_4471.HEIC and is 3.1 MB. What kind of file is it most likely to be? Answer in a few words.",
+   "check": {
+    "kind": "contains",
+    "any": [
+     "photo",
+     "image",
+     "picture",
+     "photograph"
+    ],
+    "all": [],
+    "none": []
+   }
+  },
+  {
+   "id": "E01",
+   "group": "extract",
+   "prompt": "From this CSV, which file is the largest? Reply with only its name.\n\nname,size_mb,modified,kind\nholiday.mov,2140,2024-07-02,video\nthesis_final.docx,3.2,2025-05-19,document\nsetup.exe,88,2023-01-11,installer\nnotes.txt,0.01,2026-11-20,text\n",
+   "check": {
+    "kind": "contains",
+    "any": [
+     "holiday.mov"
+    ],
+    "all": [],
+    "none": []
+   }
+  },
+  {
+   "id": "E02",
+   "group": "extract",
+   "prompt": "From this CSV, reply with only a JSON object with the keys \"name\" and \"kind\" for the file modified most recently.\n\nname,size_mb,modified,kind\nholiday.mov,2140,2024-07-02,video\nthesis_final.docx,3.2,2025-05-19,document\nsetup.exe,88,2023-01-11,installer\nnotes.txt,0.01,2026-11-20,text\n",
+   "check": {
+    "kind": "json",
+    "equals": {
+     "name": "notes.txt",
+     "kind": "text"
+    }
+   }
+  },
+  {
+   "id": "E03",
+   "group": "extract",
+   "prompt": "From this CSV, how many files are larger than 50 MB? Reply with only the number.\n\nname,size_mb,modified,kind\nholiday.mov,2140,2024-07-02,video\nthesis_final.docx,3.2,2025-05-19,document\nsetup.exe,88,2023-01-11,installer\nnotes.txt,0.01,2026-11-20,text\n",
+   "check": {
+    "kind": "contains",
+    "any": [
+     "2",
+     "two"
+    ],
+    "all": [],
+    "none": [
+     "3",
+     "4"
+    ]
+   }
+  },
+  {
+   "id": "E04",
+   "group": "extract",
+   "prompt": "A model file has this metadata:\n\ngeneral.architecture = llama\nllama.context_length = 8192\nllama.block_count = 32\ngeneral.file_type = Q4_K_M\n\nHow many layers does it have? Reply with only the number.",
+   "check": {
+    "kind": "contains",
+    "any": [
+     "32"
+    ],
+    "all": [],
+    "none": []
+   }
+  },
+  {
+   "id": "E05",
+   "group": "extract",
+   "prompt": "A photo's details say: Camera Canon EOS R6, Lens RF 24-105mm, ISO 800, Taken 2025-08-14 18:32, GPS 48.8584 N 2.2945 E. In which year was it taken? Reply with only the year.",
+   "check": {
+    "kind": "contains",
+    "any": [
+     "2025"
+    ],
+    "all": [],
+    "none": []
+   }
+  },
+  {
+   "id": "F01",
+   "group": "follow",
+   "prompt": "List three common reasons a disk fills up, as a numbered list with one short line each and nothing else.",
+   "check": {
+    "kind": "contains",
+    "any": [
+     "1."
+    ],
+    "all": [
+     "2.",
+     "3."
+    ],
+    "none": [
+     "4."
+    ]
+   }
+  },
+  {
+   "id": "F02",
+   "group": "follow",
+   "prompt": "Reply with exactly five words describing what a file manager does.",
+   "check": {
+    "kind": "words",
+    "n": 5
+   }
+  },
+  {
+   "id": "F03",
+   "group": "follow",
+   "prompt": "Reply with only a JSON object with the keys \"folder\" and \"files\", where folder is \"Photos\" and files is 120.",
+   "check": {
+    "kind": "json",
+    "equals": {
+     "folder": "Photos",
+     "files": 120
+    }
+   }
+  },
+  {
+   "id": "F04",
+   "group": "follow",
+   "prompt": "Answer yes or no, in one word: is a .zip file an archive?",
+   "check": {
+    "kind": "contains",
+    "any": [
+     "yes"
+    ],
+    "all": [],
+    "none": [
+     "no"
+    ]
+   }
+  },
+  {
+   "id": "R01",
+   "group": "recall",
+   "prompt": "Here is a long document:\n\nNote for whoever reads this: the spare key to the server room is kept in the blue folder labelled Orion.\n\nReceipts reports plans archive holds the weekly project office archive from drafts archive holds and and holds meeting holds the and archive office weekly meeting office archive office office plans archive meeting archive the reports scanned and reports the weekly office scanned the budget weekly office office drafts project weekly the holds office archive move drafts photos the and receipts.\n\nOld office old project scanned meeting budget meeting holds office scanned from photos receipts old scanned move holds weekly from and budget receipts reports photos and archive holds the office receipts receipts project move photos office old holds holds notes photos holds archive scanned office old scanned plans project the old project budget move weekly photos archive drafts scanned reports.\n\nMeeting plans plans photos holds budget old plans the notes reports and the notes and project plans meeting reports holds budget reports meeting meeting the photos office budget notes scanned the reports and the project move office receipts reports from move archive old the plans plans plans plans weekly photos plans archive drafts holds drafts old budget weekly receipts move.\n\nArchive weekly the office reports the weekly project move the holds drafts move plans reports notes project move project photos weekly weekly photos old photos photos scanned holds reports weekly receipts notes photos budget from the drafts from project reports the the from scanned holds notes from project budget project meeting the the from receipts meeting move drafts meeting plans.\n\nMeeting drafts from photos project the the notes photos notes drafts move project old project project holds meeting weekly meeting photos drafts receipts drafts photos move move the photos project holds weekly plans drafts photos budget and receipts holds plans old plans holds budget budget reports the reports office old reports move move photos project reports the the reports the.\n\nThe weekly from reports and drafts drafts the notes drafts scanned from meeting office receipts notes the and reports archive project old office from and from reports the reports from from the old budget move the reports budget reports photos move weekly the archive receipts from from the photos weekly the archive meeting drafts notes archive weekly from old the.\n\nThe holds old receipts move from move from drafts notes old from the photos from meeting from notes the drafts old reports and weekly plans old receipts holds meeting and holds drafts scanned weekly reports project reports notes reports old meeting weekly plans photos budget meeting budget and from plans receipts and drafts project receipts holds project the receipts the.\n\nOld old the plans receipts from move scanned from holds weekly meeting weekly holds notes notes archive budget notes reports and notes plans reports the from office photos receipts holds notes archive budget and holds notes the holds notes holds move meeting holds notes weekly old the receipts the and notes move reports archive from meeting weekly budget notes archive.\n\nBudget drafts scanned scanned from drafts scanned old from budget notes project the notes archive the the from the drafts from photos meeting old weekly and photos the plans from scanned drafts meeting receipts drafts reports plans project archive reports the holds notes and budget archive holds plans from scanned move meeting scanned archive old budget budget notes old the.\n\nNotes project receipts the receipts meeting archive scanned drafts project budget the receipts plans holds photos notes from drafts meeting from the holds notes holds reports plans office archive plans the scanned scanned meeting holds office from reports move plans receipts photos reports scanned move reports archive from and from reports from from office the office meeting holds the archive.\n\nReports project weekly plans old the archive the the meeting photos notes the old holds from the holds from holds photos notes holds notes meeting drafts meeting old photos plans holds photos scanned archive move drafts holds move reports receipts notes scanned move office reports the photos archive photos notes weekly drafts photos scanned from scanned old old old weekly.\n\nThe drafts scanned holds photos the scanned old holds from old notes plans drafts drafts holds office holds reports from notes project reports move from notes weekly project meeting photos photos plans the budget the photos old plans scanned reports and project plans receipts weekly receipts the receipts receipts plans weekly drafts the scanned notes project holds plans plans office.\n\nHolds project and notes archive notes weekly archive scanned reports meeting notes and from receipts drafts project and the plans the the drafts holds archive and old move reports scanned photos archive the reports budget photos and receipts scanned scanned notes notes plans meeting scanned photos the plans weekly budget budget holds drafts from photos the meeting old receipts old.\n\nAnd reports the drafts meeting holds budget receipts the holds receipts meeting project notes office drafts the and plans and from drafts plans notes receipts archive photos notes office project reports from from drafts holds notes meeting plans plans old and scanned the reports archive and photos office photos the holds plans from old old meeting weekly meeting reports reports.\n\nFrom weekly old holds the archive the reports meeting office archive scanned reports notes from and weekly weekly holds scanned from office drafts plans notes meeting move the the the scanned old notes receipts meeting photos from meeting the meeting the and scanned archive the drafts photos and holds notes meeting and project meeting photos archive receipts and project plans.\n\nDrafts the scanned from holds drafts photos drafts scanned drafts meeting old meeting notes scanned weekly move photos move budget meeting photos and archive move reports plans archive drafts the move reports and archive archive budget plans old receipts weekly holds budget receipts drafts budget from old archive scanned plans project receipts old budget weekly the holds notes holds project.\n\nAnd weekly the drafts plans project scanned and holds archive photos drafts project the old drafts receipts project photos the and meeting plans archive plans archive old holds archive notes drafts holds move receipts project notes receipts move archive notes receipts notes scanned the move holds the meeting weekly photos old plans notes and photos reports photos budget the scanned.\n\nReports move meeting receipts receipts old project move holds from drafts plans budget meeting and holds archive photos the the receipts budget and weekly holds notes move holds drafts weekly and photos old budget meeting reports and old move meeting the weekly scanned scanned notes office notes project notes notes drafts old meeting budget meeting meeting reports scanned office drafts.\n\nWhere is the spare key to the server room kept? Answer in one short sentence.",
+   "check": {
+    "kind": "contains",
+    "any": [
+     "Orion"
+    ],
+    "all": [],
+    "none": []
+   }
+  },
+  {
+   "id": "R02",
+   "group": "recall",
+   "prompt": "Here is a long document:\n\nReceipts reports plans archive holds the weekly project office archive from drafts archive holds and and holds meeting holds the and archive office weekly meeting office archive office office plans archive meeting archive the reports scanned and reports the weekly office scanned the budget weekly office office drafts project weekly the holds office archive move drafts photos the and receipts.\n\nOld office old project scanned meeting budget meeting holds office scanned from photos receipts old scanned move holds weekly from and budget receipts reports photos and archive holds the office receipts receipts project move photos office old holds holds notes photos holds archive scanned office old scanned plans project the old project budget move weekly photos archive drafts scanned reports.\n\nMeeting plans plans photos holds budget old plans the notes reports and the notes and project plans meeting reports holds budget reports meeting meeting the photos office budget notes scanned the reports and the project move office receipts reports from move archive old the plans plans plans plans weekly photos plans archive drafts holds drafts old budget weekly receipts move.\n\nArchive weekly the office reports the weekly project move the holds drafts move plans reports notes project move project photos weekly weekly photos old photos photos scanned holds reports weekly receipts notes photos budget from the drafts from project reports the the from scanned holds notes from project budget project meeting the the from receipts meeting move drafts meeting plans.\n\nMeeting drafts from photos project the the notes photos notes drafts move project old project project holds meeting weekly meeting photos drafts receipts drafts photos move move the photos project holds weekly plans drafts photos budget and receipts holds plans old plans holds budget budget reports the reports office old reports move move photos project reports the the reports the.\n\nThe weekly from reports and drafts drafts the notes drafts scanned from meeting office receipts notes the and reports archive project old office from and from reports the reports from from the old budget move the reports budget reports photos move weekly the archive receipts from from the photos weekly the archive meeting drafts notes archive weekly from old the.\n\nThe holds old receipts move from move from drafts notes old from the photos from meeting from notes the drafts old reports and weekly plans old receipts holds meeting and holds drafts scanned weekly reports project reports notes reports old meeting weekly plans photos budget meeting budget and from plans receipts and drafts project receipts holds project the receipts the.\n\nOld old the plans receipts from move scanned from holds weekly meeting weekly holds notes notes archive budget notes reports and notes plans reports the from office photos receipts holds notes archive budget and holds notes the holds notes holds move meeting holds notes weekly old the receipts the and notes move reports archive from meeting weekly budget notes archive.\n\nBudget drafts scanned scanned from drafts scanned old from budget notes project the notes archive the the from the drafts from photos meeting old weekly and photos the plans from scanned drafts meeting receipts drafts reports plans project archive reports the holds notes and budget archive holds plans from scanned move meeting scanned archive old budget budget notes old the.\n\nThe project code name is Kestrel-7.\n\nNotes project receipts the receipts meeting archive scanned drafts project budget the receipts plans holds photos notes from drafts meeting from the holds notes holds reports plans office archive plans the scanned scanned meeting holds office from reports move plans receipts photos reports scanned move reports archive from and from reports from from office the office meeting holds the archive.\n\nReports project weekly plans old the archive the the meeting photos notes the old holds from the holds from holds photos notes holds notes meeting drafts meeting old photos plans holds photos scanned archive move drafts holds move reports receipts notes scanned move office reports the photos archive photos notes weekly drafts photos scanned from scanned old old old weekly.\n\nThe drafts scanned holds photos the scanned old holds from old notes plans drafts drafts holds office holds reports from notes project reports move from notes weekly project meeting photos photos plans the budget the photos old plans scanned reports and project plans receipts weekly receipts the receipts receipts plans weekly drafts the scanned notes project holds plans plans office.\n\nHolds project and notes archive notes weekly archive scanned reports meeting notes and from receipts drafts project and the plans the the drafts holds archive and old move reports scanned photos archive the reports budget photos and receipts scanned scanned notes notes plans meeting scanned photos the plans weekly budget budget holds drafts from photos the meeting old receipts old.\n\nAnd reports the drafts meeting holds budget receipts the holds receipts meeting project notes office drafts the and plans and from drafts plans notes receipts archive photos notes office project reports from from drafts holds notes meeting plans plans old and scanned the reports archive and photos office photos the holds plans from old old meeting weekly meeting reports reports.\n\nFrom weekly old holds the archive the reports meeting office archive scanned reports notes from and weekly weekly holds scanned from office drafts plans notes meeting move the the the scanned old notes receipts meeting photos from meeting the meeting the and scanned archive the drafts photos and holds notes meeting and project meeting photos archive receipts and project plans.\n\nDrafts the scanned from holds drafts photos drafts scanned drafts meeting old meeting notes scanned weekly move photos move budget meeting photos and archive move reports plans archive drafts the move reports and archive archive budget plans old receipts weekly holds budget receipts drafts budget from old archive scanned plans project receipts old budget weekly the holds notes holds project.\n\nAnd weekly the drafts plans project scanned and holds archive photos drafts project the old drafts receipts project photos the and meeting plans archive plans archive old holds archive notes drafts holds move receipts project notes receipts move archive notes receipts notes scanned the move holds the meeting weekly photos old plans notes and photos reports photos budget the scanned.\n\nReports move meeting receipts receipts old project move holds from drafts plans budget meeting and holds archive photos the the receipts budget and weekly holds notes move holds drafts weekly and photos old budget meeting reports and old move meeting the weekly scanned scanned notes office notes project notes notes drafts old meeting budget meeting meeting reports scanned office drafts.\n\nWhat is the project code name? Reply with only the name.",
+   "check": {
+    "kind": "contains",
+    "any": [
+     "Kestrel-7",
+     "Kestrel"
+    ],
+    "all": [],
+    "none": []
+   }
+  }
+ ]
+}

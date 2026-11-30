@@ -101,6 +101,7 @@ enum Page {
     Steer,
     Compare,
     Speed,
+    Tasks,
     Behaviour,
     Workshop,
 }
@@ -198,7 +199,7 @@ impl App {
                 self.ask.lab_state.page = Page::Next;
             }
             ui.add_enabled_ui(!busy, |ui| {
-                let mut pages = vec![(Page::Next, "Next token"), (Page::Inside, "Inside"), (Page::Steer, "Steer"), (Page::Compare, "Compare"), (Page::Speed, "Speed"), (Page::Behaviour, "Behaviour")];
+                let mut pages = vec![(Page::Next, "Next token"), (Page::Inside, "Inside"), (Page::Steer, "Steer"), (Page::Compare, "Compare"), (Page::Speed, "Speed"), (Page::Tasks, "Tasks"), (Page::Behaviour, "Behaviour")];
                 if workshop {
                     pages.push((Page::Workshop, "Workshop"));
                 }
@@ -219,7 +220,8 @@ impl App {
             Page::Inside => return self.lab_inside(ui, name),
             Page::Steer => return self.lab_steer(ui, name),
             Page::Compare => return self.lab_compare(ui, name),
-            Page::Behaviour => return self.lab_behaviour(ui, name),
+            Page::Behaviour => return self.lab_evals(ui, name, false),
+            Page::Tasks => return self.lab_evals(ui, name, true),
             Page::Workshop => return self.lab_workshop(ui, name),
             Page::Next => {}
         }
@@ -374,7 +376,6 @@ impl App {
         let b = l.bench_asked;
         let r = BenchResult {
             model,
-            path,
             when: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64),
             context: self.ask.actual_context,
             gpu: self.ask.gpu_layers.0 > 0,
@@ -386,6 +387,10 @@ impl App {
             write_speed,
             first_token,
             device: crate::fit::device_name(self.ask.gpu_layers.0 > 0),
+            size: std::fs::metadata(&path).map_or(0, |m| m.len()),
+            load_seconds: self.ask.load_seconds,
+            memory: crate::fit::process_memory().unwrap_or(0),
+            path,
         };
         match crate::lab::results_file().map(|f| crate::lab::save_result(&f, r.clone())) {
             Some(Ok(all)) => l.results = Some(all),
@@ -563,6 +568,14 @@ fn about_page(ui: &mut egui::Ui, page: Page) {
                 "One run shows what one seed happened to pick. With temperature above 0, try a few seeds before deciding which settings or model writes better.",
             ],
         ),
+        Page::Tasks => (
+            "About Tasks",
+            &[
+                "16 prompts in four groups: explaining a log, a command, code or a document; pulling a value out of a CSV, a model's metadata or a photo's details; answering in the form asked for; and finding a fact placed early in a document of about 1,100 words.",
+                "Each prompt is answered with the likeliest tokens (at most 300), so running it again on the same model gives the same result. Answers are checked by rules, so treat the figures as a way to compare models and builds, not a verdict on one.",
+                "Run it on two builds of the same model, such as Q8_0 and Q4_K_M, to see what the smaller one loses. Comparing runs is part of Filescape Professional; running the tasks is free.",
+            ],
+        ),
         Page::Behaviour => (
             "About Behaviour",
             &[
@@ -627,6 +640,23 @@ fn speed_card(ui: &mut egui::Ui, r: &BenchResult) {
             "Slower than you read: a smaller model, or a shorter context, would be quicker."
         };
         ui.weak(format!("{pace} {} · {} tokens of context.", place(r), crate::fit::tokens(r.context as u64)));
+        // What else the test measured: older results don't have these.
+        let mut more = Vec::new();
+        if r.size > 0 {
+            more.push(format!("{} on disk", crate::scan::human(r.size)));
+        }
+        if r.load_seconds > 0.0 {
+            more.push(format!("loaded in {:.1} s", r.load_seconds));
+        }
+        if r.memory > 0 {
+            more.push(format!("Filescape was using {} as it finished", crate::scan::human(r.memory)));
+        }
+        if !more.is_empty() {
+            ui.weak(format!("Measured: {}.", more.join(" · "))).on_hover_text(
+                "Memory is everything Filescape was using, the app as well as the model, read from the system as the test ended. \
+                 Parts of the model file the system keeps in its disk cache may not count.",
+            );
+        }
     });
 }
 

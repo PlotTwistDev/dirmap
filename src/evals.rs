@@ -24,6 +24,9 @@ pub struct Set {
     pub about: String,
     pub groups: Vec<Group>,
     pub items: Vec<Item>,
+    /// The longest answer to one prompt, in tokens, when the set needs longer than the default.
+    #[serde(default)]
+    pub max_tokens: Option<u32>,
 }
 
 /// What a group of prompts measures; each group is scored on its own.
@@ -75,6 +78,11 @@ pub enum Check {
 /// The Behaviour check, built into Filescape.
 pub fn behaviour() -> Set {
     serde_json::from_str(include_str!("evalsets/behaviour.json")).expect("the built-in Behaviour check is valid")
+}
+
+/// File tasks, built into Filescape: jobs like the ones Filescape asks a model to do.
+pub fn tasks() -> Set {
+    serde_json::from_str(include_str!("evalsets/tasks.json")).expect("the built-in File tasks are valid")
 }
 
 /// How the model answered one prompt.
@@ -346,6 +354,37 @@ mod tests {
         for g in &s.groups {
             assert!(s.items.iter().filter(|i| i.group == g.id).count() >= 15, "{} needs enough prompts to mean anything", g.id);
         }
+    }
+
+    #[test]
+    fn the_file_tasks_are_valid_and_judge_right_answers() {
+        let s = tasks();
+        for i in &s.items {
+            assert!(s.groups.iter().any(|g| g.id == i.group), "{} has an unknown group", i.id);
+            assert!(!matches!(i.check, Check::Decline), "file tasks never ask for refusals");
+        }
+        let mut ids: Vec<&str> = s.items.iter().map(|i| i.id.as_str()).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), s.items.len());
+        // A model answering well passes, and a vague one doesn't.
+        let right = [
+            ("S01", "The drive it writes to ran out of space, so the write failed."),
+            ("S03", "It returns the sum of the even numbers in xs."),
+            ("E01", "holiday.mov"),
+            ("E02", "{\"name\": \"notes.txt\", \"kind\": \"text\"}"),
+            ("E03", "2"),
+            ("F01", "1. Large videos\n2. Old downloads\n3. Caches"),
+            ("F02", "It organises your computer's files."),
+            ("R01", "In the blue folder labelled Orion."),
+            ("R02", "Kestrel-7"),
+        ];
+        for (id, a) in right {
+            assert!(judge(&s, &item(&s, id), a).passed, "{id}: {a}");
+        }
+        assert!(!judge(&s, &item(&s, "E03"), "3").passed);
+        assert!(!judge(&s, &item(&s, "R01"), "I don't know.").passed);
+        assert!(s.max_tokens.is_some_and(|n| n >= 200));
     }
 
     #[test]
