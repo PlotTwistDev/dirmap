@@ -277,8 +277,12 @@ pub fn weights_in(name: &str, dtype: &str, elements: u64, cfg: Option<&Config>) 
     if is_helper(name) {
         return Some(0);
     }
-    if matches!(cfg.method, Method::LittleBit | Method::Exl2 | Method::Exl3 | Method::Hqq | Method::Other) {
-        // Factorised or variable-rate storage: what's stored isn't the original weight count.
+    if cfg.method == Method::LittleBit {
+        // Factorised: what's stored isn't the original weights, in number or shape.
+        return None;
+    }
+    if matches!(cfg.method, Method::Exl2 | Method::Exl3 | Method::Hqq | Method::Other) {
+        // Variable-rate storage: what's stored isn't the original weight count.
         return match dtype {
             "F16" | "BF16" | "F32" if !name.contains("q_weight") => Some(elements),
             _ => None,
@@ -349,7 +353,9 @@ pub fn low_rank(d: &Inspection) -> Option<(usize, u64)> {
     use std::collections::HashMap;
     let mut by_layer: HashMap<&str, Vec<&[u64]>> = HashMap::new();
     for t in &d.tensors {
-        if t.shape.len() == 2 && !t.name.contains("lora_") {
+        // Quantisation helpers (scales, zero points) are thin too, but aren't factors.
+        let float = matches!(t.kind.as_str(), "F32" | "F16" | "BF16");
+        if t.shape.len() == 2 && float && !t.name.contains("lora_") && !is_helper(&t.name) {
             let parent = t.name.rsplit_once('.').map_or("", |(p, _)| p);
             by_layer.entry(parent).or_default().push(&t.shape);
         }

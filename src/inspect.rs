@@ -698,7 +698,15 @@ fn summarise(out: &mut Inspection, cfg: Option<&crate::compress::Config>) {
     let mut add = Vec::new();
     match weights {
         Some(n) => add.push(Fact { label: "Parameters", value: format!("{} ({})", crate::models::params_label(n), group(n)), how: c }),
-        None => add.push(Fact { label: "Parameters", value: "Not countable from the file: its weights are packed at varying rates".into(), how: c }),
+        None => add.push(Fact {
+            label: "Parameters",
+            value: if cfg.is_some_and(|c| c.method == crate::compress::Method::LittleBit) {
+                "Not countable from the file: it stores binary low-rank factors, not the original weights".into()
+            } else {
+                "Not countable from the file: its weights are packed at varying rates".into()
+            },
+            how: c,
+        }),
     }
     add.push(Fact { label: "Tensors", value: group(out.tensors.len() as u64), how: c });
     add.push(Fact { label: "Weights size", value: crate::scan::human(bytes), how: c });

@@ -110,6 +110,9 @@ pub struct Info {
     /// The class a Hugging Face `config.json` names (`Qwen3ForCausalLM`), or `diffusers:` and
     /// the pipeline a `model_index.json` names. Says what kind of model it is (`crate::modelkind`).
     pub hint: Option<String>,
+    /// GGUF tensors in a number type Filescape's llama.cpp doesn't know (from a fork such as
+    /// Microsoft's bitnet.cpp), so it can't load the model.
+    pub unknown_types: bool,
 }
 
 /// One file of a model.
@@ -146,7 +149,7 @@ pub struct Model {
 impl Model {
     /// Filescape can load and run this model itself (phase 2): a whole GGUF model on this computer.
     pub fn runnable(&self) -> bool {
-        self.format == Format::Gguf && !self.info.companion && !self.orphan && self.files.iter().all(|f| !f.not_local)
+        self.format == Format::Gguf && !self.info.companion && !self.info.unknown_types && !self.orphan && self.files.iter().all(|f| !f.not_local)
     }
 
     /// "llama · 8B · Q4_K_M · 8K context".
@@ -446,7 +449,7 @@ fn is_generic_stem(stem: &str) -> bool {
     matches!(
         stem.to_ascii_lowercase().as_str(),
         "model" | "pytorch_model" | "diffusion_pytorch_model" | "consolidated" | "adapter_model" | "tf_model" | "flax_model"
-            | "weights" | "model_weights" | "openvino_model"
+            | "weights" | "model_weights" | "openvino_model" | "output"
     ) || stem.starts_with("consolidated.")
 }
 
@@ -791,7 +794,9 @@ pub fn projector(m: &Model) -> Option<PathBuf> {
 
 /// What a GGUF file says about itself, from its metadata (the tensor directory isn't read).
 pub fn gguf_info(path: &Path) -> Option<Info> {
-    let h = crate::gguf::read(path, false).ok()?;
+    // The tensor directory is small beside the weights, and says whether every number type is
+    // one llama.cpp knows.
+    let h = crate::gguf::read(path, true).ok()?;
     Some(info_of(&h))
 }
 
@@ -806,6 +811,7 @@ pub fn info_of(h: &crate::gguf::Header) -> Info {
         companion: matches!(arch.as_deref(), Some("clip" | "mllama_vision")) || h.str("general.type").is_some_and(|t| t == "adapter" || t == "mmproj"),
         arch,
         hint: None,
+        unknown_types: h.tensors.iter().any(|t| crate::gguf::type_name(t.kind) == "unknown"),
     };
     if info.arch.as_deref() == Some("clip") {
         info.arch = Some("vision projector".into());
