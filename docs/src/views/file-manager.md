@@ -652,6 +652,11 @@ The dock's toolbar uses the same controls as the one above the Storage Analysis 
 / **Sunburst**, **Follow**, **Colour**, zoom to the selection and the whole folder. The dock
 keeps its own view and colours, so colouring it by age doesn't change Storage Analysis.
 
+**◀ Back**, **▶ Forward** and **▲ Up** at the left of the dock's toolbar travel the folders on the
+map itself, without going back to the list. Up zooms out to the folder around the view, then to
+the enclosing folder. The list follows the map's folder, as it does when you double-click a tile.
+After you click the map, **Backspace** goes up a level too, as it does in the list.
+
 Filescape remembers whether the dock is open, and its height.
 
 ![The analysis dock under the list](../images/file-manager-dock.png)

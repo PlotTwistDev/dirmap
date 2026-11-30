@@ -460,6 +460,8 @@ impl App {
         let narrow = ui.available_width() < 640.0;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
+            self.dock_nav(ui, covered);
+            ui.add_space(2.0);
             let mut sb = self.files.prefs.dock.sunburst;
             let opts = [(false, Some(Icon::Treemap), "Treemap", "Rectangles sized by bytes"), (true, Some(Icon::Sunburst), "Sunburst", "Rings: each folder around its parent")];
             let opts_short = [(false, Some(Icon::Treemap), "", "Treemap: rectangles sized by bytes"), (true, Some(Icon::Sunburst), "", "Sunburst: each folder around its parent")];
@@ -520,6 +522,40 @@ impl App {
                 ui.add_space(4.0);
                 self.analyse_button(ui, true);
             });
+        });
+    }
+
+    /// Back, Forward and Up for the map itself, so you can travel the folders on it without
+    /// going back to the list. The list follows the map's folder, as it does on a double-click.
+    fn dock_nav(&mut self, ui: &mut egui::Ui, covered: bool) {
+        use crate::kit::{self, Icon};
+        let feel = self.feel();
+        let treemap = !self.files.prefs.dock.sunburst;
+        let ctx = ui.ctx().clone();
+        let k = |m, key| ctx.format_shortcut(&egui::KeyboardShortcut::new(m, key));
+        ui.add_enabled_ui(covered, |ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let back = ui.add_enabled_ui(treemap && self.map.can_go_back(), |ui| kit::icon_button(ui, Icon::ArrowLeft, &format!("Back on the map ({} over the map)", k(egui::Modifiers::ALT, egui::Key::ArrowLeft)))).inner;
+            if back.clicked()
+                && let Some(tree) = self.shown_tree()
+            {
+                self.map.back(&tree, &feel);
+            }
+            let fwd = ui.add_enabled_ui(treemap && self.map.can_go_forward(), |ui| kit::icon_button(ui, Icon::ArrowRight, &format!("Forward on the map ({} over the map)", k(egui::Modifiers::ALT, egui::Key::ArrowRight)))).inner;
+            if fwd.clicked()
+                && let Some(tree) = self.shown_tree()
+            {
+                self.map.forward(&tree, &feel);
+            }
+            let can_up = !self.zoom.is_empty() || (treemap && !self.map.camera.is_full());
+            let up = ui.add_enabled_ui(can_up, |ui| kit::icon_button(ui, Icon::ArrowUp, "Up one level: out to the folder around the view, then to the enclosing folder (Backspace after clicking the map)")).inner;
+            if up.clicked() {
+                if let (true, Some(tree)) = (treemap, self.shown_tree()) {
+                    self.map.zoom_out(&tree, &feel);
+                } else {
+                    self.zoom.pop();
+                }
+            }
         });
     }
 

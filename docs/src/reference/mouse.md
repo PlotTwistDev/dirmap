@@ -52,6 +52,8 @@ The treemap or sunburst under the list in the Files workspace. Wheel, drag and t
 
 | Windows and Linux | macOS | Action |
 |---|---|---|
+| **Backspace** | **Backspace** | After clicking the map: up one level, out to the folder around the view, then to the enclosing folder. The list follows. |
+| **Back, Forward and Up buttons** | **Back, Forward and Up buttons** | At the left of the dock's toolbar: travel the folders on the map itself. The list follows the map's folder. |
 | **Click a tile** | **Click a tile** | Select it. The item in the list that holds it is selected too. |
 | **Double-click a tile** | **Double-click a tile** | Open its folder in the list; the map follows. |
 | **Right-click a tile** | **Right-click a tile** | The same menu as in the list, plus Open in List or Show in List. |
