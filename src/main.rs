@@ -199,6 +199,17 @@ fn main() -> eframe::Result {
                         if r.iter().any(|m| m.problem.is_some()) { 1 } else { 0 }
                     }
                 };
+                // The report is written. Leave without running the graphics library's exit
+                // clean-up: on a Mac, Metal asserts its buffers are gone while the engine
+                // thread still holds them, and the copy testing a model aborts as it exits.
+                use std::io::Write;
+                let _ = std::io::stdout().flush();
+                let _ = std::io::stderr().flush();
+                #[cfg(unix)]
+                unsafe {
+                    libc::_exit(code)
+                };
+                #[cfg(not(unix))]
                 std::process::exit(code);
             }
             "--top" => top = args.next().and_then(|s| s.parse().ok()).unwrap_or(top),
