@@ -145,7 +145,7 @@ impl App {
             self.ask.phase = super::super::ask::Phase::Answering;
             let prompt = b.set.items[i].prompt.clone();
             let max_tokens = b.set.max_tokens.unwrap_or(MAX_TOKENS);
-            e.send(Request::Ask { conversation: vec![Message { role: Role::User, text: prompt }], sampling: Sampling { temperature: 0.0, max_tokens }, pictures: Vec::new() });
+            e.send(Request::Ask { conversation: vec![Message { role: Role::User, text: prompt }], sampling: Sampling { temperature: 0.0, max_tokens, quick: true }, pictures: Vec::new() });
             return;
         }
         // Finished: keep the run.

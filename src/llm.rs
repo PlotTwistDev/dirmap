@@ -51,11 +51,15 @@ pub struct Sampling {
     pub temperature: f32,
     /// The longest answer, in tokens.
     pub max_tokens: u32,
+    /// Answer straight away, without thinking first, for models that can switch thinking off
+    /// (Qwen 3's "/no_think"). The Lab's checks use it, so a thinking model isn't cut off
+    /// mid-thought by their short answer limit.
+    pub quick: bool,
 }
 
 impl Default for Sampling {
     fn default() -> Self {
-        Sampling { temperature: 0.6, max_tokens: 2048 }
+        Sampling { temperature: 0.6, max_tokens: 2048, quick: false }
     }
 }
 
@@ -311,7 +315,12 @@ fn worker(rx: mpsc::Receiver<Request>, tx: mpsc::Sender<Event>, stop: Arc<Atomic
         let mut head: Option<Result<crate::lens::Head, String>> = None;
         loop {
             match rx.recv() {
-                Ok(Request::Ask { conversation, sampling, pictures }) => {
+                Ok(Request::Ask { mut conversation, sampling, pictures }) => {
+                    if sampling.quick && template.as_ref().and_then(|t| t.to_str().ok()).is_some_and(can_skip_thinking)
+                        && let Some(last) = conversation.iter_mut().rev().find(|m| m.role == Role::User)
+                    {
+                        last.text.push_str("\n\n/no_think");
+                    }
                     let ev = match eyes.as_mut() {
                         Some(e) if !pictures.is_empty() => {
                             let r = look_and_answer(&model, &mut ctx, e, template.as_ref(), &conversation, &pictures, sampling, &stop, &tx);
@@ -411,6 +420,11 @@ fn prompt(model: &LlamaModel, template: Option<&LlamaChatTemplate>, conv: &[Mess
         }
     }
     chatml(conv)
+}
+
+/// Whether a chat template has Qwen 3's switch for answering without thinking first.
+fn can_skip_thinking(template: &str) -> bool {
+    template.contains("enable_thinking") || template.contains("/no_think")
 }
 
 pub fn chatml(conv: &[Message]) -> String {
@@ -873,6 +887,14 @@ pub fn split_thinking(text: &str) -> (Option<&str>, &str) {
 mod tests {
     use super::*;
 
+    /// Only templates that know the soft switch get "/no_think" added.
+    #[test]
+    fn thinking_is_skipped_only_where_the_template_knows_how() {
+        assert!(can_skip_thinking("{%- if enable_thinking is defined and enable_thinking is false %}"));
+        assert!(can_skip_thinking("... /no_think ..."));
+        assert!(!can_skip_thinking("<|im_start|>{{ message.role }}"));
+    }
+
     /// Pictures are shrunk to what a projector takes, and a file that isn't one is refused.
     #[test]
     fn pictures_shrink_and_refuse_non_pictures() {
@@ -1034,7 +1056,7 @@ mod tests {
         let Ok(path) = std::env::var("FILESCAPE_TEST_GGUF") else { return };
         let e = Engine::start();
         e.send(Request::Load(LoadRequest { path: path.into(), context: 1024, gpu_layers: 0, projector: None }));
-        e.send(Request::Ask { conversation: vec![Message { role: Role::User, text: "Say hello.".into() }], sampling: Sampling { temperature: 0.0, max_tokens: 16 }, pictures: vec![] });
+        e.send(Request::Ask { conversation: vec![Message { role: Role::User, text: "Say hello.".into() }], sampling: Sampling { temperature: 0.0, max_tokens: 16, quick: false }, pictures: vec![] });
         let mut text = String::new();
         loop {
             match e.rx.recv_timeout(std::time::Duration::from_secs(120)).unwrap() {
@@ -1054,7 +1076,7 @@ mod tests {
                 Message { role: Role::Assistant, text },
                 Message { role: Role::User, text: "Again.".into() },
             ],
-            sampling: Sampling { temperature: 0.0, max_tokens: 8 },
+            sampling: Sampling { temperature: 0.0, max_tokens: 8, quick: false },
             pictures: vec![],
         });
         loop {
