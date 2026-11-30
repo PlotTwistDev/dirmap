@@ -189,7 +189,7 @@ pub(super) struct ShaderShown {
     /// The latest picture drawn live (turned, another object or light, another time), by its
     /// number, and the drawing last asked for.
     #[allow(clippy::type_complexity)]
-    live: std::sync::Mutex<(Option<(u64, egui::TextureHandle, crate::shaderhelper::Answer, crate::shaderhelper::Draw, crate::shaderlive::Values)>, Option<(crate::shaderhelper::Draw, crate::shaderlive::Values)>)>,
+    live: std::sync::Mutex<(Option<(u64, egui::TextureHandle, crate::shaderhelper::Answer, crate::shaderhelper::Draw, crate::shaderlive::Inputs)>, Option<(crate::shaderhelper::Draw, crate::shaderlive::Inputs)>)>,
 }
 
 struct ShaderPicture {
@@ -2819,6 +2819,104 @@ fn shader_params(ui: &mut egui::Ui, path: &Path, params: &[crate::shaderhelper::
     });
 }
 
+/// A texture the user can give their own picture for: its name, and the file's picture if
+/// the file names one (otherwise it's drawn with the reference picture).
+struct TextureSlot {
+    name: String,
+    file: Option<PathBuf>,
+}
+
+/// The textures of a drawn shader that take a picture: those drawn with the reference picture
+/// (`reference`, as the helper lists them) and the pictures a material names.
+fn texture_slots(reference: &[String], named: &[(String, PathBuf)]) -> Vec<TextureSlot> {
+    let mut out: Vec<TextureSlot> = named.iter().map(|(n, f)| TextureSlot { name: n.clone(), file: f.is_file().then(|| f.clone()) }).collect();
+    for r in reference {
+        if let Some(n) = r.strip_suffix(" (the reference picture)")
+            && !out.iter().any(|s| s.name == n)
+        {
+            out.push(TextureSlot { name: n.to_string(), file: None });
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod texture_slot_tests {
+    use super::*;
+
+    #[test]
+    fn textures_that_take_a_picture() {
+        let dir = std::env::temp_dir().join("filescape-slots");
+        std::fs::create_dir_all(&dir).unwrap();
+        let there = dir.join("there.png");
+        std::fs::write(&there, b"x").unwrap();
+        let named = vec![("tex0".to_string(), there.clone()), ("tex1".to_string(), dir.join("missing.png"))];
+        let reference = vec!["iChannel0 (the reference picture)".to_string(), "sky (the reference sky)".to_string(), "tex1 (the reference picture)".to_string()];
+        let s = texture_slots(&reference, &named);
+        let got: Vec<(&str, bool)> = s.iter().map(|s| (s.name.as_str(), s.file.is_some())).collect();
+        assert_eq!(got, [("tex0", true), ("tex1", false), ("iChannel0", false)], "skies aren't pictures; a missing picture is drawn with the reference one");
+    }
+}
+
+/// The picture files the user can choose for a shader's textures.
+const PICTURE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "bmp", "tga", "tif", "tiff", "gif", "exr", "hdr"];
+
+/// A row of the shader's textures, each with a menu to draw it with a picture of the user's
+/// own. Nothing here changes the file.
+fn shader_pictures(ui: &mut egui::Ui, path: &Path, slots: &[TextureSlot], chosen: &mut crate::shaderlive::Pictures) {
+    let pick_id = egui::Id::new(("preview-shader-pick", path));
+    // A picker that's open: which texture it's for, and where the answer lands.
+    let picking: Option<(String, crate::asking::Mailbox)> = ui.data(|d| d.get_temp(pick_id)).flatten();
+    if let Some((name, mailbox)) = &picking {
+        let got = mailbox.lock().ok().and_then(|mut m| m.take());
+        if let Some(file) = got {
+            chosen.retain(|(n, _)| n != name);
+            chosen.push((name.clone(), file));
+            ui.data_mut(|d| d.insert_temp::<Option<(String, crate::asking::Mailbox)>>(pick_id, None));
+        }
+    }
+    let name_of = |f: &Path| f.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Pictures").on_hover_text("The textures this shader reads. Draw it with pictures of your own to see how it treats them. Nothing here changes the file");
+        for s in slots {
+            let mine = chosen.iter().find(|(n, _)| n == &s.name).map(|c| c.1.clone());
+            let shown = match (&mine, &s.file) {
+                (Some(f), Some(was)) if s.name.starts_with("tex") => egui::RichText::new(format!("{} → {}", name_of(was), name_of(f))).strong(),
+                (Some(f), _) => egui::RichText::new(format!("{}: {}", s.name, name_of(f))).strong(),
+                (None, Some(f)) if s.name.starts_with("tex") => egui::RichText::new(name_of(f)),
+                (None, Some(f)) => egui::RichText::new(format!("{}: {}", s.name, name_of(f))),
+                (None, None) => egui::RichText::new(format!("{}: reference", s.name)),
+            };
+            let tip = match (&mine, &s.file) {
+                (Some(f), _) => format!("Drawn with your picture {}", f.display()),
+                (None, Some(f)) => format!("Drawn with the file's picture {}", f.display()),
+                (None, None) => "Drawn with Filescape's reference picture".to_string(),
+            };
+            ui.menu_button(shown, |ui| {
+                if ui.button("Choose a picture…").clicked() {
+                    let mut d = crate::asking::Dialog::new().set_title(format!("A picture for {}", s.name)).add_filter("Pictures", PICTURE_EXTENSIONS);
+                    if let Some(dir) = mine.as_deref().or(s.file.as_deref()).and_then(Path::parent).or(path.parent()) {
+                        d = d.set_directory(dir);
+                    }
+                    let mailbox = crate::asking::ask_into(d, crate::asking::Pick::File, ui.ctx());
+                    ui.data_mut(|m| m.insert_temp(pick_id, Some((s.name.clone(), mailbox))));
+                    ui.close();
+                }
+                let back = if s.file.is_some() { "Use the file's picture" } else { "Use the reference picture" };
+                if ui.add_enabled(mine.is_some(), egui::Button::new(back)).clicked() {
+                    chosen.retain(|(n, _)| n != &s.name);
+                    ui.close();
+                }
+            })
+            .response
+            .on_hover_text(tip);
+        }
+        if chosen.len() > 1 && ui.small_button("Reset pictures").clicked() {
+            chosen.clear();
+        }
+    });
+}
+
 /// The pane's Render Shader button, or that it's drawing.
 fn render_button(ui: &mut egui::Ui, running: bool, render: &mut bool) {
     if running {
@@ -2862,8 +2960,8 @@ fn shader_picture(ui: &mut egui::Ui, path: &Path, sh: &ShaderShown, view: crate:
             let dragging = ctx.input(|i| i.pointer.any_down()) && ui.data(|d| d.get_temp::<bool>(egui::Id::new("preview-shader-drag"))).unwrap_or(false);
             // The user's values for the shader's inputs, for this file only.
             let set_id = egui::Id::new(("preview-shader-set", path));
-            let mut set: crate::shaderlive::Values = ui.data(|d| d.get_temp(set_id)).unwrap_or_default();
-            let live_wanted = playing || !look.standard(view) || !set.is_empty();
+            let mut set: crate::shaderlive::Inputs = ui.data(|d| d.get_temp(set_id)).unwrap_or_default();
+            let live_wanted = playing || !look.standard(view) || !set.0.is_empty() || !set.1.is_empty();
             // Drawn live: smaller while it moves, full size once it stops.
             let mut live = sh.live.lock().unwrap_or_else(|e| e.into_inner());
             if live_wanted {
@@ -2900,7 +2998,9 @@ fn shader_picture(ui: &mut egui::Ui, path: &Path, sh: &ShaderShown, view: crate:
             let params_open_id = egui::Id::new("preview-shader-params-open");
             let params_open = !params.is_empty() && ui.data_mut(|d| *d.get_persisted_mut_or_insert_with(params_open_id, || true));
             let params_h = if params.is_empty() { 0.0 } else if params_open && roomy { (params.len() as f32 * 24.0 + 28.0).min(avail.y * 0.3) } else { 24.0 };
-            let room = vec2(avail.x, (avail.y - params_h - if roomy { 86.0 } else { 56.0 }).max(avail.y * 0.45));
+            let slots = texture_slots(&base_answer.reference, sh.ready.as_ref().map(|r| &r.textures[..]).unwrap_or(&[]));
+            let pictures_h = if slots.is_empty() { 0.0 } else { 26.0 };
+            let room = vec2(avail.x, (avail.y - params_h - pictures_h - if roomy { 86.0 } else { 56.0 }).max(avail.y * 0.45));
             let ts = tex.size_vec2();
             let k = (room.x / ts.x).min(room.y / ts.y).max(0.05);
             let object = view == crate::shaderrun::View::Object;
@@ -2938,7 +3038,10 @@ fn shader_picture(ui: &mut egui::Ui, path: &Path, sh: &ShaderShown, view: crate:
                 resp.on_hover_text("Drag to turn it, right-drag or Shift-drag to move it, scroll to zoom, double-click to put it back");
             }
             if !params.is_empty() {
-                shader_params(ui, path, params, sh.ready.as_ref().map(|r| &r.ranges[..]).unwrap_or(&[]), &mut set, params_open_id, params_h);
+                shader_params(ui, path, params, sh.ready.as_ref().map(|r| &r.ranges[..]).unwrap_or(&[]), &mut set.0, params_open_id, params_h);
+            }
+            if !slots.is_empty() {
+                shader_pictures(ui, path, &slots, &mut set.1);
             }
             // Object, light and time.
             ui.horizontal_wrapped(|ui| {

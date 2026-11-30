@@ -112,7 +112,14 @@ libraries in Blender, Xcode and the system), 19 `.usda` scenes with UsdPreviewSu
    for the 3D view only. Pictures are read by the app (≤ 64 MB files, made ≤ 1024 px) and sent
    after the `Load` message (`Request::Load.textures`, ≤ 8), with mipmaps made in the helper.
    The preview keeps the file's tree on a **Nodes**/**Scene** tab.
-2. The user's own pictures for a shader's or material's textures (not built).
+2. The user's own pictures for a shader's or material's textures (built). Under the
+   parameters, **Pictures** lists the 2D textures drawn with the reference picture (from the
+   helper's `reference` list) and a material's `texN` pictures, each with a menu: choose a picture
+   (`asking::ask_into`, async rfd) or put the original back. Choices are per file for the session
+   (`shaderlive::Inputs = (Values, Pictures)`), so any choice draws live; the live thread reads each
+   picture once (`shaderrun::load_picture`) and sends it in place of the file's by name. The
+   helper matches a texture by its name or the name plus `_fst` (GLSL's split samplers). Cubes,
+   volumes and arrays keep their reference pictures. The cached picture is always the file's own.
 3. Before and after: a filter beside its reference picture, a moved mesh beside the unmoved
    one (not built).
 

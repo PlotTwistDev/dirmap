@@ -71,12 +71,18 @@ impl Look {
 /// Values the user set for a shader's inputs, by name.
 pub type Values = Vec<(String, Vec<f32>)>;
 
+/// Pictures the user chose for a shader's textures, by the texture's name.
+pub type Pictures = Vec<(String, PathBuf)>;
+
+/// What the user changed: values for the inputs and pictures for the textures.
+pub type Inputs = (Values, Pictures);
+
 /// A picture drawn live.
 #[derive(Clone)]
 pub struct Live {
     pub path: PathBuf,
     pub draw: Draw,
-    pub set: Values,
+    pub set: Inputs,
     pub image: Arc<image::RgbaImage>,
     pub answer: Answer,
     /// Counts up with each picture.
@@ -85,9 +91,9 @@ pub struct Live {
 
 #[derive(Default)]
 struct State {
-    want: Option<(PathBuf, Draw, Values)>,
+    want: Option<(PathBuf, Draw, Inputs)>,
     /// What the helper is drawing now.
-    drawing: Option<(PathBuf, Draw, Values)>,
+    drawing: Option<(PathBuf, Draw, Inputs)>,
     running: bool,
     got: Option<Live>,
     failed: Option<(PathBuf, String)>,
@@ -101,9 +107,9 @@ fn state<R>(f: impl FnOnce(&mut State) -> R) -> R {
     f(g.get_or_insert_with(State::default))
 }
 
-/// Draw `path` as `d`, with the user's values `set`, when the helper is free (replacing
+/// Draw `path` as `d`, with the user's values and pictures `set`, when the helper is free (replacing
 /// anything asked for before and not yet started). Only for a shader the user has drawn already.
-pub fn ask(path: &Path, d: Draw, set: &Values) {
+pub fn ask(path: &Path, d: Draw, set: &Inputs) {
     let start = state(|s| {
         let wanted = (path.to_path_buf(), d, set.clone());
         if s.running {
@@ -141,6 +147,8 @@ pub fn busy() -> bool {
 fn run() {
     // The last file read, kept so a drag doesn't check the file again for each picture.
     let mut ready: Option<(PathBuf, crate::shaderrun::Ready, String, Vec<crate::shaderhelper::Texture>)> = None;
+    // The user's pictures, read once each.
+    let mut chosen: std::collections::HashMap<(String, PathBuf), Option<crate::shaderhelper::Texture>> = Default::default();
     loop {
         let Some((path, d, set)) = state(|s| {
             let w = s.want.take();
@@ -162,7 +170,11 @@ fn run() {
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let (_, r, text, textures) = ready.as_ref().ok_or("It isn't a shader Filescape can read")?;
             let (lang, src, defaults) = r.source.as_ref().ok_or("Nothing to draw")?;
-            let mut drawn = crate::shaderhelper::draw(lang, src, defaults, &set, textures, d)?;
+            // The user's pictures in place of the file's, or of the reference picture.
+            chosen.retain(|k, _| set.1.contains(k));
+            let mut all: Vec<crate::shaderhelper::Texture> = set.1.iter().filter_map(|(n, f)| chosen.entry((n.clone(), f.clone())).or_insert_with(|| crate::shaderrun::load_picture(n, f)).clone()).collect();
+            all.extend(textures.iter().filter(|t| !set.1.iter().any(|(n, _)| n == &t.name)).cloned());
+            let mut drawn = crate::shaderhelper::draw(lang, src, defaults, &set.0, &all, d)?;
             crate::shaderrun::only_used(&mut drawn.answer, text);
             Ok::<_, String>(drawn)
         }))

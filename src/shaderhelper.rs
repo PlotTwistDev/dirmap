@@ -734,7 +734,7 @@ impl Program {
                             (_, true) => (gpu.scene.picture_array.clone(), wgpu::TextureViewDimension::D2Array),
                             _ => (gpu.scene.picture.clone(), wgpu::TextureViewDimension::D2),
                         };
-                        let given = (vd == wgpu::TextureViewDimension::D2).then(|| self.textures.iter().find(|t| Some(t.name.as_str()) == g.name.as_deref())).flatten();
+                        let given = (vd == wgpu::TextureViewDimension::D2).then(|| self.textures.iter().find(|t| g.name.as_deref().is_some_and(|n| n == t.name || n.strip_suffix("_fst") == Some(t.name.as_str())))).flatten();
                         if let Some(t) = given {
                             // A picture the file names, sent with the shader.
                             // With smaller copies, so it doesn't shimmer where it's small.
@@ -1721,8 +1721,13 @@ mod tests {
         let gpu = Gpu::open().unwrap();
         let lang = crate::shaderrun::prepare(&path, None).and_then(|r| r.source).map_or("glsl", |s| s.0);
         let mut p = Program::load(&gpu, lang, &src, a.map(|a| a.defaults).unwrap_or_default()).unwrap();
+        // SHADER_PICTURE=name=file: a picture of the user's own for a texture.
+        if let Some((n, f)) = std::env::var("SHADER_PICTURE").ok().as_deref().and_then(|s| s.split_once('=')) {
+            p.textures = crate::shaderrun::load_picture(n, std::path::Path::new(f)).into_iter().collect();
+        }
         for v in views {
             let (a, px) = p.draw(&gpu, Draw::new(v, 480, 360)).unwrap();
+            eprintln!("{v:?}: reference {:?}", a.reference);
             let o = std::path::Path::new(&out).join(format!("{}-{:?}.png", path.file_stem().unwrap().to_string_lossy(), v));
             image::RgbaImage::from_raw(a.width, a.height, px).unwrap().save(&o).unwrap();
             eprintln!("{} {:.0} ms reference {:?}", o.display(), a.ms, a.reference);
