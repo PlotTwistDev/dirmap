@@ -23,8 +23,6 @@ use std::sync::Arc;
 const ROW_H: f32 = 20.0;
 /// Each level is indented this much.
 const INDENT: f32 = 14.0;
-/// Levels opened by themselves when they fit.
-const AUTO_DEPTH: usize = 3;
 /// Folders whose open branches are remembered.
 const VIEWS_MAX: usize = 64;
 /// The size column and the bar beside it.
@@ -61,11 +59,15 @@ pub(super) struct TreePrefs {
     pub bars: bool,
     /// Work sizes out by themselves on this computer's drives (never on network shares).
     pub auto_sizes: bool,
+    /// Levels opened by themselves, when they fit (1 to 5).
+    pub depth: u8,
+    /// Files listed too, under each folder's folders.
+    pub files: bool,
 }
 
 impl Default for TreePrefs {
     fn default() -> Self {
-        TreePrefs { sort: TreeSort::Name, units: TreeUnits::Mb, bars: true, auto_sizes: true }
+        TreePrefs { sort: TreeSort::Name, units: TreeUnits::Mb, bars: true, auto_sizes: true, depth: 3, files: false }
     }
 }
 
@@ -79,6 +81,8 @@ pub(super) struct FolderTree {
     /// The order the views were last used, oldest first.
     used: Vec<PathBuf>,
     root: Option<PathBuf>,
+    /// Shows only loaded folders (and files) whose names match; cleared for another folder.
+    filter: String,
 }
 
 struct View {
@@ -95,11 +99,24 @@ struct Row {
     size: Option<Size>,
     /// Its share of the folder above, 0 to 1.
     share: f32,
+    /// One of `parent`'s files rather than its folders.
+    file: bool,
 }
 
 enum Act {
     Go(PathBuf),
     Toggle(PathBuf),
+    /// Select a file in the list (its folder shown).
+    Reveal(PathBuf),
+}
+
+/// Which workspace the tree is in: where a click takes you.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum TreeIn {
+    /// The focused pane goes there.
+    Files,
+    /// The map selects and zooms to it.
+    Map,
 }
 
 impl FolderTree {
@@ -118,13 +135,14 @@ impl FolderTree {
     }
 
     /// Open levels by themselves, breadth first, while all of a level fits in `fit` rows.
-    fn auto_open(&mut self, root: &Path, fit: usize, depth: usize) {
+    fn auto_open(&mut self, root: &Path, fit: usize, depth: usize, files: bool) {
         let mut open = HashSet::new();
         let Some(top) = self.reader.get(root) else {
             self.view(root).open = open;
             return;
         };
-        let mut rows = top.dirs.len();
+        let lines = |r: &Read| r.dirs.len() + if files { r.files.len() } else { 0 };
+        let mut rows = lines(&top);
         let mut level: Vec<PathBuf> = top.dirs.iter().filter(|e| !e.is_link).map(|e| root.join(&*e.name)).collect();
         'levels: for _ in 1..depth {
             let mut next = Vec::new();
@@ -135,17 +153,17 @@ impl FolderTree {
                     None => break 'levels, // still reading: wait for the whole level
                 }
             }
-            let more: usize = reads.iter().map(|(_, r)| r.dirs.len()).sum();
+            let more: usize = reads.iter().map(|(_, r)| lines(r)).sum();
             if more == 0 {
                 break;
             }
             if rows + more > fit {
                 // Not all of it: open the first ones that fit, then stop.
                 for (p, r) in reads {
-                    if !r.dirs.is_empty() && rows + r.dirs.len() <= fit {
-                        rows += r.dirs.len();
+                    if lines(&r) > 0 && rows + lines(&r) <= fit {
+                        rows += lines(&r);
                         open.insert(p);
-                    } else if !r.dirs.is_empty() {
+                    } else if lines(&r) > 0 {
                         break;
                     }
                 }
@@ -153,7 +171,7 @@ impl FolderTree {
             }
             rows += more;
             for (p, r) in reads {
-                if !r.dirs.is_empty() {
+                if lines(&r) > 0 {
                     next.extend(r.dirs.iter().filter(|e| !e.is_link).map(|e| p.join(&*e.name)));
                     open.insert(p);
                 }
@@ -184,25 +202,76 @@ impl SizeSource<'_> {
     }
 }
 
-/// The rows showing: depth first through the open folders, siblings in the order asked for.
-fn rows(reader: &crate::foldertree::Reader, root: &Path, open: &HashSet<PathBuf>, sizes: &mut SizeSource, sort: TreeSort) -> Vec<Row> {
+/// The folders and files under `root` already read whose names match `filter`, and every folder
+/// on the way to them (at most `LIMIT` items looked at).
+fn matching(reader: &crate::foldertree::Reader, root: &Path, filter: &str, files: bool) -> HashSet<PathBuf> {
+    const LIMIT: usize = 50_000;
+    let mut keep = HashSet::new();
+    let mut seen = 0;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Some(r) = reader.peek(&dir) else { continue };
+        let names = r.dirs.iter().map(|e| (e, true)).chain(r.files.iter().filter(|_| files).map(|e| (e, false)));
+        for (e, is_dir) in names {
+            seen += 1;
+            if seen > LIMIT {
+                return keep;
+            }
+            let p = dir.join(&*e.name);
+            if crate::fsys::listing::name_matches(filter, &e.name) {
+                // It and the folders above it, up to the top.
+                let mut q = p.clone();
+                while q.starts_with(root) && q != root && keep.insert(q.clone()) {
+                    if !q.pop() {
+                        break;
+                    }
+                }
+            }
+            if is_dir && !e.is_link {
+                stack.push(p);
+            }
+        }
+    }
+    keep
+}
+
+/// The rows showing: depth first through the open folders, siblings in the order asked for,
+/// folders before files. With `keep`, only those (and their folders, opened).
+fn rows(reader: &crate::foldertree::Reader, root: &Path, open: &HashSet<PathBuf>, sizes: &mut SizeSource, prefs: TreePrefs, keep: Option<&HashSet<PathBuf>>) -> Vec<Row> {
     let mut out = Vec::new();
     let Some(top) = reader.peek(root) else { return out };
-    let order = |r: &Read, k: Option<&KidSizes>| -> Vec<usize> {
+    let sort = prefs.sort;
+    let order = |r: &Read, k: Option<&KidSizes>| -> Vec<(bool, usize)> {
         let mut o: Vec<usize> = (0..r.dirs.len()).collect();
         let size = |i: usize| k.and_then(|k| k.kids.get(&r.dirs[i].name)).map(|s| s.bytes);
+        let mut f: Vec<usize> = if prefs.files { (0..r.files.len()).collect() } else { Vec::new() };
+        let fsize = |i: usize| r.files[i].shown_size();
         match sort {
             TreeSort::Name => {}
-            TreeSort::NameDesc => o.reverse(),
+            TreeSort::NameDesc => {
+                o.reverse();
+                f.reverse();
+            }
             // Unknown sizes go last either way.
-            TreeSort::Largest => o.sort_by_key(|&i| std::cmp::Reverse(size(i).map_or(0, |b| b + 1))),
-            TreeSort::Smallest => o.sort_by_key(|&i| size(i).unwrap_or(u64::MAX)),
+            TreeSort::Largest => {
+                o.sort_by_key(|&i| std::cmp::Reverse(size(i).map_or(0, |b| b + 1)));
+                f.sort_by_key(|&i| std::cmp::Reverse(fsize(i)));
+            }
+            TreeSort::Smallest => {
+                o.sort_by_key(|&i| size(i).unwrap_or(u64::MAX));
+                f.sort_by_key(|&i| fsize(i));
+            }
         }
-        o
+        let mut all: Vec<(bool, usize)> = o.into_iter().map(|i| (false, i)).collect();
+        all.extend(f.into_iter().map(|i| (true, i)));
+        if let Some(keep) = keep {
+            all.retain(|&(file, i)| keep.contains(&r.path.join(if file { &*r.files[i].name } else { &*r.dirs[i].name })));
+        }
+        all
     };
     struct Level {
         read: Arc<Read>,
-        order: Vec<usize>,
+        order: Vec<(bool, usize)>,
         pos: usize,
         depth: usize,
         sizes: Option<Arc<KidSizes>>,
@@ -214,20 +283,30 @@ fn rows(reader: &crate::foldertree::Reader, root: &Path, open: &HashSet<PathBuf>
             stack.pop();
             continue;
         }
-        let i = lv.order[lv.pos];
+        let (file, i) = lv.order[lv.pos];
         lv.pos += 1;
         let (read, depth, ks) = (lv.read.clone(), lv.depth, lv.sizes.clone());
+        let total = ks.as_ref().map_or(0, |k| k.total.bytes);
+        if file {
+            let bytes = read.files[i].shown_size();
+            let share = if total > 0 { (bytes as f64 / total as f64) as f32 } else { 0.0 };
+            out.push(Row { parent: read, idx: i, depth, size: Some(Size { bytes, counting: false, partial: false }), share, file: true });
+            continue;
+        }
         let e = &read.dirs[i];
         let size = ks.as_ref().and_then(|k| k.kids.get(&e.name)).copied();
-        let total = ks.as_ref().map_or(0, |k| k.total.bytes);
         let share = match size {
             Some(s) if total > 0 => (s.bytes as f64 / total as f64) as f32,
             _ => 0.0,
         };
-        out.push(Row { parent: read.clone(), idx: i, depth, size, share });
+        out.push(Row { parent: read.clone(), idx: i, depth, size, share, file: false });
         let path = read.path.join(&*e.name);
+        let opened = match keep {
+            Some(keep) => keep.contains(&path),
+            None => open.contains(&path),
+        };
         if !e.is_link
-            && open.contains(&path)
+            && opened
             && let Some(kid) = reader.peek(&path)
         {
             let k = sizes.kids(&path);
@@ -239,7 +318,7 @@ fn rows(reader: &crate::foldertree::Reader, root: &Path, open: &HashSet<PathBuf>
 
 impl App {
     /// The tree of what is inside `root`, filling `size`.
-    pub(super) fn folder_tree(&mut self, ui: &mut egui::Ui, root: &Path, size: Vec2) {
+    pub(super) fn folder_tree(&mut self, ui: &mut egui::Ui, root: &Path, size: Vec2, place: TreeIn) {
         let pal = style::pal(ui);
         let prefs = self.files.prefs.tree;
         let t = &mut self.ftree;
@@ -256,6 +335,7 @@ impl App {
             // Another folder: what was queued for the last one no longer matters.
             t.reader.forget_queue();
             t.root = Some(root.to_path_buf());
+            t.filter.clear();
         }
         let top = t.reader.get(root);
         let slow = crate::foldertree::slow_place(root, &self.drives);
@@ -292,7 +372,7 @@ impl App {
             }
         });
         if let Some(t) = root_sizes.as_ref().map(|k| k.total).filter(|_| top.as_ref().is_some_and(|r| !r.denied)) {
-            let rough = sized.is_some_and(|s| s.0 > 0);
+            let rough = !in_analysis && sized.is_some_and(|s| s.0 > 0);
             let text = format!("{}{}", if t.partial { "≥ " } else if rough { "≈ " } else { "" }, fmt_size(t.bytes, prefs.units));
             let ink = if t.counting { pal.weak } else { pal.strong };
             let resp = head_ui.label(egui::RichText::new(text).color(ink).size(12.0));
@@ -327,12 +407,16 @@ impl App {
             head_ui.add(egui::Spinner::new().size(11.0));
         }
         drop(head_ui);
-        let body = vec2(size.x, (size.y - head_h).max(ROW_H * 3.0));
+        let mut body = vec2(size.x, (size.y - head_h).max(ROW_H * 3.0));
         let Some(top) = top else {
             ui.allocate_exact_size(body, Sense::hover());
             return;
         };
-        if top.dirs.is_empty() {
+        let has_rows = !top.dirs.is_empty() || (prefs.files && top.file_count > 0);
+        if has_rows {
+            body.y -= self.tree_toolbar(ui, root, size.x) + 2.0;
+        }
+        if !has_rows {
             // Nothing to show as a tree: say why.
             let (r, _) = ui.allocate_exact_size(vec2(size.x, body.y.min(96.0)), Sense::hover());
             let (icon, text) = if top.denied {
@@ -353,20 +437,28 @@ impl App {
         let fit = (body.y / ROW_H).floor().max(3.0) as usize;
         let auto = self.ftree.view(root).auto;
         if auto {
-            self.ftree.auto_open(root, fit, if slow { 1 } else { AUTO_DEPTH });
+            self.ftree.auto_open(root, fit, if slow { 1 } else { prefs.depth.clamp(1, 5) as usize }, prefs.files);
         }
         let open = self.ftree.view(root).open.clone();
         let analysis = self.tree.as_ref().filter(|_| self.job.is_none()).map(|t| (self.scanned_path.as_path(), &**t));
         let mut sizes = SizeSource { analysis, sizer: &self.ftree.sizer, metric: self.metric, memo: HashMap::new() };
-        let rows = rows(&self.ftree.reader, root, &open, &mut sizes, prefs.sort);
+        let filter = self.ftree.filter.trim().to_string();
+        let keep = (!filter.is_empty()).then(|| matching(&self.ftree.reader, root, &filter, prefs.files));
+        let rows = rows(&self.ftree.reader, root, &open, &mut sizes, prefs, keep.as_ref());
+        if rows.is_empty() && keep.is_some() {
+            ui.add_space(12.0);
+            ui.vertical_centered(|ui| ui.weak(format!("Nothing here is called \"{filter}\", in the folders read so far.")));
+            return;
+        }
         let font = FontId::proportional(12.5);
         egui::Frame::new().fill(pal.well).corner_radius(style::RADIUS).inner_margin(egui::Margin::same(4)).show(ui, |ui| {
             let inner = body - vec2(8.0, 8.0);
             ui.set_min_size(inner);
             ui.set_max_size(inner);
+            ui.spacing_mut().item_spacing.y = 0.0;
             egui::ScrollArea::vertical().id_salt(("folder-tree", root)).auto_shrink(false).show_rows(ui, ROW_H, rows.len(), |ui, range| {
                 for row in &rows[range] {
-                    if let Some(a) = self.tree_row(ui, row, &open, &font, prefs) {
+                    if let Some(a) = self.tree_row(ui, row, keep.as_ref().unwrap_or(&open), &font, prefs) {
                         act = Some(a);
                     }
                 }
@@ -382,9 +474,105 @@ impl App {
                     v.open.insert(p);
                 }
             }
+            Some(Act::Go(p)) if place == TreeIn::Map => self.tree_to_map(&p, true),
+            Some(Act::Reveal(p)) if place == TreeIn::Map => self.tree_to_map(&p, false),
             Some(Act::Go(p)) => self.files.go(Location::Dir(p)),
+            Some(Act::Reveal(p)) => {
+                if let (Some(dir), Some(name)) = (p.parent(), p.file_name()) {
+                    self.files.reveal(dir.to_path_buf(), vec![name.to_string_lossy().into()]);
+                }
+            }
             None => {}
         }
+    }
+
+    /// In Storage Analysis: select `p` on the map, and zoom into it when it's a folder.
+    fn tree_to_map(&mut self, p: &Path, zoom: bool) {
+        let Some(tree) = self.shown_tree() else { return };
+        let Ok(rel) = p.strip_prefix(&self.scanned_path) else { return };
+        let mut at = Vec::new();
+        let mut n: &crate::scan::Node = &tree;
+        for c in rel.components() {
+            let name = c.as_os_str().to_string_lossy();
+            let Some(i) = n.children.iter().position(|k| *k.name == *name) else { return };
+            at.push(i as u32);
+            n = &n.children[i];
+        }
+        if zoom && n.is_dir {
+            self.zoom = at.clone();
+        }
+        self.select(at);
+    }
+
+    /// The row of controls over the tree: open or close everything, read again, files too,
+    /// and the filter. Returns its height.
+    fn tree_toolbar(&mut self, ui: &mut egui::Ui, root: &Path, w: f32) -> f32 {
+        let h = 26.0;
+        let (r, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+        let mut bar = ui.new_child(egui::UiBuilder::new().max_rect(r).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        bar.spacing_mut().item_spacing.x = 0.0;
+        let pal = style::pal(&bar);
+        // Two small chevrons: down (open all) or right (close all).
+        let chevrons = |ui: &mut egui::Ui, down: bool, tip: &str| {
+            let (rect, resp) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
+            if resp.hovered() {
+                ui.painter().rect_filled(rect, 4.0, pal.hover);
+            }
+            let ink = if resp.hovered() { pal.strong } else { pal.weak };
+            for d in [-3.0, 3.0] {
+                let pts = if down {
+                    let c = rect.center() + vec2(0.0, d);
+                    [c + vec2(-4.0, -2.0), c + vec2(0.0, 2.0), c + vec2(4.0, -2.0)]
+                } else {
+                    let c = rect.center() + vec2(d, 0.0);
+                    [c + vec2(-2.0, -4.0), c + vec2(2.0, 0.0), c + vec2(-2.0, 4.0)]
+                };
+                ui.painter().add(egui::Shape::line(pts.to_vec(), Stroke::new(1.4, ink)));
+            }
+            resp.on_hover_text(tip)
+        };
+        if chevrons(&mut bar, true, "Open every folder read so far").clicked() {
+            let mut all = HashSet::new();
+            let mut stack = vec![root.to_path_buf()];
+            while let Some(d) = stack.pop() {
+                if let Some(r) = self.ftree.reader.peek(&d) {
+                    all.insert(d.clone());
+                    stack.extend(r.dirs.iter().filter(|e| !e.is_link).map(|e| d.join(&*e.name)));
+                }
+                if all.len() > 20_000 {
+                    break;
+                }
+            }
+            all.remove(root);
+            let v = self.ftree.view(root);
+            v.auto = false;
+            v.open = all;
+        }
+        if chevrons(&mut bar, false, "Close every folder").clicked() {
+            let v = self.ftree.view(root);
+            v.auto = false;
+            v.open.clear();
+        }
+        if crate::kit::icon_button(&mut bar, Icon::Refresh, "Read these folders again (and their sizes)").clicked() {
+            self.ftree.reader.forget_under(root);
+            if self.ftree.sizer.sized_for(root).is_some() || self.ftree.sizer.counting(root).is_some() {
+                self.ftree.sizer.forget(root);
+            }
+            self.ftree.view(root).auto = true;
+        }
+        let files = self.files.prefs.tree.files;
+        let fr = crate::kit::icon_button(&mut bar, if files { Icon::File } else { Icon::Folder }, if files { "Showing folders and files: click for folders only" } else { "Showing folders only: click to list files too" });
+        if files {
+            bar.painter().rect_stroke(fr.rect.shrink(2.0), 4.0, Stroke::new(1.0, pal.accent.gamma_multiply(0.6)), egui::StrokeKind::Inside);
+        }
+        if fr.clicked() {
+            self.files.prefs.tree.files = !files;
+            self.ftree.view(root).auto = true;
+        }
+        bar.add_space(6.0);
+        let edit = egui::TextEdit::singleline(&mut self.ftree.filter).hint_text("Filter by name").desired_width(bar.available_width() - 2.0);
+        bar.add(edit).on_hover_text("Shows the folders read so far whose names match, and the folders they're in. * and ? work as wildcards.");
+        h
     }
 
     /// The tree's ⋯ menu. True when something was chosen.
@@ -397,12 +585,24 @@ impl App {
         ui.radio_value(&mut p.sort, TreeSort::Largest, "Size, largest first");
         ui.radio_value(&mut p.sort, TreeSort::Smallest, "Size, smallest first");
         ui.separator();
+        ui.label(egui::RichText::new("Open by themselves, when they fit").weak().size(11.0));
+        ui.horizontal(|ui| {
+            for d in 1..=5u8 {
+                ui.selectable_value(&mut p.depth, d, format!("{d}")).on_hover_text(if d == 1 { "1 level" } else { "levels" });
+            }
+        });
+        ui.separator();
         ui.label(egui::RichText::new("Sizes").weak().size(11.0));
         ui.radio_value(&mut p.units, TreeUnits::Mb, "In MB");
         ui.radio_value(&mut p.units, TreeUnits::Auto, "In KB, MB, GB or TB");
         ui.checkbox(&mut p.bars, "Bars showing each folder's share");
         ui.checkbox(&mut p.auto_sizes, "Work out sizes by themselves").on_hover_text("On this computer's drives. On network shares and cloud drives sizes are only worked out when you ask.");
         let mut done = *p != before;
+        if p.depth != before.depth {
+            for v in self.ftree.views.values_mut() {
+                v.auto = true;
+            }
+        }
         if sizable && ui.button("Recalculate sizes").on_hover_text("Read every folder below this one again").clicked() {
             self.ftree.sizer.forget(root);
             self.ftree.sizer.asked.insert(root.to_path_buf());
@@ -414,7 +614,64 @@ impl App {
         done
     }
 
+    /// A file in the tree (when files are shown): click to select it in the list.
+    fn tree_file_row(&mut self, ui: &mut egui::Ui, row: &Row, font: &FontId, prefs: TreePrefs) -> Option<Act> {
+        let pal = style::pal(ui);
+        let e = &row.parent.files[row.idx];
+        let path = row.parent.path.join(&*e.name);
+        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
+        let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
+        let hovered = resp.hovered();
+        if hovered {
+            p.rect_filled(r, 3.0, pal.hover);
+        }
+        for d in 0..row.depth {
+            let x = r.left() + 7.0 + d as f32 * INDENT;
+            p.vline(x, r.y_range(), Stroke::new(1.0, pal.weak.gamma_multiply(0.22)));
+        }
+        let x0 = r.left() + row.depth as f32 * INDENT;
+        let ir = Rect::from_center_size(pos2(x0 + 22.0, r.center().y), vec2(14.0, 14.0));
+        let tint = self.colors.get(e.ext()).copied().unwrap_or(Color32::GRAY);
+        self.icons.paint_on(&p, ir, false, e.ext(), tint);
+        let mut right = r.right() - 4.0;
+        let text = fmt_size(e.shown_size(), prefs.units);
+        p.text(pos2(right, r.center().y), Align2::RIGHT_CENTER, text, FontId::proportional(11.5), pal.weak);
+        right -= SIZE_W;
+        if prefs.bars && r.width() > 220.0 && !hovered {
+            let bar = Rect::from_min_size(pos2(right - BAR_W, r.center().y - 2.5), vec2(BAR_W, 5.0));
+            p.rect_filled(bar, 2.5, pal.weak.gamma_multiply(0.14));
+            if row.share > 0.0 {
+                p.rect_filled(Rect::from_min_size(bar.min, vec2((BAR_W * row.share).max(1.5), bar.height())), 2.5, tint.gamma_multiply(0.8));
+            }
+            right -= BAR_W + 6.0;
+        }
+        if e.not_local() {
+            let cr = Rect::from_center_size(pos2(right - 6.0, r.center().y), vec2(12.0, 12.0));
+            let all = e.flags & crate::scan::store::ONLINE_ONLY != 0;
+            crate::kit::icons::paint(&p, cr, if all { Icon::Cloud } else { Icon::CloudHalf }, pal.weak);
+            right -= 16.0;
+        }
+        let name_rect = Rect::from_min_max(pos2(ir.right() + 5.0, r.top()), pos2(right - 4.0, r.bottom()));
+        p.with_clip_rect(name_rect.intersect(p.clip_rect())).text(pos2(name_rect.left(), r.center().y), Align2::LEFT_CENTER, &*e.name, font.clone(), if hovered { pal.strong } else { pal.weak });
+        let resp = resp.on_hover_ui(|ui| {
+            ui.label(egui::RichText::new(&*e.name).strong());
+            ui.label(format!("{} ({})", crate::scan::human(e.shown_size()), self.metric.label()));
+            if e.modified > 0 {
+                ui.weak(format!("Modified {}", fmt_time(e.modified)));
+            }
+            if e.not_local() {
+                ui.weak("Not (all) on this computer: it's in the cloud.");
+            }
+            ui.weak("Click to select it in the list. Right-click for more.");
+        });
+        resp.context_menu(|ui| self.tile_menu(ui, &path, false));
+        resp.clicked().then_some(Act::Reveal(path))
+    }
+
     fn tree_row(&mut self, ui: &mut egui::Ui, row: &Row, open: &HashSet<PathBuf>, font: &FontId, prefs: TreePrefs) -> Option<Act> {
+        if row.file {
+            return self.tree_file_row(ui, row, font, prefs);
+        }
         let pal = style::pal(ui);
         let e = &row.parent.dirs[row.idx];
         let path = row.parent.path.join(&*e.name);

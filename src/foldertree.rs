@@ -178,6 +178,11 @@ impl Reader {
         }
     }
 
+    /// Forget `path` and everything under it, so it is read afresh.
+    pub fn forget_under(&mut self, path: &Path) {
+        self.cache.retain(|p, _| !p.starts_with(path));
+    }
+
     /// Still being read.
     pub fn busy(&self, path: &Path) -> bool {
         self.pending.contains(path)
