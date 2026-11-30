@@ -320,7 +320,7 @@ read shows its type's icon instead.
 | **Copy** / **Cut** / **Paste** (**Ctrl+C**, **Ctrl+X**, **Ctrl+V**) | See [Copying, moving and deleting](#copying-moving-and-deleting). |
 | **Copy to Other Pane** / **Move to Other Pane** (**Shift+F5**, **Shift+F6**) | With two panes. |
 | **Rename…** (**F2**) | Renames the item. Only the name is selected at first, not the extension. With several items selected, or on a sequence, it's **Rename N Items…** or **Rename Frames…**: see [Renaming many items](#renaming-many-items). |
-| **Move to Trash…** (**Delete (to Recycle Bin)…** on Windows; **Delete** key) / **Delete Permanently…** (**Shift+Delete**) | Asks first, saying how much is involved. |
+| **Move to Trash…** (**Delete (to Recycle Bin)…** on Windows; **Delete** key) / **Delete Permanently…** (**Shift+Delete**) | Asks first, saying how much is involved. For Move to Trash, tick **Don't ask again** to skip the question from then on (Undo still puts things back); turn it back on in [Settings › Files › Deleting](../settings/reference.md#deleting). Delete Permanently always asks. |
 | **Colour** / **Tags and Note…** | See [Colours, tags and notes](#colours-tags-and-notes). |
 | **Copy Path** (**Ctrl+Shift+C**) / **Copy Name** | Puts the full paths, or just the names, on the clipboard, one per line. On a mapped network drive, **Copy Network (UNC) Path** gives the `\\server\share\…` form. |
 | **Add to Favourites** | Bookmarks the folder in [Favourites](#favourites). |

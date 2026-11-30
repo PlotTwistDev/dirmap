@@ -100,6 +100,15 @@ pub fn files(ui: &mut egui::Ui, cx: &mut PageCx) {
             kit::toggle_row(ui, "Treat application bundles as folders", Some("For developers and administrators: double-click and Enter go inside applications like any folder, and the right-click menu has the folder commands too. Applications keep their icons and names."), &mut d.app_as_folders);
         });
     });
+    kit::section(ui, Icon::Trash, "Deleting", f.of("deleting"), |ui| {
+        let bin = crate::actions::BIN;
+        kit::toggle_row(
+            ui,
+            &format!("Ask before moving to the {bin}"),
+            Some(&format!("Show a confirmation before items go to the {bin}. Off moves them straight away; Undo puts them back. Delete Permanently always asks.")),
+            &mut d.confirm_trash,
+        );
+    });
     kit::section(ui, Icon::Ai, "Ask AI", f.of("ask-ai"), |ui| {
         kit::toggle_row(
             ui,

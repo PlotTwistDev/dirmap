@@ -34,6 +34,7 @@ pub const ENTRIES: &[Entry] = &[
     e(Tab::Files, "apps", "Applications & Executables", "Show application icons", "applications apps icons native icon pictures"),
     e(Tab::Files, "apps", "Applications & Executables", "Hide .app extensions", "applications apps extension .app hide names"),
     e(Tab::Files, "apps", "Applications & Executables", "Double-click to launch applications", "applications apps double click launch run start open enter"),
+    e(Tab::Files, "deleting", "Deleting", if cfg!(windows) { "Ask before moving to the Recycle Bin" } else { "Ask before moving to the Trash" }, "delete trash bin recycle confirm confirmation ask prompt dialog don't ask again warning"),
     e(Tab::Files, "ask-ai", "Ask AI", "Show Ask AI in Files", "ai ask llm assistant chat model question preview pane quick look hide"),
     e(Tab::Files, "ask-ai", "Ask AI", "Conversation text size", "ai ask chat answer font text size larger smaller readable"),
     e(Tab::Files, "ask-ai", "Ask AI", "Show the Model Workshop", "ai model workshop lab experimental shrink quantise quantize merge lora fine tune prune checkpoint modify"),
