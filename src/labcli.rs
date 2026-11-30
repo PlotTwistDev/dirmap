@@ -7,11 +7,11 @@
 use crate::evals;
 use crate::lab::BenchSettings;
 use crate::llm::{Engine, Event, LoadRequest, Message, Request, Role, Sampling};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-#[derive(Serialize, Debug, Default)]
+#[derive(Serialize, Deserialize, Debug, Default)]
 pub struct ModelReport {
     pub file: PathBuf,
     pub size: u64,
@@ -21,13 +21,18 @@ pub struct ModelReport {
     pub read_per_sec: f32,
     pub write_per_sec: f32,
     pub first_token_sec: f32,
-    /// The most memory Filescape used while the model was loaded, sampled as it ran.
+    /// The most memory the copy testing it used, sampled as it ran: each model is tested in a
+    /// fresh copy, so this is the model and a small app. Memory-mapped weights may not all count
+    /// (on a Mac, the footprint leaves out file pages the system can drop).
     pub peak_memory: u64,
     /// Memory in use before the model loaded, to subtract.
     pub memory_before: u64,
     /// Per task group: (passed, of).
     pub tasks: Vec<(String, u32, u32)>,
     pub tasks_seconds: f32,
+    /// How each task went, with the start of the answer, to see why one was missed.
+    #[serde(default)]
+    pub answers: Vec<evals::Outcome>,
     /// Why it stopped early, if it did.
     pub problem: Option<String>,
 }
@@ -38,14 +43,17 @@ pub struct Args {
     pub cpu: bool,
     pub context: u32,
     pub models: Vec<PathBuf>,
+    /// This copy was started by another to test one model.
+    pub child: bool,
 }
 
 pub fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
     let out = it.next().map(PathBuf::from).ok_or("--lab-report needs a file to write the results to")?;
-    let mut a = Args { out, cpu: false, context: 4096, models: Vec::new() };
+    let mut a = Args { out, cpu: false, context: 4096, models: Vec::new(), child: false };
     while let Some(x) = it.next() {
         match x.as_str() {
             "--cpu" => a.cpu = true,
+            "--one" => a.child = true,
             "--context" => a.context = it.next().and_then(|n| n.parse().ok()).ok_or("--context needs a number of tokens")?,
             _ => a.models.push(PathBuf::from(x)),
         }
@@ -58,10 +66,20 @@ pub fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
 
 pub fn run(a: &Args) -> Vec<ModelReport> {
     let set = evals::tasks();
+    // A copy started for one model: test it and write its report.
+    if a.child {
+        let out: Vec<ModelReport> = a.models.iter().map(|p| one(p, a, &set)).collect();
+        if let Ok(j) = serde_json::to_string(&out) {
+            let _ = std::fs::write(&a.out, j);
+        }
+        return out;
+    }
     let mut out = Vec::new();
     for path in &a.models {
         eprintln!("{}", path.display());
-        let r = one(path, a, &set);
+        // Each model in a copy of its own, so its memory starts from nothing and a crash only
+        // loses that model.
+        let r = in_child(path, a).unwrap_or_else(|why| ModelReport { file: path.clone(), problem: Some(why), ..Default::default() });
         if let Some(p) = &r.problem {
             eprintln!("  stopped: {p}");
         }
@@ -73,6 +91,23 @@ pub fn run(a: &Args) -> Vec<ModelReport> {
     }
     println!("{}", table(&out));
     out
+}
+
+fn in_child(path: &PathBuf, a: &Args) -> Result<ModelReport, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let tmp = std::env::temp_dir().join(format!("filescape-lab-{}-{}.json", std::process::id(), Instant::now().elapsed().as_nanos()));
+    let mut c = std::process::Command::new(exe);
+    c.arg("--lab-report").arg(&tmp).arg("--one").arg("--context").arg(a.context.to_string());
+    if a.cpu {
+        c.arg("--cpu");
+    }
+    let status = c.arg(path).status().map_err(|e| format!("couldn't start a copy to test it: {e}"))?;
+    let read = std::fs::read(&tmp).ok().and_then(|b| serde_json::from_slice::<Vec<ModelReport>>(&b).ok());
+    let _ = std::fs::remove_file(&tmp);
+    match read.and_then(|v| v.into_iter().next()) {
+        Some(r) => Ok(r),
+        None => Err(format!("the copy testing it stopped ({status})")),
+    }
 }
 
 /// Waits for the next event, keeping the highest memory seen. None after `limit`.
@@ -147,7 +182,7 @@ fn one(path: &PathBuf, a: &Args, set: &evals::Set) -> ModelReport {
     for item in &set.items {
         e.send(Request::Ask {
             conversation: vec![Message { role: Role::User, text: item.prompt.clone() }],
-            sampling: Sampling { temperature: 0.0, max_tokens: set.max_tokens.unwrap_or(300) },
+            sampling: Sampling { temperature: 0.0, max_tokens: set.max_tokens.unwrap_or(300), quick: true },
             pictures: Vec::new(),
         });
         let mut answer = String::new();
@@ -179,6 +214,7 @@ fn one(path: &PathBuf, a: &Args, set: &evals::Set) -> ModelReport {
     }
     r.tasks_seconds = started.elapsed().as_secs_f32();
     r.tasks = evals::scores(set, &outcomes).into_iter().map(|(g, s)| (g, s.passed, s.total)).collect();
+    r.answers = outcomes;
     r.peak_memory = peak;
     e.send(Request::Unload);
     let _ = next(&e, &mut peak, Duration::from_secs(30));
@@ -199,7 +235,7 @@ pub fn table(rs: &[ModelReport]) -> String {
             r.read_per_sec,
             r.write_per_sec,
             r.first_token_sec,
-            crate::scan::human(r.peak_memory.saturating_sub(r.memory_before)),
+            crate::scan::human(r.peak_memory),
             groups.join(", "),
             r.problem.as_ref().map_or(String::new(), |p| format!(" · {p}")),
         ));
@@ -214,7 +250,8 @@ mod tests {
     #[test]
     fn arguments() {
         let a = parse(["out.json", "--cpu", "--context", "2048", "a.gguf", "b.gguf"].into_iter().map(String::from)).unwrap();
-        assert!(a.cpu);
+        assert!(a.cpu && !a.child);
+        assert!(parse(["o.json", "--one", "a.gguf"].into_iter().map(String::from)).unwrap().child);
         assert_eq!(a.context, 2048);
         assert_eq!(a.models.len(), 2);
         assert!(parse(["out.json"].into_iter().map(String::from)).is_err());
