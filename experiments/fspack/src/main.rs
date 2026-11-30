@@ -74,6 +74,26 @@ fn sm_p(e: u32) -> i32 {
     ((e >> 20) as i32).clamp(1, 4095)
 }
 const SM_INIT: u32 = 1 << 31;
+// context slot: P(1) 18 bits | count 6 bits | bit history 8 bits (n0:3 n1:3 last2:2)
+#[inline]
+fn slot_update(e: &mut u32, y: u32) {
+    let n = (*e >> 8) & 63;
+    let p = (*e >> 14) as i32;
+    let t = if y == 1 { (1 << 18) - 1 } else { 0 };
+    let dt = unsafe { DT[n as usize] };
+    let np = (p + (((t - p) * dt) >> 13)).clamp(0, (1 << 18) - 1) as u32;
+    let st = *e & 255;
+    let (mut n0, mut n1, l) = ((st >> 5) & 7, (st >> 2) & 7, st & 3);
+    if y == 1 {
+        n1 = (n1 + 1).min(7);
+        if n0 > 2 { n0 = (n0 + 1) / 2; }
+    } else {
+        n0 = (n0 + 1).min(7);
+        if n1 > 2 { n1 = (n1 + 1) / 2; }
+    }
+    let l = ((l << 1) | y) & 3;
+    *e = (np << 14) | ((if n < 63 { n + 1 } else { n }) << 8) | (n0 << 5) | (n1 << 2) | l;
+}
 
 // ---------- APM / SSE ----------
 struct Apm {
@@ -120,6 +140,7 @@ struct Mixer {
 }
 impl Mixer {
     fn new(n: usize, ctxs: usize, lr: i32) -> Self {
+        let lr = if lr == 6 { std::env::var("LR").ok().and_then(|v| v.parse().ok()).unwrap_or(3) } else { lr };
         Mixer { n, w: vec![(1 << 16) / 4; n * ctxs], x: vec![0; n], nx: 0, sel: 0, pr: 2048, lr }
     }
     #[inline]
@@ -143,14 +164,14 @@ impl Mixer {
         let err = (((y as i32) << 12) - self.pr) * self.lr;
         let w = &mut self.w[self.sel..self.sel + self.n];
         for i in 0..self.nx {
-            w[i] += (self.x[i] * err + (1 << 9)) >> 10;
+            w[i] += (self.x[i] * err + (1 << 11)) >> 12;
         }
         self.nx = 0;
     }
 }
 
 // ---------- predictor ----------
-const NCTX: usize = 15;
+const NCTX: usize = 18;
 const TBITS: u32 = 22;
 
 struct Predictor {
@@ -158,6 +179,8 @@ struct Predictor {
     t: Vec<Vec<u32>>, // hashed context tables
     base: [u32; NCTX],
     idx: [usize; NCTX],
+    idx2: [usize; NCTX],
+    ind: Vec<u32>,
     slot: [usize; NCTX],
     c0: u32,
     bitpos: u32,
@@ -166,6 +189,7 @@ struct Predictor {
     hist: u64, // last 8 bytes
     hist128: u128,
     word: u32,
+    word1: u32,
     // match model
     mt: Vec<u32>,
     mptr: usize,
@@ -175,6 +199,9 @@ struct Predictor {
     msm_idx: usize,
     mx: Mixer,
     mx2: Mixer,
+    mx3: Mixer,
+    mf: Mixer,
+    known: usize,
     a1: Apm,
     a2: Apm,
     a3: Apm,
@@ -200,6 +227,8 @@ impl Predictor {
             t,
             base: [0; NCTX],
             idx: [0; NCTX],
+            idx2: [0; NCTX],
+            ind: vec![SM_INIT; NCTX * 256],
             slot: [0; NCTX],
             c0: 1,
             bitpos: 0,
@@ -208,14 +237,18 @@ impl Predictor {
             hist: 0,
             hist128: 0,
             word: 0,
+            word1: 0,
             mt: vec![0; 1 << 22],
             mptr: 0,
             mlen: 0,
             mbit: 0,
             msm: vec![SM_INIT; 64 * 2],
             msm_idx: 0,
-            mx: Mixer::new(NCTX + 3, 4 * 256 * 4, 6),
-            mx2: Mixer::new(NCTX + 3, 256 * 8, 6),
+            mx: Mixer::new(2 * NCTX + 3, 4 * 256 * 4, 6),
+            mx2: Mixer::new(2 * NCTX + 3, 256 * 8 * 9, 6),
+            known: 0,
+            mx3: Mixer::new(2 * NCTX + 3, 65536, 6),
+            mf: Mixer::new(4, 256 * 4, 2),
             a1,
             a2,
             a3,
@@ -253,6 +286,9 @@ impl Predictor {
             hash(hash(13, prevw), cur | (lane4 << 24)),       // aligned word: previous 32-bit word
             hash(14, cur | (lane4 << 24) ^ ((prevw >> 24) << 8) ^ ((prev2w >> 24) << 16)), // opcode bytes of 2 previous words
             hash(hash(15, prevw), prev2w ^ (cur << 3) ^ lane4),   // previous two words
+            hash(16, (h & 0xff_ffff_ffff) as u32 ^ ((h >> 32) as u32 & 0xff).rotate_left(24)), // order 5
+            hash(hash(17, self.word1), self.word ^ (b(1) << 24)), // word bigram
+            hash(hash(hash(18, (h & 0xffff_ffff) as u32), (h >> 32) as u32), (self.hist128 >> 64) as u32 & 0xffff), // order 10
         ];
         self.base = c;
     }
@@ -261,6 +297,7 @@ impl Predictor {
         let c0 = self.c0;
         let mask = (1u32 << TBITS) - 1;
         if self.bitpos & 3 == 0 {
+            self.known = 0;
             for i in 0..NCTX {
                 let h = hash(self.base[i], c0);
                 let sl = ((h & mask) & !15) as usize;
@@ -273,6 +310,8 @@ impl Predictor {
                     for k in 1..16 {
                         t[sl + k] = SM_INIT;
                     }
+                } else if matches!(i, 2 | 3 | 4 | 5 | 6 | 15 | 16 | 17) && (t[sl + 1] >> 8) & 63 >= 2 {
+                    self.known += 1;
                 }
                 self.slot[i] = sl;
             }
@@ -282,10 +321,15 @@ impl Predictor {
         for i in 0..NCTX {
             let ix = self.slot[i] + sub;
             self.idx[i] = ix;
-            let p = sm_p(self.t[i][ix]);
-            let s = self.tb.st(p);
+            let e = self.t[i][ix];
+            let s = self.tb.st(((e >> 20) as i32).clamp(1, 4095));
             self.mx.add(s);
             self.mx2.add(s);
+            let j = i * 256 + (e & 255) as usize;
+            self.idx2[i] = j;
+            let s2 = if e & 255 == 0 { 0 } else { self.tb.st(sm_p(self.ind[j])) };
+            self.mx.add(s2);
+            self.mx2.add(s2);
         }
         // match model
         if self.mlen > 0 {
@@ -323,8 +367,19 @@ impl Predictor {
         let lane4 = self.pos & 3;
         let p1 = self.mx.mix((mb * 4 + lane4) * 256 + c0 as usize, &self.tb);
         let c1 = (self.hist & 0xff) as usize;
-        let p2 = self.mx2.mix(c1 * 8 + self.bitpos as usize, &self.tb);
-        let pm = self.tb.sq((self.tb.st(p1) + self.tb.st(p2)) >> 1);
+        let p2 = self.mx2.mix((self.known * 8 + self.bitpos as usize) * 256 + c1, &self.tb);
+        let n = self.mx2.nx;
+        let (a, b) = (&self.mx2.x[..n], &mut self.mx3.x[..n]);
+        b.copy_from_slice(a);
+        self.mx3.nx = n;
+        let c2b = ((self.hist >> 8) & 0xff) as usize;
+        let p3 = self.mx3.mix(((c2b << 8) | c0 as usize) & 0xffff, &self.tb);
+        let (s1, s2, s3) = (self.tb.st(p1), self.tb.st(p2), self.tb.st(p3));
+        self.mf.add(s1);
+        self.mf.add(s2);
+        self.mf.add(s3);
+        self.mf.add(256);
+        let pm = self.mf.mix(c0 as usize + 256 * (self.mlen.min(3)), &self.tb);
         self.pr_mix = pm;
         let c2 = ((self.hist >> 8) & 0xff) as usize;
         let q1 = self.a1.pp(pm, c0 as usize, &self.tb);
@@ -337,7 +392,8 @@ impl Predictor {
 
     fn update(&mut self, y: u32) {
         for i in 0..NCTX {
-            sm_update(&mut self.t[i][self.idx[i]], y, 255);
+            slot_update(&mut self.t[i][self.idx[i]], y);
+            sm_update(&mut self.ind[self.idx2[i]], y, 1023);
         }
         if self.msm_idx != usize::MAX {
             sm_update(&mut self.msm[self.msm_idx], y, 1023);
@@ -347,6 +403,8 @@ impl Predictor {
         }
         self.mx.update(y);
         self.mx2.update(y);
+        self.mx3.update(y);
+        self.mf.update(y);
         self.a1.update(y);
         self.a2.update(y);
         self.a3.update(y);
@@ -364,7 +422,8 @@ impl Predictor {
             let ch = c.to_ascii_lowercase();
             if ch.is_ascii_alphanumeric() {
                 self.word = hash(self.word, ch as u32);
-            } else {
+            } else if self.word != 0 {
+                self.word1 = self.word;
                 self.word = 0;
             }
             // match model update
