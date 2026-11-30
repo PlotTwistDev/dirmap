@@ -74,6 +74,7 @@ mod lens;
 mod getmodel;
 mod inspect;
 mod lineage;
+mod evals;
 mod mailview;
 mod midiview;
 mod palette;
