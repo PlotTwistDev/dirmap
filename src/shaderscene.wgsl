@@ -51,7 +51,12 @@ struct V {
     let t = textureSample(pic, samp, i.uv).rgb;
     // The shader's picture is sRGB-encoded: back to linear before lighting.
     let tex = pow(t, vec3f(2.2));
-    let albedo = select(vec3f(0.22), tex, sc.params.x > 0.5 && i.m > 0.5);
+    var albedo = select(vec3f(0.22), tex, sc.params.x > 0.5 && i.m > 0.5);
+    if (sc.params.y > 0.5 && i.m > 0.5) {
+        // Clay, as a vertex stage with no fragment stage is shown.
+        let c = floor(i.uv * 8.0);
+        albedo = vec3f(0.30, 0.26, 0.22) * select(1.0, 0.8, ((i32(c.x) + i32(c.y)) & 1) == 1);
+    }
     return vec4f(srgb(shade(albedo, i.n, i.world, 40.0, 0.3)), 1.0);
 }
 

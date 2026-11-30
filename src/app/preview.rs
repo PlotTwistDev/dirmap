@@ -3045,12 +3045,19 @@ fn shader_picture(ui: &mut egui::Ui, path: &Path, sh: &ShaderShown, view: crate:
             // The user's values for the shader's inputs, for this file only.
             let set_id = egui::Id::new(("preview-shader-set", path));
             let mut set: crate::shaderlive::Inputs = ui.data(|d| d.get_temp(set_id)).unwrap_or_default();
-            let live_wanted = playing || !look.standard(view) || !set.0.is_empty() || !set.1.is_empty();
+            let slots = texture_slots(&base_answer.reference, sh.ready.as_ref().map(|r| &r.textures[..]).unwrap_or(&[]));
+            // Before and after: what a filter starts from, or the object before a vertex stage
+            // moves it.
+            let mover = sh.info.stages.contains(&crate::shader::Stage::Vertex);
+            let comparable = if view == crate::shaderrun::View::Object { mover } else { !slots.is_empty() && !mover };
+            let before_id = egui::Id::new(("preview-shader-before", path));
+            let mut before = comparable && ui.data(|d| d.get_temp::<bool>(before_id)).unwrap_or(false);
+            let live_wanted = playing || before || !look.standard(view) || !set.0.is_empty() || !set.1.is_empty();
             // Drawn live: smaller while it moves, full size once it stops.
             let mut live = sh.live.lock().unwrap_or_else(|e| e.into_inner());
             if live_wanted {
                 let size = if playing || dragging { [400, 300] } else { crate::shaderrun::PANE_SIZE };
-                let want = (look.draw(view, size), set.clone());
+                let want = (crate::shaderhelper::Draw { before, ..look.draw(view, size) }, set.clone());
                 if live.1.as_ref() != Some(&want) {
                     crate::shaderlive::ask(path, want.0, &want.1);
                     live.1 = Some(want);
@@ -3066,9 +3073,9 @@ fn shader_picture(ui: &mut egui::Ui, path: &Path, sh: &ShaderShown, view: crate:
                 live.1 = None;
             }
             let shown = live.0.as_ref().filter(|x| live_wanted && x.3.view == view);
-            let (tex, a, drawn_at) = match shown {
-                Some((_, t, a, d, _)) => (t.clone(), a.clone(), d.time),
-                None => (base.clone(), base_answer.clone(), crate::shaderhelper::Draw::TIME),
+            let (tex, a, drawn_at, shows_before) = match shown {
+                Some((_, t, a, d, _)) => (t.clone(), a.clone(), d.time, d.before),
+                None => (base.clone(), base_answer.clone(), crate::shaderhelper::Draw::TIME, false),
             };
             let waiting = live_wanted && (crate::shaderlive::busy() || shown.is_none_or(|x| live.1.as_ref().is_some_and(|w| w.0 != x.3 || w.1 != x.4)));
             drop(live);
@@ -3082,7 +3089,6 @@ fn shader_picture(ui: &mut egui::Ui, path: &Path, sh: &ShaderShown, view: crate:
             let params_open_id = egui::Id::new("preview-shader-params-open");
             let params_open = !params.is_empty() && ui.data_mut(|d| *d.get_persisted_mut_or_insert_with(params_open_id, || true));
             let params_h = if params.is_empty() { 0.0 } else if params_open && roomy { (params.len() as f32 * 24.0 + 28.0).min(avail.y * 0.3) } else { 24.0 };
-            let slots = texture_slots(&base_answer.reference, sh.ready.as_ref().map(|r| &r.textures[..]).unwrap_or(&[]));
             let pictures_h = if slots.is_empty() { 0.0 } else { 26.0 };
             let room = vec2(avail.x, (avail.y - params_h - pictures_h - if roomy { 86.0 } else { 56.0 }).max(avail.y * 0.45));
             let ts = tex.size_vec2();
@@ -3145,6 +3151,10 @@ fn shader_picture(ui: &mut egui::Ui, path: &Path, sh: &ShaderShown, view: crate:
                         look.reset_view();
                     }
                 }
+                if comparable {
+                    let what = if object { "Show the reference object as it is, before the vertex stage moves it. Click again for after" } else { "Show the picture this filter starts from. Click again for after" };
+                    ui.toggle_value(&mut before, "Before").on_hover_text(what);
+                }
                 if animated {
                     if ui.small_button(if playing { "⏸ Pause" } else { "▶ Play" }).on_hover_text("Run it with time moving. It stops when you look at another file or switch away from Filescape").clicked() {
                         playing = !playing;
@@ -3168,6 +3178,7 @@ fn shader_picture(ui: &mut egui::Ui, path: &Path, sh: &ShaderShown, view: crate:
                     ui.label(egui::RichText::new("Preview").strong());
                 }
                 let what = if object { format!("{} · {}", look.shape.label(), look.lighting.label()) } else { view.label().to_string() };
+                let what = if shows_before { format!("Before · {what}") } else { what };
                 if matches!(job, Some(Job::Running)) {
                     ui.add(egui::Spinner::new().size(12.0));
                 } else if ui.small_button("Render again").on_hover_text("Draw the standard view again, for the map and this preview").clicked() {
@@ -3181,6 +3192,7 @@ fn shader_picture(ui: &mut egui::Ui, path: &Path, sh: &ShaderShown, view: crate:
             ui.data_mut(|d| {
                 d.insert_persisted(look_id, look);
                 d.insert_temp(play_id, playing);
+                d.insert_temp(before_id, before);
                 d.insert_temp(set_id, set);
             });
             if playing || waiting || dragging {
