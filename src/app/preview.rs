@@ -1577,7 +1577,7 @@ impl App {
                 ui.add_space(2.0);
                 let w = ui.available_width();
                 let h = (tall - 96.0).max(140.0);
-                self.folder_tree(ui, &dir, vec2(w, h));
+                self.folder_tree(ui, &dir, vec2(w, h), super::ftree::TreeIn::Files);
                 ui.add_space(6.0);
                 ui.label(egui::RichText::new("Select an item to see its preview. Space opens a large preview.").color(pal.weak).size(11.5));
                 return;
@@ -1609,7 +1609,7 @@ impl App {
             let facts = ui.data(|d| d.get_temp::<f32>(egui::Id::new("files-preview-facts"))).unwrap_or(150.0);
             let above = ui.cursor().top() - ui.max_rect().top();
             let h = (tall - above - facts - 10.0).max(tall * 0.45).max(140.0);
-            self.folder_tree(ui, &path, vec2(w, h));
+            self.folder_tree(ui, &path, vec2(w, h), super::ftree::TreeIn::Files);
         } else {
             // The facts' height as last drawn (they're drawn after the preview).
             let facts = ui.data(|d| d.get_temp::<f32>(egui::Id::new("files-preview-facts"))).unwrap_or(150.0);

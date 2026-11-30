@@ -542,9 +542,18 @@ counted once and links aren't followed, as in Storage Analysis.
 - On this computer's drives the adding up stops after 250,000 files; the total then reads
   **≥** (at least), and **Continue** adds up the rest. **≈** means some items couldn't be read,
   so the real total may be a little more. Point at the total for details.
-- **⋯** above the tree sorts folders by name or size (either way round), writes sizes in MB (so
-  they line up) or in KB/MB/GB/TB, shows or hides the bars, turns automatic sizes off, and
-  **Recalculate sizes** reads everything again.
+- **⋯** above the tree sorts folders by name or size (either way round), sets how many levels
+  open by themselves (1 to 5), writes sizes in MB (so they line up) or in KB/MB/GB/TB, shows or
+  hides the bars, turns automatic sizes off, and **Recalculate sizes** reads everything again.
+
+The buttons over the tree open every folder read so far, or close them all; read the folders
+(and their sizes) again; and list files too, under each folder's folders (click a file to select
+it in the list). **Filter by name** keeps only the folders and files read so far whose names
+match, with the folders they're in opened; `*` and `?` work as wildcards. Choosing another folder
+clears the filter.
+
+In Storage Analysis, a folder picked on the map shows the same tree in its preview pane, with
+sizes from the analysis. Clicking a folder there zooms the map into it and selects it.
 
 Folders are read a level at a time as they come into view, only their names and details, never
 the files' contents, so nothing is downloaded from the cloud and selecting a folder never starts a
