@@ -110,6 +110,9 @@ pub struct Info {
     /// The class a Hugging Face `config.json` names (`Qwen3ForCausalLM`), or `diffusers:` and
     /// the pipeline a `model_index.json` names. Says what kind of model it is (`crate::modelkind`).
     pub hint: Option<String>,
+    /// GGUF tensors in a number type Filescape's llama.cpp doesn't know (from a fork such as
+    /// Microsoft's bitnet.cpp), so it can't load the model.
+    pub unknown_types: bool,
 }
 
 /// One file of a model.
@@ -146,7 +149,7 @@ pub struct Model {
 impl Model {
     /// Filescape can load and run this model itself (phase 2): a whole GGUF model on this computer.
     pub fn runnable(&self) -> bool {
-        self.format == Format::Gguf && !self.info.companion && !self.orphan && self.files.iter().all(|f| !f.not_local)
+        self.format == Format::Gguf && !self.info.companion && !self.info.unknown_types && !self.orphan && self.files.iter().all(|f| !f.not_local)
     }
 
     /// "llama · 8B · Q4_K_M · 8K context".
@@ -446,7 +449,7 @@ fn is_generic_stem(stem: &str) -> bool {
     matches!(
         stem.to_ascii_lowercase().as_str(),
         "model" | "pytorch_model" | "diffusion_pytorch_model" | "consolidated" | "adapter_model" | "tf_model" | "flax_model"
-            | "weights" | "model_weights" | "openvino_model"
+            | "weights" | "model_weights" | "openvino_model" | "output"
     ) || stem.starts_with("consolidated.")
 }
 
@@ -489,25 +492,30 @@ fn read_info(format: Format, files: &[File]) -> Info {
         Format::Gguf => gguf_info(&first.path).unwrap_or_default(),
         Format::Safetensors => {
             // Parameters are counted over all shards.
+            // A quantisation config beside the weights says how they are packed (GPTQ, AWQ and
+            // MLX keep several weights in each 32-bit number), so shapes alone would miscount.
+            let dir = crate::compress::publisher_dir(&first.path, false);
+            let cfg = dir.as_deref().and_then(crate::compress::read_config);
             let mut info = Info::default();
-            let mut total = 0u64;
+            let mut total = Some(0u64);
             let mut dtypes: HashMap<String, u64> = HashMap::new();
             for f in files.iter().filter(|f| !f.not_local && format_of(f) == Format::Safetensors) {
-                if let Some((n, d)) = safetensors_params(&f.path) {
-                    total += n;
+                if let Some((n, d)) = safetensors_params(&f.path, cfg.as_ref()) {
+                    total = total.zip(n).map(|(a, b)| a + b);
                     for (k, v) in d {
                         *dtypes.entry(k).or_default() += v;
                     }
                 }
             }
-            if total > 0 {
-                info.params = Some(params_label(total));
-                info.quant = dtypes.into_iter().max_by_key(|(_, n)| *n).map(|(d, _)| d);
-            }
-            info.hint = first.path.parent().and_then(config_hint);
+            info.params = total.filter(|&n| n > 0).map(params_label);
+            info.quant = match &cfg {
+                Some(c) => Some(c.label()),
+                None => dtypes.into_iter().max_by_key(|(_, n)| *n).map(|(d, _)| d),
+            };
+            info.hint = dir.as_deref().and_then(config_hint);
             info
         }
-        _ => Info { hint: first.path.parent().and_then(config_hint), ..Default::default() },
+        _ => Info { hint: crate::compress::publisher_dir(&first.path, false).as_deref().and_then(config_hint), ..Default::default() },
     }
 }
 
@@ -786,7 +794,9 @@ pub fn projector(m: &Model) -> Option<PathBuf> {
 
 /// What a GGUF file says about itself, from its metadata (the tensor directory isn't read).
 pub fn gguf_info(path: &Path) -> Option<Info> {
-    let h = crate::gguf::read(path, false).ok()?;
+    // The tensor directory is small beside the weights, and says whether every number type is
+    // one llama.cpp knows.
+    let h = crate::gguf::read(path, true).ok()?;
     Some(info_of(&h))
 }
 
@@ -801,6 +811,7 @@ pub fn info_of(h: &crate::gguf::Header) -> Info {
         companion: matches!(arch.as_deref(), Some("clip" | "mllama_vision")) || h.str("general.type").is_some_and(|t| t == "adapter" || t == "mmproj"),
         arch,
         hint: None,
+        unknown_types: h.tensors.iter().any(|t| crate::gguf::type_name(t.kind) == "unknown"),
     };
     if info.arch.as_deref() == Some("clip") {
         info.arch = Some("vision projector".into());
@@ -856,9 +867,10 @@ pub(crate) fn ftype_name(t: u64) -> Option<&'static str> {
 
 // ---------- safetensors ----------
 
-/// Parameter count and bytes per data type, from a safetensors header (8-byte length, then JSON
-/// naming every tensor with its type and shape).
-fn safetensors_params(path: &Path) -> Option<(u64, HashMap<String, u64>)> {
+/// Parameter count and elements per data type, from a safetensors header (8-byte length, then
+/// JSON naming every tensor with its type and shape). The count is None when the weights are
+/// packed in a way that can't be unpacked from the shapes (see [`crate::compress::weights_in`]).
+fn safetensors_params(path: &Path, cfg: Option<&crate::compress::Config>) -> Option<(Option<u64>, HashMap<String, u64>)> {
     let mut f = std::fs::File::open(path).ok()?;
     let len = read_u64(&mut f)?;
     if len > 100 << 20 {
@@ -867,15 +879,16 @@ fn safetensors_params(path: &Path) -> Option<(u64, HashMap<String, u64>)> {
     let mut b = vec![0u8; len as usize];
     f.read_exact(&mut b).ok()?;
     let json: serde_json::Value = serde_json::from_slice(&b).ok()?;
-    let mut total = 0u64;
+    let mut total = Some(0u64);
     let mut dtypes: HashMap<String, u64> = HashMap::new();
     for (k, t) in json.as_object()? {
         if k == "__metadata__" {
             continue;
         }
         let n: u64 = t["shape"].as_array()?.iter().map(|d| d.as_u64().unwrap_or(0)).product();
-        total += n;
-        if let Some(d) = t["dtype"].as_str() {
+        let d = t["dtype"].as_str().unwrap_or("");
+        total = total.zip(crate::compress::weights_in(k, d, n, cfg)).map(|(a, b)| a + b);
+        if !d.is_empty() {
             *dtypes.entry(d.to_string()).or_default() += n;
         }
     }

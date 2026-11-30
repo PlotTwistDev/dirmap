@@ -80,6 +80,7 @@ mod mailview;
 mod midiview;
 mod palette;
 mod models;
+mod compress;
 mod modelkind;
 mod mapview;
 mod model3d;

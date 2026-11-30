@@ -949,6 +949,12 @@ fn why_not_runnable(m: &Model) -> String {
     if m.files.iter().any(|f| f.not_local) {
         return "Some of its files are only in the cloud. Download them to run it.".into();
     }
+    if m.info.unknown_types {
+        return "It uses a number type Filescape's llama.cpp doesn't know, such as the I2_S of Microsoft's bitnet.cpp, so it needs the app it was made for. A GGUF build in a standard type (TQ1_0, TQ2_0, Q4_K_M...) would run here.".into();
+    }
+    if let Some(q) = m.info.quant.as_deref().filter(|q| m.format == Format::Safetensors && !q.starts_with('F') && !q.starts_with("BF")) {
+        return format!("Filescape runs GGUF models. This one is {q} in safetensors format: it can be inspected here, and runs in the software made for it. A GGUF build of the same model would run here.");
+    }
     match m.format {
         Format::Gguf => "Filescape can't run this file.".into(),
         f => format!(
