@@ -909,15 +909,18 @@ separately). Copying an item into the folder it's already in never asks: the cop
 
 **Ctrl+Z** (**⌘Z** on a Mac) undoes the last change Filescape made: a copy, a move, a rename, a new
 folder or file, or **Move to Trash**. Press it again to undo the one before; Filescape remembers the
-last 30. After a change, the status bar also shows an **Undo** button beside its note, and the
-right-click menu of empty space in the list has **Undo**.
+last 30. It works wherever you are in the window (the file list, the sidebar, the map or the
+preview), except while you're typing in a box. After a change, the status bar also shows an
+**Undo** button beside its note, and the right-click menu of empty space in the list has **Undo**.
 
-- Undoing a copy or a new item sends it to the Recycle Bin or Trash, so nothing is lost.
+- Undoing a copy or a new item sends it to the Recycle Bin or Trash, so nothing is lost. A copy
+  you've changed since (a file saved, or something added to or removed from a copied folder) is
+  left where it is, and Filescape says so, so Undo never takes away later work.
 - Undoing a move or a rename puts the items back where they were.
 - Undoing **Move to Trash**, or a **Replace**, takes the items back out of the bin. If an item
   can't be found there (it was emptied, or the drive has no bin, as on a network share), Filescape
   says so and you can restore it yourself.
-- **Delete Permanently** can't be undone, which is why it asks first.
+- **Delete Permanently** can't be undone, which is why it asks first and says so.
 - If an item can't go to the Recycle Bin or Trash, Filescape says why and offers **Delete
   Permanently** instead.
 - A disk image (such as a `.sparsebundle` or `.dmg`) that's open as a drive can't be deleted until

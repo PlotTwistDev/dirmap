@@ -405,7 +405,7 @@ impl App {
             if !out.steps.is_empty() {
                 self.marks_follow(&out.steps);
                 self.ops.redo.clear();
-                self.ops.undo.push(UndoEntry { label: transfer::describe(&out.steps), steps: out.steps });
+                self.ops.undo.push(UndoEntry { label: transfer::describe(&out.steps), steps: out.steps, at: std::time::SystemTime::now() });
                 if self.ops.undo.len() > UNDO_MAX {
                     self.ops.undo.remove(0);
                 }

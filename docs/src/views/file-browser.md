@@ -112,8 +112,9 @@ that's part of the selection drags the whole selection.
 
 ### Things to know
 
-- There's no Undo. A move or rename can be reversed by doing it again the other way; use
-  **Delete (to Recycle Bin)** rather than **Delete Permanently** if you might want something back.
+- **Ctrl+Z** (**⌘Z** on a Mac) undoes the last copy, move, rename, new item or **Move to Trash**,
+  as in the [File Manager](file-manager.md#undo). **Delete Permanently** can't be undone, so use
+  **Move to Trash** if you might want something back.
 - Only one file operation runs at a time. Its progress shows in the status bar.
 - Moving to another drive copies the items and then deletes the originals.
 

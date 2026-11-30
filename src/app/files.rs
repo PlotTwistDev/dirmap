@@ -1322,6 +1322,20 @@ impl App {
         } else if models {
             self.set_workspace(Workspace::Models);
         }
+        // Undo and Redo work wherever the pointer or focus is (the map, the sidebar, the
+        // preview), not only in a file list, except while typing.
+        if ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        let (redo, undo) = ctx.input_mut(|i| {
+            let redo = i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Z) || i.consume_key(egui::Modifiers::COMMAND, egui::Key::Y);
+            (redo, !redo && i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z))
+        });
+        if redo {
+            self.redo_last();
+        } else if undo {
+            self.undo_last();
+        }
     }
 
     /// Analyse `dir` without leaving the File Manager: the dock opens and shows the scan, and
@@ -3388,8 +3402,6 @@ impl App {
             Hidden,
             Act(FAction),
             NewFolder,
-            Undo,
-            Redo,
             OtherPane,
             Swap,
             Find(String),
@@ -3439,12 +3451,6 @@ impl App {
             }
             if i.consume_key(M::COMMAND, Key::U) {
                 return Some(Do::Swap);
-            }
-            if i.consume_key(M::COMMAND | M::SHIFT, Key::Z) || i.consume_key(M::COMMAND, Key::Y) {
-                return Some(Do::Redo);
-            }
-            if i.consume_key(M::COMMAND, Key::Z) {
-                return Some(Do::Undo);
             }
             if i.consume_key(M::ALT, Key::ArrowLeft) {
                 return Some(Do::Back);
@@ -3582,8 +3588,6 @@ impl App {
                 }
             }
             Do::Swap => self.files.swap_panes(),
-            Do::Undo => self.undo_last(),
-            Do::Redo => self.redo_last(),
             Do::Refresh => self.files.refresh(),
             Do::Hidden => self.files.prefs.show_hidden = !self.files.prefs.show_hidden,
             Do::NewFolder => {
