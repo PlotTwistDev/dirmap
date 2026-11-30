@@ -53,10 +53,15 @@ tried, and what it would download, before anything happens:
 | **Lightweight** | Qwen3 0.6B (Q8_0) | 610 MB | about 1.3 GB |
 | **Balanced** | Qwen3 1.7B (Q8_0) | 1.7 GB | about 2.4 GB |
 | **Balanced** | Qwen3 4B (Q4_K_M) | 2.3 GB | about 3.4 GB |
+| **Experimental** | Qwen3 8B (IQ2_M) | 2.8 GB | about 4 GB |
 | **Larger** | Qwen3 8B (Q4_K_M) | 4.7 GB | about 6 GB |
 
-All four are made by Qwen (Alibaba Cloud), answer in many languages and can think before they
-answer. Each row says whether it fits this computer's memory. Filescape picks the largest
+All are Qwen (Alibaba Cloud) models that answer in many languages and can think before they
+answer. The **Experimental** one is Qwen3 8B squeezed to about 2 bits per weight, so it needs
+about 4 GB instead of 6. Qwen doesn't make that file: it comes from bartowski, who makes widely
+used builds, and Filescape says so before you download it. In Filescape's tests it did as well as
+the 4-bit build on file tasks, but the test was short, and it's slower on computers without a
+graphics chip. Filescape never picks it for you. Each row says whether it fits this computer's memory. Filescape picks the largest
 **Balanced** one that fits; click another to pick it. The profiles say what each one is for, not
 how well it answers: try them on your own questions in the [Lab](model-lab.md).
 
@@ -66,8 +71,8 @@ which you can open, and the folder it's saved in: `%LOCALAPPDATA%\Filescape\Mode
 `~/Library/Application Support/Filescape/Models` on a Mac and `~/.local/share/filescape/models`
 on Linux.
 
-Press **Download** to get it, or **Not now**. The file comes from Qwen's own page on Hugging Face,
-at a fixed version, and Filescape checks its SHA-256 checksum before using it; a file that doesn't
+Press **Download** to get it, or **Not now**. The file comes from Qwen's own page on Hugging Face
+(bartowski's, for the Experimental one), at a fixed version, and Filescape checks its SHA-256 checksum before using it; a file that doesn't
 match is removed. When it's done, Filescape lists it and loads it, ready for your first question.
 Nothing already on your computer is removed or replaced.
 
