@@ -512,6 +512,27 @@ arrow beside it lists other apps, as [Open With](#open-with) does; **Details** l
 known about it: kind, size, dates and, for images, the dimensions and pixel format. Drag its edge
 to make it wider.
 
+### Folders in the preview pane
+
+Select a folder and the preview pane shows what is inside it as a tree, up to three levels deep
+when they fit (one level on network shares, servers, mounted cloud drives and inside archives).
+With nothing selected, it shows the tree of the folder you are in.
+
+- Click a folder's name to go straight there in the pane you are working in. The path bar and
+  **Back** follow, so **Back** returns to where you were.
+- Click the arrow beside a folder to open or close it without going anywhere. Deeper folders are
+  read when you open them.
+- Right-click a folder for the usual menu: **Open in New Tab**, **Open in Other Pane**,
+  **Copy Path**, **Analyse This Folder**, **Ask AI**, **Add to Favourites** and the rest.
+- Empty folders are faded and say *empty*; folders you can't open say *no access*. A link to a
+  folder has a small arrow on its icon and isn't opened in the tree, so links can never lead
+  round in a circle. A cloud mark shows when files inside are only (or partly) in the cloud.
+  Point at a folder to see how many folders and files it holds.
+
+Folders are read a level at a time as they come into view, only their names and details, never
+the files' contents, so nothing is downloaded from the cloud and selecting a folder never starts a
+scan of everything below it. Folders you looked at recently show again at once.
+
 ### Previous and next file
 
 Quick Look and the preview pane (here and in Storage Analysis) have **◀** and **▶** at the top, with

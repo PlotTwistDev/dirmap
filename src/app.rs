@@ -76,6 +76,7 @@ mod rails;
 mod viz;
 mod appmap;
 mod focusui;
+mod ftree;
 pub(crate) mod style;
 use files::Workspace;
 
@@ -247,6 +248,8 @@ pub struct App {
     pub(crate) licence: crate::licence::Licensing,
     dialog: settings::Dialog,
     icons: Icons,
+    /// The preview panel's folder tree (see `ftree.rs`).
+    ftree: ftree::FolderTree,
     /// The drag card and drop highlight (see `drag.rs`).
     drag: drag::Drag,
     /// `--all-fs` on the command line overrides the "stay on drive" setting for this run.
@@ -434,6 +437,7 @@ impl App {
             licence: crate::licence::Licensing::load(),
             dialog: Default::default(),
             icons: Icons::default(),
+            ftree: Default::default(),
             drag: Default::default(),
             force_all_fs,
             applied_theme: None,
