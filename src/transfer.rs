@@ -773,3 +773,102 @@ mod bin_tests {
         fs::remove_dir_all(&d).ok();
     }
 }
+
+// ---------- links ----------
+
+/// What a new link to `name` is called, the `n`th try (0 first): the plain name when it's free
+/// elsewhere (`first_free`), then as each system names them: "report.pdf alias" (macOS), "Link to
+/// report.pdf" (Linux), "report.pdf - Shortcut.lnk" (Windows), numbered after that.
+pub fn link_name(name: &str, n: usize, first_free: bool) -> String {
+    if cfg!(windows) {
+        return if n == 0 { format!("{name} - Shortcut.lnk") } else { format!("{name} - Shortcut ({}).lnk", n + 1) };
+    }
+    match (n, first_free) {
+        (0, true) => name.to_string(),
+        (k, true) => link_name(name, k - 1, false),
+        (0, false) if cfg!(target_os = "macos") => format!("{name} alias"),
+        (0, false) => format!("Link to {name}"),
+        (k, false) if cfg!(target_os = "macos") => format!("{name} alias {}", k + 1),
+        (k, false) => format!("Link to {name} {}", k + 1),
+    }
+}
+
+/// Make a link to `src` in `dir`: a symbolic link (an alias Finder follows) on macOS and Linux,
+/// a shortcut on Windows. Returns where it was made.
+pub fn make_link(src: &Path, dir: &Path) -> Result<PathBuf, String> {
+    let name = src.file_name().map(|n| n.to_string_lossy().to_string()).ok_or_else(|| format!("{} can't be linked to.", src.display()))?;
+    let first_free = src.parent() != Some(dir);
+    let at = (0..1000).map(|n| dir.join(link_name(&name, n, first_free))).find(|p| p.symlink_metadata().is_err()).ok_or("There are too many links with that name already.")?;
+    write_link(src, &at).map_err(|e| format!("Couldn't make a link to {name}: {}", why(&e)))?;
+    Ok(at)
+}
+
+#[cfg(unix)]
+fn write_link(src: &Path, at: &Path) -> io::Result<()> {
+    std::os::unix::fs::symlink(src, at)
+}
+
+#[cfg(windows)]
+fn write_link(src: &Path, at: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, IPersistFile};
+    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+    use windows::core::{Interface, PCWSTR};
+    let wide = |p: &Path| -> Vec<u16> { p.as_os_str().encode_wide().chain(Some(0)).collect() };
+    let (target, file) = (wide(src), wide(at));
+    let dir = src.parent().map(wide);
+    // SAFETY: COM calls on this thread with NUL-terminated wide strings that outlive them.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).map_err(io::Error::other)?;
+        link.SetPath(PCWSTR(target.as_ptr())).map_err(io::Error::other)?;
+        if let Some(d) = &dir {
+            let _ = link.SetWorkingDirectory(PCWSTR(d.as_ptr()));
+        }
+        let file_ = link.cast::<IPersistFile>().map_err(io::Error::other)?;
+        file_.Save(PCWSTR(file.as_ptr()), true).map_err(io::Error::other)?;
+    }
+    Ok(())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn write_link(_src: &Path, _at: &Path) -> io::Result<()> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "links aren't supported here"))
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::*;
+
+    #[test]
+    fn links_are_named_as_the_system_does() {
+        if cfg!(windows) {
+            assert_eq!(link_name("a.txt", 0, true), "a.txt - Shortcut.lnk");
+            assert_eq!(link_name("a.txt", 1, true), "a.txt - Shortcut (2).lnk");
+        } else if cfg!(target_os = "macos") {
+            assert_eq!(link_name("a.txt", 0, true), "a.txt");
+            assert_eq!(link_name("a.txt", 1, true), "a.txt alias");
+            assert_eq!(link_name("a.txt", 0, false), "a.txt alias");
+            assert_eq!(link_name("a.txt", 1, false), "a.txt alias 2");
+        } else {
+            assert_eq!(link_name("a.txt", 0, true), "a.txt");
+            assert_eq!(link_name("a.txt", 1, true), "Link to a.txt");
+            assert_eq!(link_name("a.txt", 2, true), "Link to a.txt 2");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn makes_a_link_beside_or_elsewhere() {
+        let d = std::env::temp_dir().join(format!("fs-link-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("b")).unwrap();
+        fs::write(d.join("a.txt"), b"x").unwrap();
+        let here = make_link(&d.join("a.txt"), &d).unwrap();
+        assert_ne!(here, d.join("a.txt"));
+        let there = make_link(&d.join("a.txt"), &d.join("b")).unwrap();
+        assert_eq!(there, d.join("b").join("a.txt"));
+        assert_eq!(fs::read(&there).unwrap(), b"x");
+        let _ = fs::remove_dir_all(&d);
+    }
+}
