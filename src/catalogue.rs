@@ -1,5 +1,6 @@
 //! The models Filescape offers to download: a short list it has tried, each pinned to its
-//! publisher's repository at a fixed revision with the file's size and SHA-256, so what arrives
+//! publisher's repository (or, for an Experimental build the publisher doesn't make, the
+//! repository of the person who made the file, named in `made_by`) at a fixed revision with the file's size and SHA-256, so what arrives
 //! is exactly what was tried. Each has a profile that says what it's for, not how good it is:
 //! Filescape never ranks models by size or bits.
 //!
@@ -47,11 +48,13 @@ pub struct Entry {
     pub family: &'static str,
     /// Precision, as the library shows it ("Q8_0", "Q4_K_M").
     pub quant: &'static str,
+    /// Who made the file, when it isn't the model's publisher. Only Experimental entries have one.
+    pub made_by: Option<&'static str>,
     pub file: Starter,
 }
 
 /// Qwen 3 1.7B: the starter since Ask AI began.
-pub const BALANCED: Entry = Entry { profile: Profile::Balanced, family: "qwen3 1.7b", quant: "Q8_0", file: crate::getmodel::STARTER };
+pub const BALANCED: Entry = Entry { profile: Profile::Balanced, family: "qwen3 1.7b", quant: "Q8_0", made_by: None, file: crate::getmodel::STARTER };
 
 const QWEN_ABOUT: &str = "General-purpose, answers in many languages and can think before it answers.";
 
@@ -62,6 +65,7 @@ pub static CATALOGUE: &[Entry] = &[
         profile: Profile::Lightweight,
         family: "qwen3 0.6b",
         quant: "Q8_0",
+        made_by: None,
         file: Starter {
             name: "Qwen3 0.6B",
             publisher: "Qwen (Alibaba Cloud)",
@@ -82,6 +86,7 @@ pub static CATALOGUE: &[Entry] = &[
         profile: Profile::Balanced,
         family: "qwen3 4b",
         quant: "Q4_K_M",
+        made_by: None,
         file: Starter {
             name: "Qwen3 4B",
             publisher: "Qwen (Alibaba Cloud)",
@@ -96,10 +101,34 @@ pub static CATALOGUE: &[Entry] = &[
             about: QWEN_ABOUT,
         },
     },
+    // Qwen publishes no 2-bit GGUF. Measured 30 Nov 2026 on an M4 Mac with 16 GB: 15 of 16 file
+    // tasks, as the 4-bit build; 37% faster on Metal, 31% slower on the processor alone.
+    Entry {
+        profile: Profile::Experimental,
+        family: "qwen3 8b",
+        quant: "IQ2_M",
+        made_by: Some("bartowski"),
+        file: Starter {
+            name: "Qwen3 8B",
+            publisher: "Qwen (Alibaba Cloud)",
+            file: "Qwen_Qwen3-8B-IQ2_M.gguf",
+            url: "https://huggingface.co/bartowski/Qwen_Qwen3-8B-GGUF/resolve/0b69f75b7472688e6808490aa2b85efdb81b5ce7/Qwen_Qwen3-8B-IQ2_M.gguf",
+            page: "https://huggingface.co/bartowski/Qwen_Qwen3-8B-GGUF",
+            size: 3_051_914_784,
+            sha256: "38833d850e00f75bac26c0c848f2fde9100a5a21c18aae89cfd8611efca6194b",
+            licence: "Apache 2.0",
+            licence_url: "https://huggingface.co/Qwen/Qwen3-8B/blob/main/LICENSE",
+            memory: 4_000_000_000,
+            about: "Qwen3 8B squeezed to about 2 bits per weight, so it needs about 4 GB instead of 6. \
+                    It did as well as the 4-bit build on Filescape's file tasks, but that was a short test, \
+                    so try it on your own questions in the Lab. It's slower on computers without a graphics chip.",
+        },
+    },
     Entry {
         profile: Profile::Larger,
         family: "qwen3 8b",
         quant: "Q4_K_M",
+        made_by: None,
         file: Starter {
             name: "Qwen3 8B",
             publisher: "Qwen (Alibaba Cloud)",
@@ -154,6 +183,8 @@ mod tests {
             assert_eq!(s.sha256.len(), 64, "{}", s.name);
             assert!(s.sha256.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()), "{}", s.name);
             assert!(s.memory > s.size, "{} needs more memory than its file", s.name);
+            // Only the publisher's own files, except Experimental builds that say who made them.
+            assert_eq!(e.made_by.is_some(), e.profile == Profile::Experimental, "{}", s.name);
         }
         // Smallest first, and one file per name.
         assert!(CATALOGUE.windows(2).all(|w| w[0].file.memory <= w[1].file.memory));

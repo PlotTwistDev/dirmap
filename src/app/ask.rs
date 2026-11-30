@@ -1386,6 +1386,11 @@ impl App {
                 ui.weak("Made by");
                 ui.label(s.publisher);
                 ui.end_row();
+                if let Some(by) = CATALOGUE[picked].made_by {
+                    ui.weak("File made by");
+                    ui.label(format!("{by}, not {}", s.publisher));
+                    ui.end_row();
+                }
                 ui.weak("Download");
                 ui.label(format!("{} ({})", crate::scan::human(s.size), s.file));
                 ui.end_row();
@@ -1396,7 +1401,8 @@ impl App {
                 ui.hyperlink_to(s.licence, s.licence_url).on_hover_text(s.licence_url);
                 ui.end_row();
                 ui.weak("From");
-                ui.hyperlink_to(s.page.trim_start_matches("https://"), s.page).on_hover_text("The publisher's own page on Hugging Face");
+                let from_tip = if CATALOGUE[picked].made_by.is_some() { "The page of the person who made this file, on Hugging Face" } else { "The publisher's own page on Hugging Face" };
+                ui.hyperlink_to(s.page.trim_start_matches("https://"), s.page).on_hover_text(from_tip);
                 ui.end_row();
                 ui.weak("Saved in");
                 ui.label(folder.as_ref().map_or_else(|| "Unknown".into(), |f| f.shown()));
@@ -1405,11 +1411,15 @@ impl App {
             ui.add_space(10.0);
             ui.label(s.about);
             ui.add_space(10.0);
-            ui.weak(
+            ui.weak(if CATALOGUE[picked].made_by.is_some() {
+                "This is the only time Ask AI goes online. The file comes from the page of the person who made it, not \
+                 the model's publisher, at a fixed version Filescape has tried, and Filescape checks its checksum before \
+                 using it. Nothing about you or your files is sent. Nothing on this computer is removed or replaced."
+            } else {
                 "This is the only time Ask AI goes online. The file comes from the publisher's own page, at a fixed \
                  version, and Filescape checks its checksum before using it. Nothing about you or your files is sent. \
-                 Nothing on this computer is removed or replaced.",
-            );
+                 Nothing on this computer is removed or replaced."
+            });
             ui.add_space(12.0);
             if let Some((tone, e)) = &self.ask.fetch_problem {
                 kit::callout(ui, *tone, e.clone());
