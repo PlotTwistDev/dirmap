@@ -16,7 +16,7 @@ looked:
 | LM Studio (`~/.lmstudio/models`, or the older `~/.cache/lm-studio/models`) | Each model file. |
 | Hugging Face (`~/.cache/huggingface/hub`, or the folder `HF_HUB_CACHE` or `HF_HOME` points to) | Each downloaded model by its Hugging Face name, such as `google/gemma-3-1b-it`. A repository with several GGUF versions shows each one. |
 | Downloads | Model files you downloaded by hand. |
-| Filescape | The model [Ask AI](ask-ai.md) downloads with **Get a small model…**. |
+| Filescape | The models [Ask AI](ask-ai.md) downloads with **Get a model…**. |
 | Folders you add | Press **✚ Add folder…** to also look in a folder of your choice. Press **✖** beside it to stop. |
 | The Storage Analysis scan | If you've scanned a drive or folder in Storage Analysis, its model files are included without scanning again. |
 
@@ -106,6 +106,7 @@ right-click menu. Only actions that apply to it are shown:
 | **Show in Storage Analysis** | Selects it on the map when the current scan includes it; otherwise scans the folder it was found in. |
 | **Copy path** | Copies the path of its first file (menu only). |
 | **Optimise size…** | Makes a smaller copy at a lower precision: see [Shrinking a model](#shrinking-a-model). Professional. |
+| **Get a ready-made build…** | For a chat model in a format Filescape can't run or shrink (GPTQ, AWQ, EXL2, MLX, LittleBit and other safetensors): opens [Get a model](ask-ai.md#getting-a-model) in Ask AI, with the same model picked when Filescape offers it. The model you have stays as it is. |
 | **Move to Trash…** | Removes the model after showing everything it removes. **Move to Recycle Bin…** on Windows. |
 
 ## Inspecting a model
@@ -183,7 +184,11 @@ Below the bars, the card lists the method, bits per weight, size on disk, the me
 commercial use, and the Lab's measured speed when there is one. **Quality** always says **Not
 measured**: how small a model is stored doesn't tell how well it answers, so compare models in
 the Lab. **Other versions on this computer** lists other copies of the same model at different
-precisions, with **Open** to inspect one. Click the card's title to fold it away.
+precisions, with **Open** to inspect one. When Filescape can't run the model, or it needs more
+memory than this computer has, **Ready-made builds Filescape can download** lists up to two
+models from [Get a model](ask-ai.md#getting-a-model) that fit here, the same model first when
+Filescape has it. **Get…** shows its details in Ask AI before anything is downloaded, and nothing
+on your computer is removed or replaced. Click the card's title to fold it away.
 
 Below, **How the numbers are stored** shows how much of the model is kept in each number type. A
 **Q4_K_M** model, for example, keeps most of its numbers as Q4_K and a few important ones at the
@@ -240,7 +245,9 @@ run:
 - When Filescape can't run the model, or it's too big for this computer, **On this computer
   instead** lists up to three models you already have that Filescape can run and that fit, the
   same family first. **Open** goes to that model's **Will it run?**. Fitting in memory says nothing
-  about how well a model answers.
+  about how well a model answers. Below it, **Ready-made builds Filescape can download** lists
+  models from [Get a model](ask-ai.md#getting-a-model) that would fit; **Get…** shows one's details
+  in Ask AI first.
 - The bar shows the model itself, the cache and working space, against the memory available.
 - **At other context lengths** lists the same for each length, and **Smaller versions of this
   model** what a compressed version would need, such as Q4_K_M.

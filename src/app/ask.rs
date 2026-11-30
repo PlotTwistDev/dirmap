@@ -5,7 +5,8 @@
 use super::*;
 use crate::fsys::PathShow;
 use crate::askabout;
-use crate::getmodel::{self, STARTER};
+use crate::catalogue::{self, CATALOGUE};
+use crate::getmodel;
 use crate::kit::{self, Tone};
 use crate::llm::{self, Event, Message, Request, Role};
 use crate::models::Model;
@@ -71,13 +72,17 @@ pub(super) struct AskState {
     pub(super) vision: bool,
     /// The last thing that went wrong.
     pub(super) problem: Option<String>,
-    /// "Get a small model" is on screen.
+    /// "Get a model" is on screen.
     offer: bool,
+    /// The catalogue entry picked on that screen; none picks the one suggested for this computer.
+    choice: Option<usize>,
     fetch: Option<Fetch>,
     /// How the last download ended, when it didn't finish: stopped by the user, or went wrong.
     fetch_problem: Option<(Tone, String)>,
     /// A model just downloaded, to load once the library has found it.
     fetched: Option<PathBuf>,
+    /// The name of the model downloading or just downloaded.
+    fetching_name: &'static str,
 }
 
 /// One conversation with the loaded model. Ask AI in AI Models and in Files each have one; the
@@ -169,6 +174,8 @@ pub(super) struct About {
 
 /// The starter model downloading.
 struct Fetch {
+    /// Which catalogue entry is downloading.
+    entry: usize,
     progress: Arc<getmodel::Progress>,
     rx: mpsc::Receiver<Result<PathBuf, String>>,
 }
@@ -182,14 +189,25 @@ pub(super) enum Phase {
 }
 
 impl AskState {
-    /// Whether the "Get a small model" screen (or its download) is showing.
+    /// Whether the "Get a model" screen (or its download) is showing.
     pub(super) fn offering(&self) -> bool {
         self.offer || self.fetch.is_some()
     }
 
-    /// Shows the "Get a small model" offer.
+    /// Shows the "Get a model" offer.
     pub(super) fn offer_starter(&mut self) {
         self.offer = true;
+        if self.fetch.is_none() {
+            self.choice = None;
+        }
+    }
+
+    /// Shows the "Get a model" screen with one catalogue entry picked.
+    pub(super) fn offer_entry(&mut self, file: &str) {
+        self.offer = true;
+        if self.fetch.is_none() {
+            self.choice = CATALOGUE.iter().position(|e| e.file.file == file);
+        }
     }
 
     pub(super) fn context(&self) -> u32 {
@@ -404,6 +422,7 @@ impl App {
 
     fn poll_fetch(&mut self, ctx: &egui::Context) {
         if let Some(f) = &self.ask.fetch {
+            self.ask.fetching_name = CATALOGUE[f.entry].file.name;
             match f.rx.try_recv() {
                 Ok(Ok(path)) => {
                     self.ask.fetch = None;
@@ -429,12 +448,12 @@ impl App {
             match found {
                 Some(m) if self.ask.phase == Phase::Idle && self.ask.check.is_none() => self.load_model(&m),
                 Some(m) => self.ask.picked = m.files.first().map(|f| (f.path.clone(), m.name.clone())),
-                None => self.ask.problem = Some(format!("{} was downloaded to {}, but the model list doesn't show it.", STARTER.name, path.shown())),
+                None => self.ask.problem = Some(format!("{} was downloaded to {}, but the model list doesn't show it.", self.ask.fetching_name, path.shown())),
             }
         }
     }
 
-    fn start_fetch(&mut self) {
+    fn start_fetch(&mut self, entry: usize) {
         let Some(dir) = getmodel::folder() else {
             self.ask.fetch_problem = Some((Tone::Warn, "Filescape can't tell where to save it on this computer.".into()));
             return;
@@ -444,9 +463,9 @@ impl App {
         let (tx, rx) = mpsc::channel();
         let p = progress.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(getmodel::download(&STARTER, &dir, &p));
+            let _ = tx.send(getmodel::download(&CATALOGUE[entry].file, &dir, &p));
         });
-        self.ask.fetch = Some(Fetch { progress, rx });
+        self.ask.fetch = Some(Fetch { entry, progress, rx });
     }
 
     /// The suggestions in an empty chat: things to ask about this computer's files, its storage
@@ -797,7 +816,7 @@ impl App {
         self.help_regions.push((r.response.rect, if self.ask.lab { topics::LAB } else { topics::ASK_AI }));
         let frame = egui::Frame::new().fill(pal.chrome).inner_margin(egui::Margin::same(10));
         let r = egui::CentralPanel::default().frame(frame).show(ui, |ui| {
-            // "Get a small model…" is on the left beside the Lab too: its screen shows here either way.
+            // "Get a model…" is on the left beside the Lab too: its screen shows here either way.
             if self.ask.lab && !(self.ask.offer || self.ask.fetch.is_some()) { self.lab_chat(ui) } else { self.ask_chat(ui) }
         });
         self.help_regions.push((r.response.rect, if self.ask.lab { topics::LAB } else { topics::ASK_AI }));
@@ -816,7 +835,8 @@ impl App {
         ui.strong("Model");
         ui.add_space(4.0);
         let mut load = None;
-        let has_starter = models.iter().any(|(_, m)| m.files.first().is_some_and(|f| f.path.file_name().is_some_and(|n| n == STARTER.file)));
+        // "Get a model…" stays until everything in the catalogue is here.
+        let has_all = CATALOGUE.iter().all(|e| models.iter().any(|(_, m)| m.files.first().is_some_and(|f| f.path.file_name().is_some_and(|n| n == e.file.file))));
         if models.is_empty() {
             ui.label("No model Filescape can run was found.");
             ui.add_space(4.0);
@@ -825,7 +845,7 @@ impl App {
                  one for you, or install one with Ollama or LM Studio, or put a .gguf file in Downloads, then press Look again.",
             );
             ui.add_space(8.0);
-            if kit::button(ui, kit::Kind::Primary, None, "Get a small model…").clicked() {
+            if kit::button(ui, kit::Kind::Primary, None, "Get a model…").clicked() {
                 self.ask.offer = true;
             }
             ui.add_space(4.0);
@@ -866,9 +886,9 @@ impl App {
                 load = Some((*m).clone());
             }
         }
-        if !models.is_empty() && !has_starter {
+        if !models.is_empty() && !has_all {
             ui.add_space(2.0);
-            if kit::button(ui, kit::Kind::Ghost, None, "Get a small model…").on_hover_text(format!("Download {} ({})", STARTER.name, crate::scan::human(STARTER.size))).clicked() {
+            if kit::button(ui, kit::Kind::Ghost, None, "Get a model…").on_hover_text("Download a model Filescape has tried, in a size that suits this computer").clicked() {
                 self.ask.offer = true;
             }
         }
@@ -1283,17 +1303,75 @@ fn references(ui: &mut egui::Ui, i: usize, a: &Attached, answer: &str, reveal: &
 }
 
 impl App {
-    /// "Get a small model": everything about the download, for the user to approve, then its
-    /// progress.
+    /// "Get a model": the models Filescape has tried, one picked to suit this computer, and
+    /// everything about the download for the user to approve, then its progress.
     pub(super) fn get_model(&mut self, ui: &mut egui::Ui) {
-        let s = &STARTER;
+        let usable = super::models::hardware(ui.ctx()).map(|h| h.usable_here());
+        let present: Vec<bool> = CATALOGUE
+            .iter()
+            .map(|e| self.models.list.as_ref().is_some_and(|l| l.iter().any(|m| m.files.iter().any(|f| f.path.file_name().is_some_and(|n| n == e.file.file)))))
+            .collect();
+        let picked = match &self.ask.fetch {
+            Some(f) => f.entry,
+            None => self.ask.choice.unwrap_or_else(|| {
+                let s = catalogue::suggested(usable);
+                CATALOGUE.iter().position(|e| std::ptr::eq(e, s)).unwrap_or(0)
+            }),
+        };
+        let s = &CATALOGUE[picked].file;
         let folder = getmodel::folder();
         let part = folder.as_ref().and_then(|f| std::fs::metadata(f.join(format!("{}.part", s.file))).ok()).map_or(0, |m| m.len());
-        ui.heading("Get a small model");
+        ui.heading("Get a model");
         ui.add_space(6.0);
         egui::ScrollArea::vertical().id_salt("ask-get").auto_shrink(false).show(ui, |ui| {
             ui.set_max_width(ui.available_width().min(640.0));
-            ui.label("Filescape can download one small model, so Ask AI works without installing anything else. This is what it would download:");
+            ui.label("Filescape can download a model it has tried, so Ask AI works without installing anything else. Pick one:");
+            ui.add_space(8.0);
+            let t = kit::tokens(ui);
+            let busy = self.ask.fetch.is_some();
+            for (i, e) in CATALOGUE.iter().enumerate() {
+                let on = i == picked;
+                let fits = usable.map(|u| e.file.memory <= u);
+                let here = present[i];
+                let r = egui::Frame::new()
+                    .fill(if on { ui.visuals().selection.bg_fill.gamma_multiply(0.35) } else { egui::Color32::TRANSPARENT })
+                    .stroke(egui::Stroke::new(1.0, if on { ui.visuals().selection.stroke.color } else { t.card_border }))
+                    .corner_radius(6.0)
+                    .inner_margin(egui::Margin::symmetric(10, 7))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.strong(e.profile.label());
+                            ui.label(format!("{} · {}", e.file.name, e.quant));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if here {
+                                    { kit::badge(ui, "Already here", kit::Tone::Neutral); };
+                                } else {
+                                    match fits {
+                                        Some(true) => { kit::badge(ui, "Fits this computer", kit::Tone::Success); },
+                                        Some(false) => { kit::badge(ui, "Needs more memory than this computer has", kit::Tone::Warn); },
+                                        None => {}
+                                    }
+                                }
+                            });
+                        });
+                        ui.weak(format!(
+                            "{} download · about {} of memory · {}",
+                            crate::scan::human(e.file.size),
+                            crate::scan::human(e.file.memory),
+                            e.profile.about()
+                        ));
+                    })
+                    .response
+                    .interact(Sense::click());
+                if r.clicked() && !busy {
+                    self.ask.choice = Some(i);
+                    self.ask.fetch_problem = None;
+                }
+                ui.add_space(4.0);
+            }
+            ui.add_space(6.0);
+            ui.weak("The profiles say what each is for, not how well it answers: compare them on your own questions in the Lab.");
             ui.add_space(10.0);
             egui::Grid::new("ask-starter").num_columns(2).spacing([18.0, 7.0]).show(ui, |ui| {
                 ui.weak("Model");
@@ -1306,7 +1384,7 @@ impl App {
                 ui.label(format!("{} ({})", crate::scan::human(s.size), s.file));
                 ui.end_row();
                 ui.weak("Memory to run it");
-                ui.label(format!("About {}", crate::scan::human(s.memory)));
+                ui.label(format!("About {} at 4K tokens of context", crate::scan::human(s.memory)));
                 ui.end_row();
                 ui.weak("Licence");
                 ui.hyperlink_to(s.licence, s.licence_url).on_hover_text(s.licence_url);
@@ -1323,7 +1401,8 @@ impl App {
             ui.add_space(10.0);
             ui.weak(
                 "This is the only time Ask AI goes online. The file comes from the publisher's own page, at a fixed \
-                 version, and Filescape checks its checksum before using it. Nothing about you or your files is sent.",
+                 version, and Filescape checks its checksum before using it. Nothing about you or your files is sent. \
+                 Nothing on this computer is removed or replaced.",
             );
             ui.add_space(12.0);
             if let Some((tone, e)) = &self.ask.fetch_problem {
@@ -1348,17 +1427,27 @@ impl App {
                     f.progress.cancel.store(true, Ordering::Relaxed);
                 }
             } else {
-                let label = if part > 0 {
-                    format!("Carry on downloading ({} left)", crate::scan::human(s.size.saturating_sub(part)))
+                let label = if present[picked] {
+                    None
+                } else if part > 0 {
+                    Some(format!("Carry on downloading ({} left)", crate::scan::human(s.size.saturating_sub(part))))
                 } else {
-                    format!("Download {}", crate::scan::human(s.size))
+                    Some(format!("Download {}", crate::scan::human(s.size)))
                 };
                 ui.horizontal(|ui| {
-                    if kit::button(ui, kit::Kind::Primary, None, &label).clicked() {
-                        self.start_fetch();
+                    match &label {
+                        Some(label) => {
+                            if kit::button(ui, kit::Kind::Primary, None, label).clicked() {
+                                self.start_fetch(picked);
+                            }
+                        }
+                        None => {
+                            ui.weak("This one is already on this computer.");
+                        }
                     }
                     if kit::button(ui, kit::Kind::Secondary, None, "Not now").clicked() {
                         self.ask.offer = false;
+                        self.ask.choice = None;
                         self.ask.fetch_problem = None;
                     }
                 });

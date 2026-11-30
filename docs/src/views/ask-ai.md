@@ -22,7 +22,7 @@ download, and `.gguf` files from Hugging Face or elsewhere. The smallest come fi
 load and answer quickest. Models in other formats, and copies of a model listed earlier, aren't
 listed.
 
-If there's no model yet, see [Getting a small model](#getting-a-small-model) below.
+If there's no model yet, see [Getting a model](#getting-a-model) below.
 
 Click a model and press **Load**, or double-click it. Filescape first checks the model fits in this
 computer's memory, and says so if it doesn't. Loading takes from a few seconds to a minute,
@@ -42,30 +42,41 @@ says where the loaded model runs. On an Intel Mac models run on the processor, w
 small model of 1 to 4 billion parameters answers at a comfortable reading speed on most
 computers; larger ones are slower.
 
-## Getting a small model
+## Getting a model
 
-If you don't have a model, press **Get a small model…** on the left. (When you already have
-models, it's a smaller button under the list, until you've downloaded it.) Filescape shows what it
-would download before anything happens:
+If you don't have a model, press **Get a model…** on the left. (When you already have models,
+it's a smaller button under the list, until you have them all.) Filescape shows the models it has
+tried, and what it would download, before anything happens:
 
-- **Qwen3 1.7B**, made by Qwen (Alibaba Cloud): a small general-purpose model that answers in many
-  languages and can think before it answers.
-- A 1.7 GB download, which needs about 2.2 GB of memory to run.
-- Its licence, Apache 2.0, and the publisher's page on Hugging Face, both of which you can open.
-- The folder it's saved in: `%LOCALAPPDATA%\Filescape\Models` on Windows,
-  `~/Library/Application Support/Filescape/Models` on a Mac and `~/.local/share/filescape/models`
-  on Linux.
+| Profile | Model | Download | Memory to run it |
+|---|---|---|---|
+| **Lightweight** | Qwen3 0.6B (Q8_0) | 610 MB | about 1.3 GB |
+| **Balanced** | Qwen3 1.7B (Q8_0) | 1.7 GB | about 2.4 GB |
+| **Balanced** | Qwen3 4B (Q4_K_M) | 2.3 GB | about 3.4 GB |
+| **Larger** | Qwen3 8B (Q4_K_M) | 4.7 GB | about 6 GB |
+
+All four are made by Qwen (Alibaba Cloud), answer in many languages and can think before they
+answer. Each row says whether it fits this computer's memory. Filescape picks the largest
+**Balanced** one that fits; click another to pick it. The profiles say what each one is for, not
+how well it answers: try them on your own questions in the [Lab](model-lab.md).
+
+Below the list, Filescape shows the one you picked: its download size, the memory it needs at 4K
+tokens of context, its licence (Apache 2.0) and the publisher's page on Hugging Face, both of
+which you can open, and the folder it's saved in: `%LOCALAPPDATA%\Filescape\Models` on Windows,
+`~/Library/Application Support/Filescape/Models` on a Mac and `~/.local/share/filescape/models`
+on Linux.
 
 Press **Download** to get it, or **Not now**. The file comes from Qwen's own page on Hugging Face,
 at a fixed version, and Filescape checks its SHA-256 checksum before using it; a file that doesn't
 match is removed. When it's done, Filescape lists it and loads it, ready for your first question.
+Nothing already on your computer is removed or replaced.
 
 **Stop** pauses the download. What has downloaded is kept, and **Carry on downloading** continues
 from there, even after Filescape is closed and opened again. If there isn't enough free space,
 Filescape says so before it starts.
 
 This is the only time Ask AI uses the internet. Nothing about you or your files is sent. To remove
-the model, delete its file from the folder above.
+a model, delete its file from the folder above.
 
 ## Asking
 
@@ -111,7 +122,7 @@ From the top, the tab shows:
 - **The model**: a green dot and its name when one is loaded. It's the same loaded model as in the
   AI Models workspace, so it doesn't take any more memory. **Change** loads another. With none
   loaded, **Load** loads the one shown (the one picked last, or the smallest), **⏷** picks another,
-  and **Get a small model…** shows the [download offer](#getting-a-small-model) right there.
+  and **Get a model…** shows the [download offer](#getting-a-model) right there.
 - **Suggested questions** for what it is, before the first question. A licence gets **Summarise
   this licence**, **Can I use this commercially?** and **What restrictions apply?**; a log gets
   **Find the errors**; code gets **Explain this code** and **Find possible issues**; a shader gets

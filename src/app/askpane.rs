@@ -299,7 +299,7 @@ impl App {
                         Some(v) if v.is_empty() => {
                             ui.weak("No model yet");
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.small_button("Get a small model…").on_hover_text("See what Filescape would download, and how big it is, before anything is fetched").clicked() {
+                                if ui.small_button("Get a model…").on_hover_text("See what Filescape would download, and how big it is, before anything is fetched").clicked() {
                                     self.ask.offer_starter();
                                 }
                             });
@@ -569,7 +569,7 @@ impl App {
                 }
             }
             ui.separator();
-            if ui.button("Get a small model…").clicked() {
+            if ui.button("Get a model…").clicked() {
                 self.ask.offer_starter();
             }
         });

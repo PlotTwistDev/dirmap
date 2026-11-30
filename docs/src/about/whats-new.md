@@ -4,6 +4,20 @@
 
 Not released yet.
 
+### How AI models are compressed
+
+- AI Models recognises GPTQ, AWQ, EXL2, EXL3, MLX, bitsandbytes, HQQ, FP8, BitNet and LittleBit
+  models from the files their publishers put beside them, and says which software runs each.
+  Their parameter counts are now right (they were up to 8 times too low), and precision shows
+  the method, such as **GPTQ 4-bit**.
+- The Inspector's Overview shows **What Filescape can do** with each model, a **Compression &
+  Efficiency** card (sizes at other precisions with this file among them, memory needed here,
+  commercial use, and other versions on this computer) and a **Commercial use** line.
+- **Will it run?** knows that integrated graphics share main memory, measures memory speed,
+  gives a labelled speed estimate, and lists models that would run instead.
+- **Get a model…** in Ask AI now offers four models Filescape has tried, Lightweight to Larger,
+  and says which fit this computer. A model Filescape can't run has **Get a ready-made build…**.
+
 ### Drag and drop
 
 - Dragging files shows a card by the pointer: thumbnails or icons of up to three of the items in

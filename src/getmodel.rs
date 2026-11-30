@@ -1,4 +1,4 @@
-//! "Get a small model" for Ask AI: downloads one recommended model, after the user approves it,
+//! "Get a model" for Ask AI: downloads one model from the catalogue, after the user approves it,
 //! from its publisher's own Hugging Face repository at a fixed revision, and checks its SHA-256
 //! before it's used. This is the only time Ask AI goes online. A stopped download is kept and
 //! resumed next time.

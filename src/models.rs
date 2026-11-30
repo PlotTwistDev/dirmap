@@ -284,7 +284,7 @@ pub fn known_places() -> Vec<(&'static str, PathBuf)> {
     if let Some(h) = &home {
         out.push(("Downloads", h.join("Downloads")));
     }
-    // The model Ask AI's "Get a small model" downloads.
+    // The models Ask AI's "Get a model" downloads.
     if let Some(p) = crate::getmodel::folder() {
         out.push(("Filescape", p));
     }
