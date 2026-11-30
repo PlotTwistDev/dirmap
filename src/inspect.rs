@@ -134,6 +134,8 @@ pub struct Inspection {
     pub problems: Vec<String>,
     /// Why the model's insides couldn't be read at all, if they couldn't.
     pub unread: Option<String>,
+    /// Where the model came from and what was done to it.
+    pub lineage: crate::lineage::Lineage,
 }
 
 /// Reads everything that can be read safely about a model. Slow only for very large tensor
@@ -144,8 +146,9 @@ pub fn inspect(m: &Model) -> Inspection {
         out.unread = Some("The model's files are only in the cloud. Reading them would download them, so Filescape hasn't.".into());
         return out;
     }
+    let mut header = None;
     match m.format {
-        Format::Gguf => gguf_model(m, &mut out),
+        Format::Gguf => header = gguf_model(m, &mut out),
         Format::Safetensors => safetensors_model(m, &mut out),
         Format::PyTorch => {
             out.unread = Some(
@@ -163,16 +166,20 @@ pub fn inspect(m: &Model) -> Inspection {
         out.problems.push("Some of the model's files are only in the cloud and weren't read, so totals leave them out.".into());
     }
     // What the publisher says, beside the model.
-    if let Some(dir) = publisher_dir(m) {
-        documented(&dir, &mut out);
+    let dir = publisher_dir(m);
+    if let Some(dir) = &dir {
+        documented(dir, &mut out);
     }
+    let files: Vec<PathBuf> = m.files.iter().filter(|f| !f.not_local).map(|f| f.path.clone()).collect();
+    let licence = out.facts.iter().find(|f| f.label == "Licence").map(|f| f.value.clone());
+    out.lineage = crate::lineage::of(&m.name, &files, header.as_ref(), dir.as_deref(), licence.as_deref());
     summarise(&mut out);
     out
 }
 
 // ---------- GGUF ----------
 
-fn gguf_model(m: &Model, out: &mut Inspection) {
+fn gguf_model(m: &Model, out: &mut Inspection) -> Option<gguf::Header> {
     let mut first: Option<gguf::Header> = None;
     for (i, f) in m.files.iter().enumerate() {
         if f.not_local {
@@ -209,7 +216,7 @@ fn gguf_model(m: &Model, out: &mut Inspection) {
         if out.problems.is_empty() {
             out.unread = Some("None of the model's files could be read.".into());
         }
-        return;
+        return None;
     };
     out.meta = h.meta.iter().map(|(k, v)| (k.clone(), v.show())).collect();
     let v = How::Verified;
@@ -272,6 +279,7 @@ fn gguf_model(m: &Model, out: &mut Inspection) {
         fact("Parts", Some(format!("{} files", m.files.len())));
     }
     out.shape = shape;
+    Some(h)
 }
 
 fn licence_of(h: &gguf::Header) -> Option<String> {
