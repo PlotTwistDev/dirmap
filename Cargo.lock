@@ -2335,6 +2335,7 @@ dependencies = [
  "craft-pdn",
  "craft-psd",
  "craft-xcf",
+ "crc32fast",
  "csv",
  "data-encoding",
  "eframe",

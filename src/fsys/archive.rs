@@ -30,6 +30,8 @@ pub enum Format {
     TarBz2,
     TarZst,
     Rar,
+    /// Filescape's own format (Compress ▸ Filescape Max).
+    Fspack,
 }
 
 /// The archive format of a file, from its name.
@@ -51,6 +53,8 @@ pub fn format_of(name: &str) -> Option<Format> {
         Format::TarZst
     } else if n.ends_with(".rar") {
         Format::Rar
+    } else if n.ends_with(".fspack") {
+        Format::Fspack
     } else {
         return None;
     })
@@ -59,7 +63,7 @@ pub fn format_of(name: &str) -> Option<Format> {
 /// An archive's name without its archive extension ("plates.tar.gz" → "plates").
 pub fn stem(name: &str) -> String {
     let n = name.to_ascii_lowercase();
-    for ext in [".tar.gz", ".tar.xz", ".tar.bz2", ".tar.zst", ".tgz", ".txz", ".tbz2", ".tbz", ".tzst", ".tar", ".zip", ".7z", ".rar"] {
+    for ext in [".tar.gz", ".tar.xz", ".tar.bz2", ".tar.zst", ".tgz", ".txz", ".tbz2", ".tbz", ".tzst", ".tar", ".zip", ".7z", ".rar", ".fspack"] {
         if n.ends_with(ext) && name.len() > ext.len() {
             return name[..name.len() - ext.len()].to_string();
         }
@@ -357,6 +361,16 @@ fn read_items(archive: &Path, fmt: Format) -> Result<Raw, String> {
             }
         }
         Format::Rar => return rar::list(archive),
+        Format::Fspack => {
+            let ar = super::fspack::open(archive).map_err(|e| e.to_string())?;
+            for e in ar.entries {
+                let Some(path) = clean(&e.path) else {
+                    raw.unsafe_names += 1;
+                    continue;
+                };
+                out.push(Item { path, is_dir: e.is_dir, size: e.size, modified: e.modified, packed: None });
+            }
+        }
         _ => {
             let mut t = tar_reader(archive, fmt).map_err(|e| e.to_string())?;
             for e in t.entries().map_err(|e| e.to_string())? {
@@ -500,6 +514,11 @@ pub fn extract(archive: &Path, inner: &str, dest: &Path, ctl: &Ctl) -> io::Resul
         return Err(io::Error::new(io::ErrorKind::NotFound, format!("{inner} isn't in the archive")));
     }
     match fmt {
+        Format::Fspack => {
+            let ar = super::fspack::open(archive)?;
+            let want = |name: &str| clean(name).and_then(|n| target(&n, inner, dest));
+            super::fspack::unpack(archive, &ar, &want, ctl)?;
+        }
         Format::Zip => {
             let mut z = zip::ZipArchive::new(io::BufReader::new(fs::File::open(archive)?)).map_err(io::Error::other)?;
             for i in 0..z.len() {
@@ -1053,6 +1072,7 @@ mod tests {
         assert_eq!(format_of("a.tar.zst"), Some(Format::TarZst));
         assert_eq!(format_of("a.TZST"), Some(Format::TarZst));
         assert_eq!(format_of("films.rar"), Some(Format::Rar));
+        assert_eq!(format_of("Projects.fspack"), Some(Format::Fspack));
         assert_eq!(stem("films.rar"), "films");
         assert_eq!(packed_of("server.log.gz"), Some(Packed::Gz));
         assert_eq!(packed_of("a.tar.gz"), None);

@@ -7,6 +7,8 @@ pub mod marks;
 pub mod places;
 pub mod watch;
 pub mod archive;
+pub mod fspack;
+pub mod makearchive;
 pub mod remote;
 
 use std::path::Path;

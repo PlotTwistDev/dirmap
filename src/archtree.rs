@@ -85,6 +85,7 @@ impl Tree {
                 F::TarBz2 => "Tar, bzip2 compressed",
                 F::TarZst => "Tar, Zstandard compressed",
                 F::Rar => "RAR (read by a tool on this computer)",
+                F::Fspack => "Filescape Max (opens only in Filescape)",
             };
             facts.push(("Format", name.into()));
         }
