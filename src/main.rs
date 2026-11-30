@@ -86,6 +86,7 @@ mod netdrives;
 mod officedoc;
 mod openapps;
 mod packages;
+mod foldertree;
 mod paintfile;
 mod pdfview;
 mod pages;
