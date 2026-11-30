@@ -171,8 +171,9 @@ impl Mixer {
 }
 
 // ---------- predictor ----------
-const NCTX: usize = 18;
-const TBITS: u32 = 22;
+const NCTX: usize = 20;
+fn fsx() -> u32 { std::env::var("FSX").ok().and_then(|v| v.parse().ok()).unwrap_or(2) }
+const TBITS: u32 = 24;
 
 struct Predictor {
     tb: Tables,
@@ -207,6 +208,11 @@ struct Predictor {
     a3: Apm,
     pr_mix: i32,
     pr: i32,
+    fx: u32,
+    on: [bool; NCTX],
+    a4: Apm,
+    line: usize,
+    pline: usize,
 }
 
 #[inline]
@@ -222,6 +228,11 @@ impl Predictor {
         let a1 = Apm::new(256, &tb);
         let a2 = Apm::new(65536, &tb);
         let a3 = Apm::new(65536, &tb);
+        let a4 = Apm::new(65536, &tb);
+        let fx = fsx();
+        let mut on = [true; NCTX];
+        on[18] = fx & 1 != 0;
+        on[19] = fx & 2 != 0;
         let mut p = Predictor {
             tb,
             t,
@@ -254,6 +265,11 @@ impl Predictor {
             a3,
             pr_mix: 2048,
             pr: 2048,
+            fx,
+            on,
+            a4,
+            line: 0,
+            pline: 0,
         };
         p.byte_contexts();
         p.predict();
@@ -289,6 +305,12 @@ impl Predictor {
             hash(16, (h & 0xff_ffff_ffff) as u32 ^ ((h >> 32) as u32 & 0xff).rotate_left(24)), // order 5
             hash(hash(17, self.word1), self.word ^ (b(1) << 24)), // word bigram
             hash(hash(hash(18, (h & 0xffff_ffff) as u32), (h >> 32) as u32), (self.hist128 >> 64) as u32 & 0xffff), // order 10
+            if self.mlen > 0 { hash(19, (self.buf[self.mptr] as u32) << 8 | self.mlen.min(15) as u32) } else { hash(19, 0) },
+            {
+                let col = self.pos - self.line;
+                let above = if self.pline + col < self.line { self.buf[self.pline + col] as u32 } else { 0 };
+                hash(20, above | (b(1) << 8) | ((col.min(63) as u32) << 16))
+            },
         ];
         self.base = c;
     }
@@ -299,6 +321,7 @@ impl Predictor {
         if self.bitpos & 3 == 0 {
             self.known = 0;
             for i in 0..NCTX {
+                if !self.on[i] { continue; }
                 let h = hash(self.base[i], c0);
                 let sl = ((h & mask) & !15) as usize;
                 // entry 0 of each 16-slot bucket holds a check tag; on a
@@ -319,6 +342,7 @@ impl Predictor {
         let n = self.bitpos & 3;
         let sub = ((1u32 << n) | (c0 & ((1u32 << n) - 1))) as usize;
         for i in 0..NCTX {
+            if !self.on[i] { self.mx.add(0); self.mx.add(0); self.mx2.add(0); self.mx2.add(0); continue; }
             let ix = self.slot[i] + sub;
             self.idx[i] = ix;
             let e = self.t[i][ix];
@@ -386,12 +410,19 @@ impl Predictor {
         let q2 = self.a2.pp(pm, c0 as usize | (c1 << 8), &self.tb);
         let h3 = (c1 ^ (c2 << 3) ^ ((self.pos & 3) << 6)) & 0xff;
         let q3 = self.a3.pp(pm, c0 as usize | (h3 << 8), &self.tb);
-        let p = (pm * 2 + q1 + q2 * 3 + q3 * 2 + 4) >> 3;
+        let p = if self.fx & 4 != 0 {
+            let cx = if self.mlen > 0 { c0 as usize | ((self.buf[self.mptr] as usize) << 8) } else { c0 as usize };
+            let q4 = self.a4.pp(pm, cx, &self.tb);
+            (pm * 2 + q1 + q2 * 2 + q3 * 2 + q4 + 4) >> 3
+        } else {
+            (pm * 2 + q1 + q2 * 3 + q3 * 2 + 4) >> 3
+        };
         self.pr = p.clamp(1, 4095);
     }
 
     fn update(&mut self, y: u32) {
         for i in 0..NCTX {
+            if !self.on[i] { continue; }
             slot_update(&mut self.t[i][self.idx[i]], y);
             sm_update(&mut self.ind[self.idx2[i]], y, 1023);
         }
@@ -408,6 +439,7 @@ impl Predictor {
         self.a1.update(y);
         self.a2.update(y);
         self.a3.update(y);
+        if self.fx & 4 != 0 { self.a4.update(y); }
 
         self.c0 = (self.c0 << 1) | y;
         self.bitpos += 1;
@@ -417,6 +449,7 @@ impl Predictor {
             self.hist = (self.hist << 8) | c as u64;
             self.hist128 = (self.hist128 << 8) | c as u128;
             self.pos += 1;
+            if c == b'\n' { self.pline = self.line; self.line = self.pos; }
             self.c0 = 1;
             self.bitpos = 0;
             let ch = c.to_ascii_lowercase();
