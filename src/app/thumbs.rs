@@ -108,6 +108,12 @@ pub(super) struct Thumbs {
     rx: Option<mpsc::Receiver<Done>>,
     /// Requests made this frame (drawn cells needing a thumbnail).
     wanted: Vec<(PathBuf, u64, u64)>,
+    /// Read-ahead requests made this frame (tiles about to be big enough), made after `wanted`.
+    ahead: Vec<(PathBuf, u64, u64)>,
+    /// Paths in the queue after the last `flush` (the rest of the pending ones are being made).
+    queued: HashSet<PathBuf>,
+    /// For the workers to wake the UI as soon as a picture is ready.
+    ctx: Option<egui::Context>,
     frame: u64,
     bytes: usize,
     /// Shader pictures drawn up to this count are in the cache (see `crate::shaderrun`).
@@ -153,6 +159,16 @@ impl Thumbs {
         }
     }
 
+    /// Ask for a thumbnail ahead of need (a tile about to be big enough for a preview, or one the
+    /// zoom is heading for): made after everything asked for with `pic`, and dropped like them
+    /// once it's no longer asked for.
+    pub(super) fn prefetch(&mut self, path: &Path, stamp: u64, size: u64) {
+        match self.cache.get(path) {
+            Some(Slot::Ready { stamp: s, .. }) | Some(Slot::Failed(s)) if *s == stamp => {}
+            _ => self.ahead.push((path.to_path_buf(), stamp, size)),
+        }
+    }
+
     /// The thumbnail for this version of a file if it's ready, without asking for it.
     pub(super) fn ready(&self, path: &Path, stamp: u64) -> Option<&Pic> {
         match self.cache.get(path) {
@@ -189,36 +205,44 @@ impl Thumbs {
         }
     }
 
-    /// Once a frame, after drawing: queue what was asked for and drop queued work for files no
-    /// longer on screen.
+    /// Once a frame, after drawing: queue what was asked for, in order (what's on screen before
+    /// what's read ahead), and drop queued work for files no longer asked for.
     pub(super) fn flush(&mut self) {
         let wanted = std::mem::take(&mut self.wanted);
-        let Some(q) = self.queue.clone().or_else(|| (!wanted.is_empty()).then(|| self.start())) else { return };
+        let ahead = std::mem::take(&mut self.ahead);
+        let Some(q) = self.queue.clone().or_else(|| (!wanted.is_empty() || !ahead.is_empty()).then(|| self.start())) else { return };
         let (lock, cv) = &*q;
         let mut jobs = lock.lock().unwrap();
-        let keep: HashSet<&Path> = wanted.iter().map(|w| w.0.as_path()).collect();
-        let mut dropped = Vec::new();
-        jobs.retain(|j| {
-            let k = keep.contains(j.path.as_path());
-            if !k {
-                dropped.push(j.path.clone());
+        // The queue is built afresh each frame, so a tile that has just come on screen goes
+        // before read-ahead work queued earlier. A pending file that's no longer queued is
+        // being made on a worker: it isn't queued again.
+        let was: HashSet<PathBuf> = std::mem::take(&mut self.queued);
+        jobs.clear();
+        let mut queued = HashSet::new();
+        // Newest last: the workers take from the end, so the first cells drawn come first and
+        // read-ahead work last.
+        for (path, stamp, size) in ahead.into_iter().rev().chain(wanted.into_iter().rev()) {
+            let pending = matches!(self.cache.get(&path), Some(Slot::Pending(s)) if *s == stamp);
+            if pending && !was.contains(&path) && !queued.contains(&path) {
+                continue;
             }
-            k
-        });
-        for p in dropped {
-            if matches!(self.cache.get(&p), Some(Slot::Pending(_))) {
+            if !pending {
+                self.cache.insert(path.clone(), Slot::Pending(stamp));
+            }
+            if let Some(i) = queued.contains(&path).then(|| jobs.iter().position(|j: &Job| j.path == path)).flatten() {
+                // Asked for twice (read ahead and drawn): keep the later, higher place.
+                jobs.remove(i);
+            }
+            queued.insert(path.clone());
+            jobs.push(Job { path, stamp, size });
+        }
+        for p in was {
+            if !queued.contains(&p) && matches!(self.cache.get(&p), Some(Slot::Pending(_))) {
                 self.cache.remove(&p);
                 self.stale.remove(&p);
             }
         }
-        // Newest last: the workers take from the end, so the first cells drawn come first.
-        for (path, stamp, size) in wanted.into_iter().rev() {
-            if matches!(self.cache.get(&path), Some(Slot::Pending(s)) if *s == stamp) {
-                continue;
-            }
-            self.cache.insert(path.clone(), Slot::Pending(stamp));
-            jobs.push(Job { path, stamp, size });
-        }
+        self.queued = queued;
         if !jobs.is_empty() {
             cv.notify_all();
         }
@@ -228,6 +252,9 @@ impl Thumbs {
     /// work is still going (so the caller keeps repainting).
     pub(super) fn poll(&mut self, ctx: &egui::Context) -> bool {
         self.frame += 1;
+        if self.ctx.is_none() {
+            self.ctx = Some(ctx.clone());
+        }
         // A shader drawn since: its tile shows the picture rather than its text.
         let g = crate::shaderrun::generation();
         if g != self.shader_gen {
@@ -305,9 +332,11 @@ impl Thumbs {
     fn start(&mut self) -> Arc<(Mutex<Vec<Job>>, Condvar)> {
         let q: Arc<(Mutex<Vec<Job>>, Condvar)> = Arc::new((Mutex::new(Vec::new()), Condvar::new()));
         let (tx, rx) = mpsc::channel::<Done>();
-        let n = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(2, 8) / 2;
-        for _ in 0..n.max(1) {
-            let (q, tx, config) = (q.clone(), tx.clone(), self.config);
+        // Half the cores, at least two: reading is often slowed by the disk or a virus scanner
+        // rather than the processor, so two files are read at once even on a small machine.
+        let n = (std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4) / 2).clamp(2, 6);
+        for _ in 0..n {
+            let (q, tx, config, ctx) = (q.clone(), tx.clone(), self.config, self.ctx.clone());
             std::thread::spawn(move || {
                 loop {
                     let job = {
@@ -320,12 +349,29 @@ impl Thumbs {
                             jobs = cv.wait(jobs).unwrap();
                         }
                     };
-                    let img = std::panic::catch_unwind(|| decode(&job, config)).ok().flatten();
+                    let made = std::panic::catch_unwind(|| decode(&job, config)).ok().flatten();
+                    let (img, keep) = match made {
+                        Some((d, keep)) => (Some(d), keep),
+                        None => (None, false),
+                    };
                     let badge = if img.is_some() { std::panic::catch_unwind(|| splat_badge(&job.path)).ok().flatten() } else { None };
                     // A shader on the map: whether it can be drawn (checked, never run).
                     let renders = config.text && img.is_some() && is_local(&job.path) && job.path.file_name().is_some_and(|n| crate::shader::maybe_shader(&n.to_string_lossy())) && std::panic::catch_unwind(|| crate::shaderrun::prepare(&job.path, None).is_some_and(|r| !r.views().is_empty())).unwrap_or(false);
+                    // Kept on disk after it's shown, not before: writing the cache file (which a
+                    // virus scanner may check as it's closed) never delays the picture.
+                    let kept = match (&img, keep) {
+                        (Some(Decoded::Image(i)), true) => Some((i.size, i.pixels.iter().flat_map(|c| c.to_srgba_unmultiplied()).collect::<Vec<u8>>())),
+                        _ => None,
+                    };
+                    let path = job.path.clone();
                     if tx.send((job.path, job.stamp, img, badge, renders)).is_err() {
                         return;
+                    }
+                    if let Some(c) = &ctx {
+                        c.request_repaint();
+                    }
+                    if let Some((size, rgba)) = kept {
+                        crate::thumbcache::put(&path, job.stamp, config.max, size[0], size[1], &rgba);
                     }
                 }
             });
@@ -336,8 +382,9 @@ impl Thumbs {
     }
 }
 
-/// Make one thumbnail. Runs on a worker thread.
-fn decode(job: &Job, config: Config) -> Option<Decoded> {
+/// Make one thumbnail, and whether it should be kept in the disk cache. Runs on a worker thread.
+fn decode(job: &Job, config: Config) -> Option<(Decoded, bool)> {
+    let made = |d: Option<Decoded>| d.map(|d| (d, false));
     let name = job.path.to_string_lossy();
     let kind = preview::kind_of(&name);
     // The map: a sound's waveform rather than a cover or an icon.
@@ -345,7 +392,7 @@ fn decode(job: &Job, config: Config) -> Option<Decoded> {
         if config.local_only && !is_local(&job.path) {
             return None;
         }
-        return crate::wave::peaks(&job.path, WAVE_BARS).ok().map(Decoded::Wave);
+        return made(crate::wave::peaks(&job.path, WAVE_BARS).ok().map(Decoded::Wave));
     }
     // Names that often mislead (code that's really binary, a TypeScript module called .mts, XML
     // called .hdr): what's inside decides. Other names are trusted, so cached pictures are still
@@ -355,8 +402,8 @@ fn decode(job: &Job, config: Config) -> Option<Decoded> {
     if (kind == Kind::Text || matches!(ext.as_str(), "mts" | "hdr")) && is_local(&job.path) {
         match preview::checked(&job.path, kind) {
             k if k == kind => {}
-            Kind::Other => return if config.text { unnamed_snippet(&job.path).map(Decoded::Text) } else { None },
-            k => return picture(job, config, k, &name),
+            Kind::Other => return if config.text { made(unnamed_snippet(&job.path).map(Decoded::Text)) } else { None },
+            k => return made(picture(job, config, k, &name)),
         }
     }
     if config.text && let Some(doc) = text_kind(&job.path.file_name()?.to_string_lossy()) {
@@ -365,9 +412,9 @@ fn decode(job: &Job, config: Config) -> Option<Decoded> {
         }
         // A shader drawn when asked: the picture it drew (never drawn here).
         if is_local(&job.path) && crate::shader::maybe_shader(&job.path.file_name()?.to_string_lossy()) && let Some(img) = crate::shaderrun::cached_thumb(&job.path) {
-            return Some(Decoded::Image(egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw())));
+            return made(Some(Decoded::Image(egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()))));
         }
-        return snippet(&job.path, doc).map(Decoded::Text);
+        return made(snippet(&job.path, doc).map(Decoded::Text));
     }
     // A name the registry doesn't know (a property list, a .strings table, a .tbd stub…): its
     // first lines, if its contents are plainly text.
@@ -375,18 +422,14 @@ fn decode(job: &Job, config: Config) -> Option<Decoded> {
         if config.local_only && !is_local(&job.path) {
             return None;
         }
-        return unnamed_snippet(&job.path).map(Decoded::Text);
+        return made(unnamed_snippet(&job.path).map(Decoded::Text));
     }
     // Made before (in this run or an earlier one): from the disk cache, without reading the file.
     if let Some((w, h, rgba)) = crate::thumbcache::get(&job.path, job.stamp, config.max) {
-        return Some(Decoded::Image(egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba)));
+        return made(Some(Decoded::Image(egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba))));
     }
-    let made = picture(job, config, kind, &name)?;
-    if let Decoded::Image(img) = &made {
-        let rgba: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
-        crate::thumbcache::put(&job.path, job.stamp, config.max, img.size[0], img.size[1], &rgba);
-    }
-    Some(made)
+    // New: kept in the disk cache once it's been sent to the screen (see `Thumbs::start`).
+    picture(job, config, kind, &name).map(|d| (d, true))
 }
 
 /// The label for a thumbnail: a splat scene's from its header (never the whole file), a
@@ -708,6 +751,39 @@ mod tests {
         assert_eq!(got, Some([256, 128]));
         // A changed file is asked for again.
         assert!(t.get(&png, stamp(size, 2), size).is_none());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn read_ahead_makes_pictures_before_they_are_drawn() {
+        let dir = std::env::temp_dir().join(format!("dirmap-thumbs-ahead-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = dir.join("a.png");
+        image::RgbaImage::from_pixel(300, 300, image::Rgba([20, 200, 30, 255])).save(&png).unwrap();
+        let size = std::fs::metadata(&png).unwrap().len();
+        let ctx = egui::Context::default();
+        let mut t = Thumbs::default();
+        let mut ready = false;
+        for _ in 0..400 {
+            t.poll(&ctx);
+            t.prefetch(&png, stamp(size, 1), size);
+            t.flush();
+            if t.ready(&png, stamp(size, 1)).is_some() {
+                ready = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(ready, "read ahead never finished");
+        // Drawn later: there at once, nothing asked for.
+        assert!(t.get(&png, stamp(size, 1), size).is_some());
+        assert!(t.wanted.is_empty());
+        // Asked for ahead, then no longer: dropped from the queue rather than left pending.
+        let other = dir.join("b.png");
+        t.prefetch(&other, 7, 1);
+        t.flush();
+        t.flush();
+        assert!(!t.queued.contains(&other));
         std::fs::remove_dir_all(&dir).ok();
     }
 }

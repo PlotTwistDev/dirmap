@@ -126,7 +126,9 @@ move to a dark strip along the bottom, and a thin edge of the type colour stays 
 Transparent parts of pictures show a grey check pattern, not the tile's colour. Bigger
 tiles get sharper pictures and bigger text.
 
-Previews load in the background, so zooming never waits for them, and only for tiles on screen.
+Previews load in the background, so zooming never waits for them, and only for tiles on screen
+or about to be: tiles nearly big enough, and the ones a zoom is heading for, are read a moment
+ahead, so most pictures are ready by the time the zoom gets there.
 Only files on this computer are read: a cloud file that isn't downloaded, a file on a mounted
 cloud drive or a server, or one inside an archive keeps its plain colour, so zooming never
 downloads anything. Turn previews off with **Previews** above the map, or **Previews on

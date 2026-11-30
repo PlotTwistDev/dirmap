@@ -126,6 +126,21 @@ impl Camera {
         self.flight.map(|f| f.to).unwrap_or(self.view)
     }
 
+    /// Where the view is heading: the end of a framed flight, or of a wheel zoom still closing in
+    /// on its target (the view itself when nothing is moving). Tile previews use it to start
+    /// reading the tiles that are about to be big before the zoom gets there.
+    pub fn heading(&self) -> DRect {
+        if let Some(f) = self.flight {
+            return f.to;
+        }
+        if self.zoom_gap == 0.0 {
+            return self.view;
+        }
+        let mut c = self.clone();
+        c.scale_about(self.zoom_gap, self.anchor);
+        c.view
+    }
+
     /// Jump straight to `view` (no animation), stopping any motion.
     pub fn set_view(&mut self, view: DRect) {
         self.stop();

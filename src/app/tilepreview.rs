@@ -29,6 +29,11 @@ const SHARP: u32 = 1024;
 const SHARP_FROM: f32 = 400.0;
 /// Most tiles given a preview in one frame (the biggest first).
 const MOST: usize = 160;
+/// Tiles at least this big now, or where a zoom is heading, are read ahead of need (the small
+/// picture, and the sharp one for those heading past `SHARP_FROM`), at most `AHEAD_MOST` of them,
+/// so zooming in finds most pictures ready rather than starting to read them as tiles arrive.
+const AHEAD_MIN: Vec2 = vec2(36.0, 27.0);
+const AHEAD_MOST: usize = 64;
 /// Previews fade in over this long once loaded.
 const FADE_IN: f32 = 0.18;
 /// A preview off the map for less than this (a frame or two while the map swaps its tile sets,
@@ -159,11 +164,14 @@ impl App {
         let ppp = ctx.pixels_per_point();
         let now = Instant::now();
         let mut fading = false;
+        // Files asked for below, so read-ahead doesn't ask again.
+        let mut asked: HashSet<Vec<u32>> = HashSet::new();
         for (r, rel, a, _) in tiles {
             let Some(n) = zroot.at(&rel) else { continue };
             if n.is_dir || !previewable(&n.name) || !readable_here(n) {
                 continue;
             }
+            asked.insert(rel.clone());
             let mut abs = root.to_vec();
             abs.extend_from_slice(&rel);
             let path = self.full_path(&abs);
@@ -358,6 +366,8 @@ impl App {
             tp.hover_wait = None;
         }
         tp.born.retain(|_, (_, last)| now.duration_since(*last).as_secs_f32() < KEEP);
+        self.read_ahead(zroot, root, bounds, &asked, ppp);
+        let tp = &mut self.tile_prev;
         tp.small.flush();
         tp.sharp.flush();
         if !rested_seen {
@@ -375,6 +385,42 @@ impl App {
             ctx.request_repaint();
         }
         shown
+    }
+
+    /// Ask for the previews of tiles not yet big enough for one but getting there: tiles nearly
+    /// big enough now, and the ones a zoom in progress is heading for (see `MapView::ahead`).
+    /// They're read after everything on show, so they never hold up a preview being looked at.
+    fn read_ahead(&mut self, zroot: &Node, root: &[u32], bounds: Rect, asked: &HashSet<Vec<u32>>, ppp: f32) {
+        let area = |r: &Rect| r.intersect(bounds).area().max(0.0);
+        let mut ahead: Vec<(Rect, Vec<u32>)> = self
+            .map
+            .ahead(bounds, AHEAD_MIN)
+            .into_iter()
+            .filter(|(_, _, rel)| !asked.contains(rel))
+            .map(|(now, there, rel)| (if area(&there) > area(&now) { there } else { now }, rel))
+            .collect();
+        ahead.sort_by(|a, b| area(&b.0).total_cmp(&area(&a.0)));
+        let mut n = 0;
+        for (r, rel) in ahead {
+            if n >= AHEAD_MOST {
+                break;
+            }
+            let Some(node) = zroot.at(&rel) else { continue };
+            if node.is_dir || !previewable(&node.name) || !readable_here(node) {
+                continue;
+            }
+            n += 1;
+            let mut abs = root.to_vec();
+            abs.extend_from_slice(&rel);
+            let path = self.full_path(&abs);
+            let stamp = thumbs::stamp(node.logical, node.modified);
+            let tp = &mut self.tile_prev;
+            tp.small.prefetch(&path, stamp, node.logical);
+            let sound = crate::media::media_of(&node.name) == Some(crate::media::Media::Audio);
+            if !sound && thumbs::text_kind(&node.name).is_none() && r.width().max(r.height()) * ppp > SHARP_FROM {
+                tp.sharp.prefetch(&path, stamp, node.logical);
+            }
+        }
     }
 
     /// Do what was picked on a document tile's menu.

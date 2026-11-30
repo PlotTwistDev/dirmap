@@ -15,7 +15,7 @@ use crate::focus::{self, Focus, Source};
 use crate::scan::Node;
 use crate::tilegpu::{self, Backend, Draw, Instance, Uniforms};
 use crate::treemap::{self, Cushion, DRect, Detail, HitCache, Memo};
-use eframe::egui::{self, pos2, Color32, ColorImage, Pos2, Rect, TextureHandle, TextureOptions};
+use eframe::egui::{self, pos2, Color32, ColorImage, Pos2, Rect, TextureHandle, TextureOptions, Vec2};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
@@ -1393,6 +1393,38 @@ impl MapView {
             }
         }
         alphas.retain(|p, a| *a > 0.0 && seen.contains(p));
+        out
+    }
+
+    /// Every labelled tile that is on screen now or will be where the camera is heading (see
+    /// `Camera::heading`) at least `min` across now or there, with its rectangle now and there.
+    /// Tile previews read ahead from this, so a zoom finds its pictures ready. Empty during a
+    /// drill transition.
+    pub fn ahead(&self, bounds: Rect, min: Vec2) -> Vec<(Rect, Rect, Vec<u32>)> {
+        let mut out = Vec::new();
+        let Some(scene) = &self.scene else { return out };
+        if self.trans.is_some() {
+            return out;
+        }
+        let view = self.camera.view();
+        let dest = self.camera.heading();
+        let key = self.paint_key().unwrap_or(0);
+        let mut seen = std::collections::HashSet::new();
+        for set in scene.label_sets(&view, key) {
+            for l in &set.labels {
+                if seen.contains(&l.path) {
+                    continue;
+                }
+                let now = rect_on_screen(&set_view(set, &scene.world, &view), bounds, &l.rect);
+                let there = if dest == view { now } else { rect_on_screen(&set_view(set, &scene.world, &dest), bounds, &l.rect) };
+                let big = |r: &Rect| r.width() >= min.x && r.height() >= min.y && r.intersects(bounds);
+                if !big(&now) && !big(&there) {
+                    continue;
+                }
+                seen.insert(&l.path);
+                out.push((now, there, l.path.clone()));
+            }
+        }
         out
     }
 
