@@ -505,7 +505,10 @@ pub fn rename(path: &Path, new_name: &str) -> Result<PathBuf, String> {
     if !same_file && fs::symlink_metadata(&dest).is_ok() {
         return Err(format!("There's already something called {new_name} here."));
     }
-    fs::rename(path, &dest).map_err(|e| format!("Couldn't rename: {e}"))?;
+    fs::rename(path, &dest).map_err(|e| {
+        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        format!("Couldn't rename {name}: {e}")
+    })?;
     Ok(dest)
 }
 

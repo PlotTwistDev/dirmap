@@ -63,7 +63,7 @@ PAGES += [
     ("/mac", "mac.html", "pages/mac.html", "Opening Filescape on a Mac · Filescape",
      "Opening Filescape on a Mac",
      "How to open Filescape the first time on macOS, when it says it can't verify the app, and how "
-     "to give it Full Disk Access.", "", "0.5"),
+     "to give it Full Disk Access and App Management.", "", "0.5"),
     ("/contact", "contact.html", "pages/contact.html", "Contact and support · Filescape",
      "Contact Filescape", "Send a question, bug report or licence request to Filescape.", "", "0.4"),
     ("/security", "security.html", "pages/security.html", "Security and privacy · Filescape",

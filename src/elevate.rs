@@ -80,6 +80,115 @@ pub fn open_full_disk_access_settings() {
     }
 }
 
+/// A macOS privacy setting that a failed file operation may need turned on.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MacPermission {
+    /// Privacy & Security > App Management: changing or deleting other apps' bundles (.app).
+    AppManagement,
+    /// Privacy & Security > Automation: asking Finder to move things to the Trash.
+    Automation,
+    /// Privacy & Security > Full Disk Access: other apps' data and protected folders.
+    FullDiskAccess,
+}
+
+impl MacPermission {
+    /// The status-bar button that opens the setting.
+    pub fn button(self) -> &'static str {
+        match self {
+            Self::AppManagement => "Allow App Management…",
+            Self::Automation => "Allow Finder control…",
+            Self::FullDiskAccess => "Allow Full Disk Access…",
+        }
+    }
+
+    pub fn hover(self) -> &'static str {
+        match self {
+            Self::AppManagement => {
+                "macOS stops apps changing or deleting other apps unless they have App Management. Opens System Settings: \
+                 turn on Filescape (or add it with +), then try again. Press F1 for more."
+            }
+            Self::Automation => {
+                "Filescape moves things to the Trash through Finder, so Put Back works, and macOS needs your OK for that. \
+                 Opens System Settings: under Filescape, turn on Finder, then try again."
+            }
+            Self::FullDiskAccess => {
+                "macOS may be keeping this item closed to Filescape. Opens System Settings: turn on Filescape (or add it with +), \
+                 then quit and reopen Filescape and try again. Locked files and the system's own folders stay protected either way."
+            }
+        }
+    }
+
+    /// The Help Centre section that explains it.
+    pub fn help(self) -> &'static str {
+        match self {
+            Self::AppManagement => crate::help::topics::MAC_APP_MANAGEMENT,
+            Self::Automation => crate::help::topics::MAC_AUTOMATION,
+            Self::FullDiskAccess => crate::help::topics::MAC_FULL_DISK_ACCESS,
+        }
+    }
+
+    /// Open System Settings at this page of Privacy & Security.
+    pub fn open(self) {
+        match self {
+            Self::FullDiskAccess => open_full_disk_access_settings(),
+            Self::AppManagement => open_privacy_pane("Privacy_AppBundles"),
+            Self::Automation => open_privacy_pane("Privacy_Automation"),
+        }
+    }
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+fn open_privacy_pane(anchor: &str) {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg(format!("x-apple.systempreferences:com.apple.preference.security?{anchor}")).spawn();
+    }
+}
+
+/// macOS: the privacy setting a failed operation's message points to, if any. Always `None`
+/// elsewhere. macOS refuses with "Operation not permitted" (not "Permission denied") when its
+/// privacy protection is in the way; inside or on an app bundle that's App Management.
+pub fn permission_for_error(text: &str) -> Option<MacPermission> {
+    if cfg!(target_os = "macos") { classify_error(text) } else { None }
+}
+
+pub(crate) fn classify_error(text: &str) -> Option<MacPermission> {
+    // -1743: "Not authorized to send Apple events to Finder."
+    if text.contains("(-1743)") || text.contains("Not authorized to send Apple events") {
+        return Some(MacPermission::Automation);
+    }
+    if !text.contains("Operation not permitted") {
+        return None;
+    }
+    if names_app_bundle(text) { Some(MacPermission::AppManagement) } else { Some(MacPermission::FullDiskAccess) }
+}
+
+/// Whether the text names something ending in `.app` (an item or a folder on a path).
+fn names_app_bundle(text: &str) -> bool {
+    text.match_indices(".app").any(|(i, _)| {
+        let after = text[i + 4..].chars().next();
+        i > 0 && !after.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '-')
+    })
+}
+
+#[cfg(test)]
+mod permission_tests {
+    use super::*;
+
+    #[test]
+    fn errors_point_to_the_right_setting() {
+        let c = classify_error;
+        assert_eq!(c("~/Applications/Zoom.app/Contents/Info.plist: Operation not permitted"), Some(MacPermission::AppManagement));
+        assert_eq!(c("Couldn't rename Zoom.app: Operation not permitted (os error 1)"), Some(MacPermission::AppManagement));
+        assert_eq!(c("Couldn't move Zoom.app: Operation not permitted (os error 1)"), Some(MacPermission::AppManagement));
+        assert_eq!(c("~/Library/Mail/V10: Operation not permitted"), Some(MacPermission::FullDiskAccess));
+        assert_eq!(c("~/notes.applescript: Operation not permitted"), Some(MacPermission::FullDiskAccess));
+        assert_eq!(c("Finder couldn't move it to the Trash: execution error: Not authorized to send Apple events to Finder. (-1743)"), Some(MacPermission::Automation));
+        assert_eq!(c("Zoom.app: Permission denied"), None);
+        assert_eq!(c("There's already something called Zoom.app here."), None);
+    }
+}
+
 fn pref_file() -> Option<PathBuf> {
     eframe::storage_dir(crate::APP_ID).map(|d| d.join("admin-mode"))
 }

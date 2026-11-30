@@ -8,6 +8,7 @@
 - [Quick Start](getting-started/quick-start.md)
 - [System requirements](getting-started/system-requirements.md)
 - [Installation and first launch](getting-started/installation.md)
+- [macOS permissions](getting-started/macos-permissions.md)
 - [Understanding the interface](getting-started/interface.md)
 - [The Files workspace](views/file-manager.md)
 - [The Remote workspace](views/remote.md)

@@ -15,6 +15,18 @@ use std::path::Path;
 pub(super) type Drop = (Vec<PathBuf>, PathBuf, DropOp);
 
 impl App {
+    /// macOS: after an error notice that a privacy setting would fix (App Management for apps,
+    /// Automation for Finder's Trash, Full Disk Access), a button that opens that setting. F1
+    /// over it opens the Help Centre section.
+    pub(super) fn mac_permission_button(&mut self, ui: &mut egui::Ui, error_text: &str) {
+        let Some(perm) = crate::elevate::permission_for_error(error_text) else { return };
+        let r = ui.small_button(perm.button()).on_hover_text(perm.hover());
+        if r.clicked() {
+            perm.open();
+        }
+        self.help_regions.push((r.rect, perm.help()));
+    }
+
     /// After a file operation has finished: read the open folders again, and select what was
     /// made (opening the Rename box on it for a new folder or file).
     pub(super) fn files_after_op(&mut self, made: &[PathBuf], rename: bool) {

@@ -96,6 +96,9 @@ complete scan (and no more of these questions), give Filescape **Full Disk Acces
 Without it, protected folders are counted as unreadable. See
 [Folder access on macOS](../disk-usage/hidden-and-unreadable.md#folder-access-on-macos).
 
+Deleting or moving other apps with Filescape needs one more permission, **App Management**. See
+[macOS permissions](macos-permissions.md) for it and the others macOS may ask about.
+
 The same steps are at <https://filescape.app/mac>.
 
 ## Building from source

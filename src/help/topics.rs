@@ -58,6 +58,10 @@ pub const SETTINGS_TREEMAP: &str = "settings/reference.md#treemap";
 pub const SETTINGS_ADVANCED: &str = "settings/reference.md#advanced";
 pub const SETTINGS_CLOUD: &str = "settings/reference.md#cloud-storage";
 pub const SETTINGS_PREVIEWS: &str = "settings/reference.md#previews--thumbnails";
+pub const MAC_PERMISSIONS: &str = "getting-started/macos-permissions.md";
+pub const MAC_FULL_DISK_ACCESS: &str = "getting-started/macos-permissions.md#full-disk-access";
+pub const MAC_APP_MANAGEMENT: &str = "getting-started/macos-permissions.md#app-management";
+pub const MAC_AUTOMATION: &str = "getting-started/macos-permissions.md#automation-finder";
 pub const ADMINISTRATOR: &str = "settings/administrator.md";
 pub const LICENSING: &str = "settings/licensing.md";
 pub const KEYBOARD: &str = "reference/keyboard.md";
@@ -73,5 +77,5 @@ pub const ALL: &[&str] = &[
     TREEMAP, MAP_SUMMARY, TREEMAP_NAV, ZOOM_TO_SELECTION, BACK_FORWARD, SUNBURST, TREE, BROWSER, FILE_MANAGER, WORKSPACES, ANALYSIS_DOCK, COLOR_MODES, FILTERING, HIGHLIGHT_OR_ONLY,
     CATEGORIES, SYNTAX, EXAMPLES, SEQUENCES, PRESETS, SCAN_FILTERS, HISTOGRAM, DUPLICATES, DUPLICATES_HOW, SNAPSHOTS, AI_MODELS, ASK_AI, LAB,
     FILE_OPERATIONS, SETTINGS, SETTINGS_GENERAL, SETTINGS_FILES, SETTINGS_APPS, SETTINGS_FILTERING, SETTINGS_FOLDER_LIST, SETTINGS_TREEMAP,
-    SETTINGS_ADVANCED, SETTINGS_CLOUD, SETTINGS_PREVIEWS, ADMINISTRATOR, LICENSING, KEYBOARD, MOUSE, TROUBLESHOOTING, WHATS_NEW, ABOUT,
+    SETTINGS_ADVANCED, SETTINGS_CLOUD, SETTINGS_PREVIEWS, MAC_PERMISSIONS, MAC_FULL_DISK_ACCESS, MAC_APP_MANAGEMENT, MAC_AUTOMATION, ADMINISTRATOR, LICENSING, KEYBOARD, MOUSE, TROUBLESHOOTING, WHATS_NEW, ABOUT,
 ];

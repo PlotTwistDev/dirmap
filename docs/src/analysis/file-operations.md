@@ -55,7 +55,10 @@ On a Mac, use **⌘** instead of **Ctrl**.
 
 - **Windows:** the Recycle Bin is used exactly as Explorer would. If part of a folder is in use or
   protected, Filescape reports that some of it couldn't be moved.
-- **macOS:** items go to the Trash through Finder, so Finder's **Put Back** works.
+- **macOS:** items go to the Trash through Finder, so Finder's **Put Back** works (macOS asks once
+  whether Filescape may control Finder). Deleting, moving or renaming other apps needs **App
+  Management** in **System Settings > Privacy & Security**; if it's off, the status bar shows
+  **Allow App Management…**. See [macOS permissions](../getting-started/macos-permissions.md).
 - **Linux:** moving to the Trash uses `gio trash`, KDE's `kioclient` or `trash-put` (trash-cli),
   whichever is installed. If none is available nothing is deleted and Filescape says so.
 - **Delete Permanently** clears the read-only flag on files that have it.
