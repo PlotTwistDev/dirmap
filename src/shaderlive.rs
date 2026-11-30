@@ -140,7 +140,7 @@ pub fn busy() -> bool {
 
 fn run() {
     // The last file read, kept so a drag doesn't check the file again for each picture.
-    let mut ready: Option<(PathBuf, crate::shaderrun::Ready, String)> = None;
+    let mut ready: Option<(PathBuf, crate::shaderrun::Ready, String, Vec<crate::shaderhelper::Texture>)> = None;
     loop {
         let Some((path, d, set)) = state(|s| {
             let w = s.want.take();
@@ -154,12 +154,15 @@ fn run() {
         };
         if ready.as_ref().is_none_or(|r| r.0 != path) {
             let text = std::fs::read_to_string(&path).unwrap_or_default();
-            ready = crate::shaderrun::prepare(&path, None).map(|r| (path.clone(), r, text));
+            ready = crate::shaderrun::prepare(&path, None).map(|r| {
+                let t = crate::shaderrun::load_textures(&r);
+                (path.clone(), r, text, t)
+            });
         }
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let (_, r, text) = ready.as_ref().ok_or("It isn't a shader Filescape can read")?;
+            let (_, r, text, textures) = ready.as_ref().ok_or("It isn't a shader Filescape can read")?;
             let (lang, src, defaults) = r.source.as_ref().ok_or("Nothing to draw")?;
-            let mut drawn = crate::shaderhelper::draw(lang, src, defaults, &set, d)?;
+            let mut drawn = crate::shaderhelper::draw(lang, src, defaults, &set, textures, d)?;
             crate::shaderrun::only_used(&mut drawn.answer, text);
             Ok::<_, String>(drawn)
         }))

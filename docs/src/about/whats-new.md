@@ -51,6 +51,20 @@ Not released yet.
 - **Settings > General > Appearance > Drag and drop**: Enhanced (the card), Minimal (one line) or
   System (the system's pointer shapes).
 
+### Drawing materials
+
+- MaterialX documents (`.mtlx`) and USD text scenes (`.usda`) that hold a material can be drawn
+  like shaders: **Render Shader** shows the material on the shader ball (or any of the other
+  objects, under any of the lights) on the **Rendered** tab, and on its map tile. Filescape
+  reads the surface (MaterialX's standard_surface, OpenPBR, UsdPreviewSurface, glTF PBR or
+  unlit) and draws its own physically based version of it, with the pictures it names that sit
+  next to it: colour, roughness, metalness, normal maps, emission, coat.
+- Values the material sets get sliders and colour pickers, as a shader's parameters do.
+- Parts of a node graph Filescape doesn't follow (noise, maths between pictures) are drawn at
+  the surface's default and listed under **Adapted preview**, as are missing pictures.
+- The **Nodes** tab (**Scene** for USD) keeps the tree of the material's nodes or the scene's
+  prims beside the picture.
+
 ## Version 0.4.0
 
 Released 29 November 2026.

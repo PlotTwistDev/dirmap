@@ -29,6 +29,8 @@ pub struct Adapted {
     pub defaults: Vec<(String, Vec<f32>)>,
     /// Ranges the file gives for its inputs ("[0.0, 3.0]" after a default in a comment).
     pub ranges: Vec<(String, [f32; 2])>,
+    /// Pictures for its textures: the texture's name, and the file (relative to the shader).
+    pub textures: Vec<(String, String)>,
 }
 
 /// One problem naga found, placed in the user's file where possible.
@@ -120,6 +122,21 @@ pub fn source_for(path: &Path, text: &str, info: &Info) -> Option<(String, Optio
             Some((a.text.clone(), Some(a)))
         }
         Lang::Wgsl => Some((text.to_string(), None)),
+        Lang::MaterialX | Lang::Usd => {
+            // A material: Filescape's own shader for its surface, lit by the studio.
+            let m = crate::material::read(path, Some(text))?;
+            let (src, defaults, ranges, textures) = crate::material::wgsl(&m, crate::shaderhelper::COMMON_WGSL);
+            let dir = path.parent()?;
+            let mut notes = vec![format!("Drawn with Filescape's physically based version of {}, in its studio", m.model)];
+            for (_, f) in &textures {
+                if !dir.join(f).is_file() {
+                    notes.push(format!("The picture {f} isn't there: the reference picture is used instead"));
+                }
+            }
+            let name = path.file_name()?.to_string_lossy().into_owned();
+            let origins = vec![None; src.lines().count()];
+            Some((src.clone(), Some(Adapted { text: src, origins, files: vec![name], notes, defaults, ranges, textures })))
+        }
         _ => None,
     }
 }
@@ -136,7 +153,7 @@ pub fn check(info: &Info, source: &str, adapted: Option<&Adapted>) -> (Checked, 
                     e.errors.iter().take(5).map(|er| place(source, adapted, er.meta.location(source).line_number as usize, er.kind.to_string())).collect::<Vec<_>>()
                 })
             }
-            Lang::Wgsl => naga::front::wgsl::parse_str(source).map_err(|e| {
+            Lang::Wgsl | Lang::MaterialX | Lang::Usd => naga::front::wgsl::parse_str(source).map_err(|e| {
                 let line = e.location(source).map(|l| l.line_number as usize);
                 vec![Problem { file: None, line, message: e.message().to_string() }]
             }),
@@ -397,7 +414,7 @@ pub fn adapt(name: &str, text: &str, stage: ShaderStage, preamble: Option<(Strin
         text.push('\n');
         origins.push(o);
     }
-    Adapted { text, origins, files, notes, defaults, ranges }
+    Adapted { text, origins, files, notes, defaults, ranges, textures: Vec::new() }
 }
 
 /// The lines of `text` (file `f`), with its includes put in place, found next to the shader.
@@ -422,6 +439,14 @@ fn expand(text: &str, f: usize, files: &mut Vec<String>, lines: &mut Vec<(String
 
 /// Whether and how a shader can be drawn, from Filescape's reading and naga's check.
 pub fn plan(info: &Info, checked: &Checked, module: Option<&naga::Module>) -> Plan {
+    if matches!(info.lang, Lang::MaterialX | Lang::Usd) {
+        // A material: on the reference objects, once its shader checks out.
+        return match checked {
+            Checked::Valid(_) => Plan::Draw(vec![View::Object]),
+            Checked::Invalid(p) => Plan::No(format!("Filescape's shader for it didn't check out: {}", p.first().map(|p| p.line()).unwrap_or_default())),
+            Checked::NotChecked => Plan::No("It couldn't be checked, so it isn't drawn".into()),
+        };
+    }
     if !matches!(info.lang, Lang::Glsl | Lang::Wgsl) {
         return Plan::No(format!("{} shaders can't be drawn here yet: only GLSL and WGSL", info.lang.name()));
     }
@@ -663,6 +688,8 @@ pub struct Ready {
     pub adapted_notes: Vec<String>,
     /// Ranges the file gives for its inputs.
     pub ranges: Vec<(String, [f32; 2])>,
+    /// Pictures for its textures: the texture's name, and the file.
+    pub textures: Vec<(String, PathBuf)>,
     pub checked: Checked,
     pub plan: Plan,
 }
@@ -682,7 +709,7 @@ pub fn prepare(path: &Path, text: Option<&str>) -> Option<Ready> {
             Checked::NotChecked
         };
         let plan = Plan::No("Compiled shaders aren't drawn".into());
-        return Some(Ready { path: path.to_path_buf(), info, source: None, adapted_notes: Vec::new(), ranges: Vec::new(), checked, plan });
+        return Some(Ready { path: path.to_path_buf(), info, source: None, adapted_notes: Vec::new(), ranges: Vec::new(), textures: Vec::new(), checked, plan });
     }
     let owned;
     let text = match text {
@@ -698,19 +725,21 @@ pub fn prepare(path: &Path, text: Option<&str>) -> Option<Ready> {
     let info = crate::shader::read_file(path, Some(text))?;
     let Some((src, adapted)) = source_for(path, text, &info) else {
         let plan = plan(&info, &Checked::NotChecked, None);
-        return Some(Ready { path: path.to_path_buf(), info, source: None, adapted_notes: Vec::new(), ranges: Vec::new(), checked: Checked::NotChecked, plan });
+        return Some(Ready { path: path.to_path_buf(), info, source: None, adapted_notes: Vec::new(), ranges: Vec::new(), textures: Vec::new(), checked: Checked::NotChecked, plan });
     };
     let (checked, module) = if src.len() > SOURCE_MAX { (Checked::Invalid(vec![Problem { file: None, line: None, message: "Too much source to check (over 256 KB with its includes)".into() }]), None) } else { check(&info, &src, adapted.as_ref()) };
     let plan = plan(&info, &checked, module.as_ref());
-    let lang = if info.lang == Lang::Wgsl {
+    let lang = if matches!(info.lang, Lang::Wgsl | Lang::MaterialX | Lang::Usd) {
         "wgsl"
     } else if naga_stage(&info) == Some(ShaderStage::Vertex) {
         "glsl-vertex"
     } else {
         "glsl"
     };
-    let (notes, defaults, ranges) = adapted.map(|a| (a.notes, a.defaults, a.ranges)).unwrap_or_default();
-    Some(Ready { path: path.to_path_buf(), info, source: Some((lang, src, defaults)), adapted_notes: notes, ranges, checked, plan })
+    let (notes, defaults, ranges, textures) = adapted.map(|a| (a.notes, a.defaults, a.ranges, a.textures)).unwrap_or_default();
+    let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
+    let textures = textures.into_iter().map(|(n, f)| (n, dir.join(f))).collect();
+    Some(Ready { path: path.to_path_buf(), info, source: Some((lang, src, defaults)), adapted_notes: notes, ranges, textures, checked, plan })
 }
 
 impl Ready {
@@ -839,6 +868,26 @@ pub fn start(path: &Path, views: Vec<View>) {
     });
 }
 
+/// The pictures for a shader's textures, read and made small enough to send (missing or
+/// unreadable ones are left out, and get the reference picture).
+pub fn load_textures(ready: &Ready) -> Vec<crate::shaderhelper::Texture> {
+    let side = crate::shaderhelper::TEXTURE_SIDE;
+    ready
+        .textures
+        .iter()
+        .filter_map(|(name, file)| {
+            // Pictures over 64 MB aren't read.
+            if std::fs::metadata(file).ok()?.len() > 64 << 20 {
+                return None;
+            }
+            let img = image::ImageReader::open(file).ok()?.with_guessed_format().ok()?.decode().ok()?;
+            let img = if img.width().max(img.height()) > side { img.resize(side, side, image::imageops::FilterType::Triangle) } else { img };
+            let rgba = img.to_rgba8();
+            Some(crate::shaderhelper::Texture { name: name.clone(), width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw() })
+        })
+        .collect()
+}
+
 fn draw_now(path: &Path, views: &[View]) -> Result<(), String> {
     let ready = prepare(path, None).ok_or("It isn't a shader Filescape can read")?;
     let Plan::Draw(all) = &ready.plan else {
@@ -850,6 +899,7 @@ fn draw_now(path: &Path, views: &[View]) -> Result<(), String> {
     let (lang, src, defaults) = ready.source.as_ref().ok_or("Nothing to draw")?;
     let text = std::fs::read_to_string(path).unwrap_or_default();
     let want: Vec<View> = if views.is_empty() { all.clone() } else { views.to_vec() };
+    let textures = load_textures(&ready);
     // The map's picture first: the shader's first view.
     let mut first = true;
     for v in std::iter::once(all[0]).chain(want) {
@@ -857,7 +907,7 @@ fn draw_now(path: &Path, views: &[View]) -> Result<(), String> {
         let key = key.ok_or("The file changed")?;
         let mut d = crate::shaderhelper::Draw::new(v, size[0], size[1]);
         d.time = 2.0;
-        let drawn = crate::shaderhelper::draw(lang, src, defaults, &[], d)?;
+        let drawn = crate::shaderhelper::draw(lang, src, defaults, &[], &textures, d)?;
         let mut a = drawn.answer;
         only_used(&mut a, &text);
         store(&key, &drawn.image);
