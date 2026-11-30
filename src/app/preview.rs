@@ -1573,17 +1573,9 @@ impl App {
         let details = self.files.prefs.map_preview_tab == PreviewTab::Details;
         self.selection_tally(ui);
         let Some((path, e)) = self.look_target() else {
-            // Nothing selected in a folder: the tree of the folder itself, so a jump made from
-            // the tree can carry on down.
+            // Nothing selected in a folder: an overview of the folder itself.
             if let Some(dir) = self.files.here().dir().map(Path::to_path_buf).filter(|_| self.files.cur().selected.is_empty()) {
-                ui.add_space(6.0);
-                ui.add(egui::Label::new(egui::RichText::new(dir.file_name().map_or_else(|| dir.shown(), |n| n.to_string_lossy().into_owned())).strong()).truncate());
-                ui.add_space(2.0);
-                let w = ui.available_width();
-                let h = (tall - 96.0).max(140.0);
-                self.folder_tree(ui, &dir, vec2(w, h), super::ftree::TreeIn::Files);
-                ui.add_space(6.0);
-                ui.label(egui::RichText::new("Select an item to see its preview. Space opens a large preview.").color(pal.weak).size(11.5));
+                self.folder_overview(ui, &dir, tall - 34.0);
                 return;
             }
             ui.add_space((tall * 0.28).max(30.0));
