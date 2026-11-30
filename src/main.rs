@@ -39,6 +39,7 @@ mod epub;
 mod elevate;
 mod fontview;
 mod formats;
+mod material;
 mod shader;
 mod shaderrun;
 mod shaderlive;

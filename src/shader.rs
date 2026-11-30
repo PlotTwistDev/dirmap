@@ -40,6 +40,10 @@ pub enum Lang {
     MetalRuntime,
     /// Direct3D compiled shaders (DXBC, and DXIL inside the same container).
     Dxbc,
+    /// A MaterialX document with a material Filescape can draw (see [`crate::material`]).
+    MaterialX,
+    /// A USD text scene with a UsdPreviewSurface material.
+    Usd,
 }
 
 impl Lang {
@@ -64,6 +68,8 @@ impl Lang {
             Lang::MetalLib => "Metal library",
             Lang::MetalRuntime => "Metal driver runtime (LLVM bitcode)",
             Lang::Dxbc => "Direct3D compiled shader",
+            Lang::MaterialX => "MaterialX",
+            Lang::Usd => "USD",
         }
     }
 
@@ -84,6 +90,8 @@ impl Lang {
             Lang::SpirV => "SPIR-V",
             Lang::MetalLib | Lang::MetalRuntime => "metallib",
             Lang::Dxbc => "DXBC",
+            Lang::MaterialX => "MaterialX",
+            Lang::Usd => "USD",
         }
     }
 
@@ -725,7 +733,7 @@ const COMPILED_MAX: u64 = 4 << 20;
 /// Whether the name says it may be a shader, source or compiled.
 pub fn maybe_shader(name: &str) -> bool {
     let ext = crate::scan::ext_of(name).to_ascii_lowercase();
-    TEXT_EXTS.contains(&ext.as_str()) || COMPILED_EXTS.contains(&ext.as_str())
+    TEXT_EXTS.contains(&ext.as_str()) || COMPILED_EXTS.contains(&ext.as_str()) || crate::material::claims(name)
 }
 
 /// Whether the name alone says it's a shader (not .fs, which is also F#, and the like).
@@ -780,6 +788,9 @@ pub fn read_file(path: &std::path::Path, text: Option<&str>) -> Option<Info> {
         std::fs::File::open(path).ok()?.take(COMPILED_MAX).read_to_end(&mut buf).ok()?;
         return read_binary(&name, &buf);
     }
+    if crate::material::claims(&name) {
+        return material_info(path, text);
+    }
     let ext = crate::scan::ext_of(&name).to_ascii_lowercase();
     if !TEXT_EXTS.contains(&ext.as_str()) {
         return None;
@@ -797,6 +808,31 @@ pub fn read_file(path: &std::path::Path, text: Option<&str>) -> Option<Info> {
     let dir = path.parent()?;
     let near = near_reader(dir);
     read_text(&name, text, &near)
+}
+
+/// A MaterialX document or USD scene with a material Filescape can draw, read as a shader:
+/// a material, its pictures as the files it includes. None for libraries and scenes without one.
+pub fn material_info(path: &std::path::Path, text: Option<&str>) -> Option<Info> {
+    let m = crate::material::read(path, text)?;
+    let lower = path.file_name()?.to_string_lossy().to_ascii_lowercase();
+    let mut info = Info::new(if lower.ends_with(".mtlx") { Lang::MaterialX } else { Lang::Usd });
+    info.stages = vec![Stage::Material];
+    info.entries = vec![m.name.clone()];
+    info.standalone = Standalone::Yes;
+    let dir = path.parent()?;
+    for (_, src) in &m.inputs {
+        if let crate::material::Source::Picture { file, .. } = src
+            && !info.includes.iter().any(|i| &i.name == file)
+        {
+            info.includes.push(Include { name: file.clone(), found: Some(dir.join(file).is_file()) });
+        }
+    }
+    info.notes.push(format!("Surface: {}", m.model));
+    if m.count > 1 {
+        info.notes.push(format!("The first of {} materials is drawn: {}", m.count, m.name));
+    }
+    info.notes.extend(m.notes.iter().cloned());
+    Some(info)
 }
 
 /// Reads files near the shader (its includes, a sibling preamble), given a path relative to

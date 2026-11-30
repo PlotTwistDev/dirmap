@@ -31,7 +31,15 @@ const BUDGET_MS: f64 = 1500.0;
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub enum Request {
     /// A shader to draw next. `lang` is "glsl" (a GLSL 450 fragment stage), "glsl-vertex" or "wgsl".
-    Load { lang: String, source: String, defaults: Vec<(String, Vec<f32>)> },
+    Load {
+        lang: String,
+        source: String,
+        defaults: Vec<(String, Vec<f32>)>,
+        /// Pictures for its textures, by binding name: width and height. Their RGBA pixels
+        /// follow the message, in order.
+        #[serde(default)]
+        textures: Vec<(String, u32, u32)>,
+    },
     /// Values the user set for the loaded shader's inputs, by name (replacing any set before).
     Set(Vec<(String, Vec<f32>)>),
     Draw(Draw),
@@ -146,6 +154,21 @@ fn read_msg(r: &mut impl Read) -> std::io::Result<Vec<u8>> {
 
 // ---- The app's side ----
 
+/// A picture for one of a shader's textures, by the texture's name: RGBA, at most
+/// [`TEXTURE_SIDE`] each way.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Texture {
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// The largest texture picture sent to the helper, each way.
+pub const TEXTURE_SIDE: u32 = 1024;
+/// The most texture pictures sent with one shader.
+const TEXTURES_MAX: usize = 8;
+
 /// A drawn picture.
 pub struct Drawn {
     pub image: image::RgbaImage,
@@ -214,8 +237,13 @@ fn spawn() -> Result<Helper, String> {
 
 impl Helper {
     fn call(&mut self, req: &Request, timeout: Duration) -> Result<(Answer, Vec<u8>), String> {
+        self.call_with(req, &[], timeout)
+    }
+
+    /// A request, with bytes after it (texture pictures for a Load).
+    fn call_with(&mut self, req: &Request, extra: &[u8], timeout: Duration) -> Result<(Answer, Vec<u8>), String> {
         let json = serde_json::to_vec(req).map_err(|e| e.to_string())?;
-        write_msg(&mut self.stdin, &json, &[]).map_err(|_| "The shader helper stopped".to_string())?;
+        write_msg(&mut self.stdin, &json, extra).map_err(|_| "The shader helper stopped".to_string())?;
         match self.rx.recv_timeout(timeout) {
             Ok(Ok(r)) => Ok(r),
             Ok(Err(_)) => Err("The shader helper stopped while drawing (the shader may have crashed the graphics driver)".into()),
@@ -230,7 +258,9 @@ static HELPER: std::sync::Mutex<Option<Helper>> = std::sync::Mutex::new(None);
 
 /// Draw `source` (GLSL 450 or WGSL). Blocks: call from a worker thread.
 /// Draw `source` as `d`, with the user's values for its inputs in `set` (by name).
-pub fn draw(lang: &str, source: &str, defaults: &[(String, Vec<f32>)], set: &[(String, Vec<f32>)], d: Draw) -> Result<Drawn, String> {
+/// `textures`: pictures for its textures, by name (others get the reference picture).
+pub fn draw(lang: &str, source: &str, defaults: &[(String, Vec<f32>)], set: &[(String, Vec<f32>)], textures: &[Texture], d: Draw) -> Result<Drawn, String> {
+    let textures: Vec<&Texture> = textures.iter().filter(|t| t.width.max(t.height) <= TEXTURE_SIDE && t.width > 0 && t.height > 0 && t.rgba.len() == (t.width * t.height * 4) as usize).take(TEXTURES_MAX).collect();
     if source.len() > crate::shaderrun::SOURCE_MAX {
         return Err("Too much source to draw (over 256 KB with its includes)".into());
     }
@@ -244,12 +274,17 @@ pub fn draw(lang: &str, source: &str, defaults: &[(String, Vec<f32>)], set: &[(S
         let mut s = std::collections::hash_map::DefaultHasher::new();
         (lang, source).hash(&mut s);
         format!("{defaults:?}").hash(&mut s);
+        for t in &textures {
+            (&t.name, t.width, t.height, &t.rgba[..t.rgba.len().min(4096)], &t.rgba[t.rgba.len().saturating_sub(4096)..]).hash(&mut s);
+        }
         s.finish()
     };
     let result = (|| {
         if h.loaded != Some(key) {
             h.loaded = None;
-            let (a, _) = h.call(&Request::Load { lang: lang.into(), source: source.into(), defaults: defaults.to_vec() }, DRAW_TIMEOUT)?;
+            let sizes = textures.iter().map(|t| (t.name.clone(), t.width, t.height)).collect();
+            let pixels: Vec<u8> = textures.iter().flat_map(|t| t.rgba.iter().copied()).collect();
+            let (a, _) = h.call_with(&Request::Load { lang: lang.into(), source: source.into(), defaults: defaults.to_vec(), textures: sizes }, &pixels, DRAW_TIMEOUT)?;
             if let Some(e) = a.error {
                 return Err(e);
             }
@@ -320,10 +355,29 @@ fn worker() {
             }
         };
         match req {
-            Request::Load { lang, source, defaults } => {
+            Request::Load { lang, source, defaults, textures } => {
                 program = None;
+                // The pictures follow the message; read them all, even ones that are refused.
+                let mut pics = Vec::new();
+                let mut bad = textures.len() > TEXTURES_MAX;
+                for (name, w, h) in textures.into_iter().take(TEXTURES_MAX) {
+                    if w == 0 || h == 0 || w.max(h) > TEXTURE_SIDE {
+                        bad = true;
+                        break;
+                    }
+                    let mut px = vec![0u8; (w * h * 4) as usize];
+                    if inp.read_exact(&mut px).is_err() {
+                        return;
+                    }
+                    pics.push(Texture { name, width: w, height: h, rgba: px });
+                }
+                if bad {
+                    // The stream can't be trusted past a bad size: stop, and be started again.
+                    return;
+                }
                 match Program::load(&gpu, &lang, &source, defaults) {
-                    Ok(p) => {
+                    Ok(mut p) => {
+                        p.textures = pics;
                         program = Some(p);
                         reply(&mut out, &Answer::default(), &[]);
                     }
@@ -384,6 +438,8 @@ struct Program {
     camera_group: u32,
     /// The fastest a 64 × 64 picture was drawn, once measured.
     probe_ms: Option<f64>,
+    /// Pictures for its textures, by name.
+    textures: Vec<Texture>,
     /// A vertex stage that moves the reference object. Without a fragment stage of its own
     /// (`entry` empty), the surface is drawn in Filescape's clay.
     vertex: Option<VertexStage>,
@@ -444,7 +500,7 @@ impl Program {
             (Some(ep), _) => ep,
             (None, Some(v)) => {
                 let (entry, camera_group) = (String::new(), 3);
-                return Ok(Program { module, entry, inputs: Vec::new(), outputs: vec![0], defaults, set: Vec::new(), camera_group, probe_ms: None, vertex: Some(v.clone()) });
+                return Ok(Program { module, entry, inputs: Vec::new(), outputs: vec![0], defaults, set: Vec::new(), camera_group, probe_ms: None, vertex: Some(v.clone()), textures: Vec::new() });
             }
             (None, None) => return Err("No fragment stage".into()),
         };
@@ -473,7 +529,7 @@ impl Program {
         }
         let camera_group = 3;
         let entry = ep.name.clone();
-        Ok(Program { module, entry, inputs, outputs, defaults, set: Vec::new(), camera_group, probe_ms: None, vertex })
+        Ok(Program { module, entry, inputs, outputs, defaults, set: Vec::new(), camera_group, probe_ms: None, vertex, textures: Vec::new() })
     }
 
     fn draw(&mut self, gpu: &Gpu, d: Draw) -> Result<(Answer, Vec<u8>), String> {
@@ -484,12 +540,20 @@ impl Program {
         let d = if self.vertex.is_some() { Draw { view: View::Object, ..d } } else { d };
         if self.probe_ms.is_none() {
             let mut reference = Vec::new();
-            if self.vertex.is_some() {
-                self.object(gpu, 64, 64, 64, Draw { width: 64, height: 64, wireframe: false, ..d }, &mut reference)?;
-            } else {
-                self.flat(gpu, 64, 64, d.time, &mut reference, None)?;
+            // Twice: the first drawing also pays for setting up.
+            let mut best = f64::MAX;
+            for _ in 0..2 {
+                if self.vertex.is_some() {
+                    self.object(gpu, 64, 64, 64, Draw { width: 64, height: 64, wireframe: false, ..d }, &mut reference)?;
+                } else {
+                    self.flat(gpu, 64, 64, d.time, &mut reference, None)?;
+                }
+                best = best.min(LAST_GPU_MS.with(|c| c.get()));
+                if best > BUDGET_MS {
+                    break;
+                }
             }
-            self.probe_ms = Some(LAST_GPU_MS.with(|c| c.get()));
+            self.probe_ms = Some(best);
         }
         let probe = self.probe_ms.unwrap_or(0.0).max(0.01);
         if probe > BUDGET_MS {
@@ -624,7 +688,10 @@ impl Program {
     }
 
     /// Bind groups with reference resources for every binding the shader declares.
-    fn bindings(&self, gpu: &Gpu, w: u32, h: u32, time: f32, cam: Option<&Camera>, reference: &mut Vec<String>, vis: wgpu::ShaderStages) -> (Vec<wgpu::BindGroupLayout>, Vec<wgpu::BindGroup>) {
+    /// `scene`: the studio's uniforms, given to a uniform named `sc` of type `Scene` (a material
+    /// drawn in the studio, see [`crate::material`]).
+    #[allow(clippy::too_many_arguments)]
+    fn bindings(&self, gpu: &Gpu, w: u32, h: u32, time: f32, cam: Option<&Camera>, scene: Option<&[f32]>, reference: &mut Vec<String>, vis: wgpu::ShaderStages) -> (Vec<wgpu::BindGroupLayout>, Vec<wgpu::BindGroup>) {
         // The user's values first: the first found by name wins.
         let values: Vec<(String, Vec<f32>)> = self.set.iter().chain(&self.defaults).cloned().collect();
         let dev = &gpu.device;
@@ -638,7 +705,17 @@ impl Program {
                 naga::AddressSpace::Uniform | naga::AddressSpace::Storage { .. } => {
                     let size = (layouter[g.ty].size as usize).max(16).div_ceil(16) * 16;
                     let mut bytes = vec![0u8; size + if matches!(g.space, naga::AddressSpace::Storage { .. }) { 4096 } else { 0 }];
-                    fill(&self.module, g.ty, g.name.as_deref().unwrap_or(""), 0, &mut bytes, &Ctx { w, h, time, defaults: &values, cam }, reference);
+                    let studio = g.name.as_deref() == Some("sc") && ty.name.as_deref() == Some("Scene");
+                    match scene.filter(|_| studio) {
+                        Some(f) => {
+                            let b = bytemuck_f32(f);
+                            let n = b.len().min(bytes.len());
+                            bytes[..n].copy_from_slice(&b[..n]);
+                        }
+                        // Away from the studio (the cost probe), it's left dark.
+                        None if studio => {}
+                        None => fill(&self.module, g.ty, g.name.as_deref().unwrap_or(""), 0, &mut bytes, &Ctx { w, h, time, defaults: &values, cam }, reference),
+                    }
                     let uniform = matches!(g.space, naga::AddressSpace::Uniform);
                     let usage = if uniform { wgpu::BufferUsages::UNIFORM } else { wgpu::BufferUsages::STORAGE };
                     let buf = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: &bytes, usage });
@@ -657,6 +734,21 @@ impl Program {
                             (_, true) => (gpu.scene.picture_array.clone(), wgpu::TextureViewDimension::D2Array),
                             _ => (gpu.scene.picture.clone(), wgpu::TextureViewDimension::D2),
                         };
+                        let given = (vd == wgpu::TextureViewDimension::D2).then(|| self.textures.iter().find(|t| Some(t.name.as_str()) == g.name.as_deref())).flatten();
+                        if let Some(t) = given {
+                            // A picture the file names, sent with the shader.
+                            // With smaller copies, so it doesn't shimmer where it's small.
+                            let (levels, data) = mips(t.width, t.height, &t.rgba);
+                            let tex = dev.create_texture_with_data(
+                                &gpu.queue,
+                                &wgpu::TextureDescriptor { label: None, size: wgpu::Extent3d { width: t.width, height: t.height, depth_or_array_layers: 1 }, mip_level_count: levels, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::Rgba8Unorm, usage: wgpu::TextureUsages::TEXTURE_BINDING, view_formats: &[] },
+                                Default::default(),
+                                &data,
+                            );
+                            let ty = wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: vd, multisampled: false };
+                            groups[b.group as usize].push((wgpu::BindGroupLayoutEntry { binding: b.binding, visibility: vis, ty, count: None }, Res::View(tex.create_view(&Default::default()))));
+                            continue;
+                        }
                         reference.push(format!("{} (the reference {})", g.name.as_deref().unwrap_or("texture").trim_end_matches("_fst"), if vd == wgpu::TextureViewDimension::Cube { "sky" } else { "picture" }));
                         let sample_type = match class {
                             naga::ImageClass::Sampled { kind: naga::ScalarKind::Float, multi: false } => wgpu::TextureSampleType::Float { filterable: true },
@@ -706,7 +798,7 @@ impl Program {
         let scope = dev.push_error_scope(wgpu::ErrorFilter::Validation);
         let vs = dev.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(self.vertex_wgsl(false).into()) });
         let fs = self.fragment_module(gpu);
-        let (layouts, bgs) = self.bindings(gpu, w, h, time, None, reference, wgpu::ShaderStages::FRAGMENT);
+        let (layouts, bgs) = self.bindings(gpu, w, h, time, None, None, reference, wgpu::ShaderStages::FRAGMENT);
         let refs: Vec<Option<&wgpu::BindGroupLayout>> = layouts.iter().map(Some).collect();
         let pl = dev.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &refs, immediate_size: 0 });
         let format = wgpu::TextureFormat::Rgba8Unorm;
@@ -805,7 +897,7 @@ impl Program {
                 None => (dev.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(self.vertex_wgsl(true).into()) }), "vs".to_string()),
             };
             let clay = self.vertex.as_ref().map(|_| dev.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("clay"), source: wgpu::ShaderSource::Wgsl(self.clay_wgsl().into()) }));
-            let (mut layouts, mut bgs) = self.bindings(gpu, w, h, d.time, self.vertex.as_ref().map(|_| &cam), reference, wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::VERTEX);
+            let (mut layouts, mut bgs) = self.bindings(gpu, w, h, d.time, self.vertex.as_ref().map(|_| &cam), Some(&uniforms), reference, wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::VERTEX);
             if self.vertex.is_some() {
                 // The scene itself, for the clay and the wireframe.
                 bgs.push(bg.clone());
@@ -975,6 +1067,37 @@ fn target(dev: &wgpu::Device, w: u32, h: u32, samples: u32, extra: wgpu::Texture
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | extra,
         view_formats: &[],
     })
+}
+
+/// A picture and its smaller copies, each half the size of the one before (averaging 2 × 2
+/// pixels), down to 1 × 1: the number of levels, and all their pixels one after another.
+fn mips(w: u32, h: u32, rgba: &[u8]) -> (u32, Vec<u8>) {
+    let mut out = rgba.to_vec();
+    let (mut cw, mut ch) = (w as usize, h as usize);
+    let mut start = 0;
+    let mut levels = 1;
+    while cw > 1 || ch > 1 {
+        let (nw, nh) = ((cw / 2).max(1), (ch / 2).max(1));
+        let mut next = vec![0u8; nw * nh * 4];
+        for y in 0..nh {
+            for x in 0..nw {
+                for c in 0..4 {
+                    let mut sum = 0u32;
+                    for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                        let (sx, sy) = ((x * 2 + dx).min(cw - 1), (y * 2 + dy).min(ch - 1));
+                        sum += out[start + (sy * cw + sx) * 4 + c] as u32;
+                    }
+                    next[(y * nw + x) * 4 + c] = (sum / 4) as u8;
+                }
+            }
+        }
+        start = out.len();
+        out.extend_from_slice(&next);
+        cw = nw;
+        ch = nh;
+        levels += 1;
+    }
+    (levels, out)
 }
 
 fn bytemuck_f32(v: &[f32]) -> &[u8] {
@@ -1345,7 +1468,9 @@ struct Scene {
     volume: wgpu::TextureView,
 }
 
-const SCENE_WGSL: &str = include_str!("shaderscene.wgsl");
+/// What the studio and the materials drawn in it share: lights, the tone curve.
+pub const COMMON_WGSL: &str = include_str!("shadercommon.wgsl");
+const SCENE_WGSL: &str = concat!(include_str!("shadercommon.wgsl"), include_str!("shaderscene.wgsl"));
 
 impl Scene {
     fn new(dev: &wgpu::Device, q: &wgpu::Queue) -> Scene {
@@ -1386,6 +1511,8 @@ impl Scene {
             address_mode_w: wgpu::AddressMode::Repeat,
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            anisotropy_clamp: 8,
             ..Default::default()
         });
         let compare_sampler = dev.create_sampler(&wgpu::SamplerDescriptor { compare: Some(wgpu::CompareFunction::LessEqual), ..Default::default() });
@@ -1502,6 +1629,15 @@ mod tests {
     }
 
     #[test]
+    fn smaller_copies_of_pictures() {
+        let px: Vec<u8> = (0..4 * 3 * 4).map(|i| if (i / 4) % 2 == 0 { 0 } else { 200 }).collect();
+        let (levels, data) = mips(4, 3, &px);
+        assert_eq!(levels, 3, "4×3, 2×1, 1×1");
+        assert_eq!(data.len(), (4 * 3 + 2 + 1) * 4);
+        assert_eq!(data[4 * 3 * 4], 100, "averaged");
+    }
+
+    #[test]
     fn camera_matrices_by_name() {
         let c = camera(Draw::new(View::Object, 100, 100), 1.0);
         assert_eq!(matrix_for("projectionMatrix", &c), c.proj);
@@ -1552,9 +1688,12 @@ mod tests {
         let (Some(f), Some(out)) = (std::env::var_os("SHADER_FILE"), std::env::var_os("SHADER_OUT")) else { return };
         let path = std::path::PathBuf::from(f);
         let ready = crate::shaderrun::prepare(&path, None).unwrap();
-        let (lang, src, defaults) = ready.source.unwrap();
+        eprintln!("{:?} {:?}", ready.plan, ready.adapted_notes);
+        let (lang, src, defaults) = ready.source.clone().unwrap();
         let gpu = Gpu::open().unwrap();
+        let textures = crate::shaderrun::load_textures(&ready);
         let mut p = Program::load(&gpu, lang, &src, defaults).unwrap();
+        p.textures = textures;
         for (i, shape) in crate::shadergeom::Shape::ALL.into_iter().enumerate() {
             let mut d = Draw::new(View::Object, 400, 300);
             d.shape = shape;
