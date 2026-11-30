@@ -83,26 +83,29 @@ impl Icons {
         let ctx = ctx.clone();
         self.take_loaded(&ctx);
         if crate::apps::prefs().icons {
-            match self.apps.get(path) {
-                Some(a) if a.stamp == stamp => {
-                    if let Some(t) = &a.tex {
-                        let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-                        painter.image(t.id(), rect, uv, Color32::WHITE);
-                        return;
-                    }
-                }
-                _ => self.ask_app(&ctx, path, stamp),
+            let (asked, tex) = match self.apps.get(path) {
+                Some(a) => (Some(a.stamp), a.tex.clone()),
+                None => (None, None),
+            };
+            if needs_load(asked, stamp) {
+                self.ask_app(&ctx, path, stamp, tex.clone());
+            }
+            // The icon already loaded stays up while a newer one loads.
+            if let Some(t) = tex {
+                let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+                painter.image(t.id(), rect, uv, Color32::WHITE);
+                return;
             }
         }
         paint_app_glyph(painter, rect);
     }
 
-    fn ask_app(&mut self, ctx: &egui::Context, path: &Path, stamp: i64) {
-        if self.apps.len() >= APP_ICONS_MAX {
+    fn ask_app(&mut self, ctx: &egui::Context, path: &Path, stamp: i64, tex: Option<TextureHandle>) {
+        if self.apps.len() >= APP_ICONS_MAX && !self.apps.contains_key(path) {
             self.apps.clear();
         }
-        // Marked as asked for, so it's asked once; filled in when it arrives.
-        self.apps.insert(path.to_path_buf(), AppIcon { stamp, tex: None });
+        // Marked as asked for, so it's asked once for this stamp; filled in when it arrives.
+        self.apps.insert(path.to_path_buf(), AppIcon { stamp, tex });
         let w = self.worker.get_or_insert_with(|| {
             let (ask, rx) = mpsc::channel::<(PathBuf, i64)>();
             let (tx, done) = mpsc::channel();
@@ -132,7 +135,10 @@ impl Icons {
             if let Some(a) = self.apps.get_mut(&p)
                 && a.stamp == stamp
             {
-                a.tex = tex;
+                // Keep the icon shown so far if the reload found none.
+                if tex.is_some() {
+                    a.tex = tex;
+                }
             }
         }
     }
@@ -161,6 +167,15 @@ impl Icons {
             paint_glyph(ui.painter(), rect, is_dir, ext, tint);
         }
     }
+}
+
+/// Whether an application's icon must be (re)loaded: never asked for, or asked for with an older
+/// stamp (the app was updated). Views pass different stamps for the same app (a folder listing
+/// has the bundle's own modified time, a scan the newest file inside it), so an older stamp
+/// never asks again: comparing for equality made two views showing the same app take turns
+/// asking, each throwing the other's icon away, and the app was left with the drawn glyph.
+fn needs_load(asked: Option<i64>, stamp: i64) -> bool {
+    asked.is_none_or(|a| stamp > a)
 }
 
 /// Fallback icons: a manila folder, or a page with a folded corner in the extension's color.
@@ -353,5 +368,19 @@ mod win {
             ReleaseDC(std::ptr::null_mut(), dc);
             (lines == h as i32).then_some(buf)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::needs_load;
+
+    #[test]
+    fn app_icons_load_once_per_newer_stamp() {
+        assert!(needs_load(None, 5));
+        assert!(!needs_load(Some(5), 5));
+        // An older stamp from another view keeps the loaded icon instead of asking again.
+        assert!(!needs_load(Some(9), 5));
+        assert!(needs_load(Some(5), 9));
     }
 }
