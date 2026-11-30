@@ -157,7 +157,7 @@ impl App {
     }
 
     /// Say so when another operation is still running. True if one is.
-    fn busy_note(&mut self) -> bool {
+    pub(super) fn busy_note(&mut self) -> bool {
         if self.ops.job.is_some() {
             self.ops.notice = Some(("Another file operation is still running.".into(), true));
         }
