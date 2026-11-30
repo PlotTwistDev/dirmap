@@ -438,7 +438,9 @@ pub fn of(m: &Model, d: &Inspection, cfg: Option<&Config>) -> Compression {
     } else if ternary || cfg.is_some_and(|c| c.method == Method::BitNet) {
         Class::Ternary
     } else {
-        bits.map_or(Class::Unknown, Class::of_bits)
+        // The precision the publisher declares sets the class; the average (which counts scales and
+        // layers kept at higher precision) is only used when nothing is declared.
+        cfg.and_then(|c| c.bits).or(bits).map_or(Class::Unknown, Class::of_bits)
     };
     Compression {
         method,

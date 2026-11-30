@@ -657,6 +657,12 @@ impl App {
         if let Some(a) = act {
             self.model_act(&list, model, a);
         }
+        if let Some(file) = ui.ctx().data_mut(|d| d.remove_temp::<String>(egui::Id::new(GET_READY_MADE))) {
+            self.ask.open = true;
+            self.ask.lab = false;
+            self.models.storage.open = false;
+            self.ask.offer_entry(&file);
+        }
         if let Some(j) = open_alternative
             && let Some(a) = list.get(j).cloned()
         {
@@ -885,9 +891,9 @@ fn compression_card(ui: &mut egui::Ui, m: &Model, d: &Inspection, c: &crate::com
                     bar(ui, &here, on_disk, accent, true, here_tip);
                 }
                 if let Some(b) = c.bits.filter(|&b| b > 2.0 && b < 15.0) {
-                    let nearest = [16.0f32, 8.0, 4.0, 2.0].into_iter().min_by(|a, x| (a - b).abs().total_cmp(&(x - b).abs())).unwrap_or(4.0);
+                    let nearest = c.config.as_ref().and_then(|k| k.bits).unwrap_or_else(|| [16.0f32, 8.0, 4.0, 2.0].into_iter().min_by(|a, x| (a - b).abs().total_cmp(&(x - b).abs())).unwrap_or(4.0));
                     if (b - nearest).abs() > 0.2 {
-                        ui.weak(format!("This file averages {b:.2} bits per weight, not {nearest:.0}: real formats keep scales beside the weights and some layers at higher precision."));
+                        ui.weak(format!("This file averages {b:.2} bits per weight, not {nearest}: real formats keep scales beside the weights and some layers at higher precision."));
                     }
                 }
                 // A research reference for language models, never something to get or run.
@@ -984,6 +990,11 @@ fn compression_card(ui: &mut egui::Ui, m: &Model, d: &Inspection, c: &crate::com
                         }
                     });
                 }
+            }
+            if let Some(hw) = hw
+                && (!m.runnable() || !crate::fit::fits_roughly(m.size, hw))
+            {
+                ready_made(ui, m, list, hw);
             }
             ui.add_space(4.0);
             if c.weights.is_some() {
@@ -1190,7 +1201,7 @@ fn page_health(ui: &mut egui::Ui, page: &mut ModelPage, m: &Model) {
 }
 
 /// The computer's memory and graphics memory, found once in the background.
-fn hardware(ctx: &egui::Context) -> Option<&'static crate::fit::Hardware> {
+pub(super) fn hardware(ctx: &egui::Context) -> Option<&'static crate::fit::Hardware> {
     static HW: std::sync::OnceLock<crate::fit::Hardware> = std::sync::OnceLock::new();
     static STARTED: AtomicBool = AtomicBool::new(false);
     if HW.get().is_none() && !STARTED.swap(true, Ordering::Relaxed) {
@@ -1291,6 +1302,42 @@ fn alternatives(list: &[Model], m: &Model, hw: &crate::fit::Hardware) -> Vec<usi
         .collect();
     picks.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
     picks.into_iter().take(3).map(|(_, _, j)| j).collect()
+}
+
+/// Asks the model page to open Ask AI's "Get a model" screen with this catalogue file picked.
+const GET_READY_MADE: &str = "models-get-ready-made";
+
+/// Ready-made builds Filescape can download that would run here instead of `m`: from the
+/// catalogue, the ones that fit and aren't already here, the same model first. Opening one shows
+/// Ask AI's download screen; nothing is fetched, removed or replaced from here.
+fn ready_made(ui: &mut egui::Ui, m: &Model, list: &[Model], hw: &crate::fit::Hardware) {
+    let here = |file: &str| list.iter().any(|a| a.files.iter().any(|f| f.path.file_name().is_some_and(|n| n == file)));
+    let family = crate::modelkind::family_key(m);
+    let picks: Vec<_> = crate::catalogue::instead(&family, hw.usable_here()).into_iter().filter(|e| !here(e.file.file)).take(2).collect();
+    if picks.is_empty() {
+        return;
+    }
+    ui.add_space(8.0);
+    heading_small(ui, "READY-MADE BUILDS FILESCAPE CAN DOWNLOAD");
+    for e in picks {
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(e.file.name).strong());
+            ui.weak(format!("{} · {} · {} download", e.profile.label(), e.quant, scan::human(e.file.size)));
+            kit::badge(ui, "Fits this computer", Tone::Success);
+            if kit::button(ui, kit::Kind::Ghost, None, "Get…").on_hover_text("See the details in Ask AI before anything is downloaded").clicked() {
+                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(GET_READY_MADE), e.file.file.to_string()));
+            }
+        });
+    }
+    ui.weak(if family_has(&family) {
+        "A build of the same model that Filescape runs. Your current files stay as they are; remove them yourself if you no longer need them."
+    } else {
+        "Models Filescape has tried that fit this computer's memory. They are different models, so compare them on your own questions in the Lab."
+    });
+}
+
+fn family_has(family: &str) -> bool {
+    crate::catalogue::CATALOGUE.iter().any(|e| e.family == family)
 }
 
 /// Will it run? Memory needed at a chosen context length, against this computer.
@@ -1460,6 +1507,7 @@ fn page_fit(ui: &mut egui::Ui, page: &mut ModelPage, m: &Model, d: &Inspection, 
             }
             ui.weak("Models already on this computer that Filescape can run and that fit in its memory, the same family first. Fitting says nothing about how well they answer: compare them in the Lab.");
         }
+        ready_made(ui, m, list, hw);
     }
     ui.add_space(8.0);
 
