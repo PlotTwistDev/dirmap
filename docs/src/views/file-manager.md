@@ -40,6 +40,7 @@ click it for details.
 | **Quick access** | Home, Desktop, Documents, Downloads, Pictures, Music and Videos (and Applications on a Mac). These are your real folders, including ones that have been moved, such as Documents on OneDrive. |
 | **Favourites** | Folders you've bookmarked, in as many groups as you like. See [Favourites](#favourites). |
 | **Drives** | **This PC** (Windows) or **Computer** (Linux and macOS), then each local drive or mounted volume, and any phone or camera plugged in. Each drive has a bar showing how full it is, red when over 90%. Hover for its details. See [Drive details](#drive-details). |
+| **Cloud** | Each cloud storage service Filescape finds on this computer (iCloud Drive, Google Drive, OneDrive, Dropbox, Box and others), by name. Two accounts with the same service show their account names. Hover one for its account, how it keeps files here and where its folder is. Filescape only looks for these folders and never reads inside them to find them. See [Cloud files](../disk-usage/cloud-files.md). Cloud storage also appears under the drives in **This PC** / **Computer**. |
 | **Linux** | Windows only, when WSL is installed: each Linux distribution, as in Explorer (`\\wsl.localhost\Ubuntu`). Opening one starts it if it isn't running. |
 | **Network & Remote** | Network drives and shares, saved servers, and **Connect to Server…**. See [Network & Remote](#network--remote). |
 | **Saved searches** | Searches you've kept with **☆**. Click one to run it again. See [Searching subfolders](#searching-subfolders). |
