@@ -562,10 +562,10 @@ fn move_with(from: &Path, to: &Path, ctl: &Ctl) -> Result<(), String> {
 }
 
 /// Rename that never replaces what is at `to`: something that appeared there after the check
-/// in `move_with` is left alone and the move fails with `AlreadyExists` (F-010). macOS asks
+/// in `move_with` (or `actions::rename`) is left alone and the move fails with `AlreadyExists` (F-010). macOS asks
 /// the file system to refuse (`RENAME_EXCL`); a file system that can't (some network and FAT
 /// drives) falls back to a plain rename after the earlier check. Elsewhere, a plain rename.
-fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     #[cfg(target_os = "macos")]
     {
         use std::ffi::CString;

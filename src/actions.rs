@@ -505,7 +505,13 @@ pub fn rename(path: &Path, new_name: &str) -> Result<PathBuf, String> {
     if !same_file && fs::symlink_metadata(&dest).is_ok() {
         return Err(format!("There's already something called {new_name} here."));
     }
-    fs::rename(path, &dest).map_err(|e| {
+    // Something named so after the check above is never replaced (F-011); a change of case
+    // of the same file has to rename over itself.
+    let renamed = if same_file { fs::rename(path, &dest) } else { crate::transfer::rename_no_replace(path, &dest) };
+    renamed.map_err(|e| {
+        if e.kind() == io::ErrorKind::AlreadyExists {
+            return format!("There's already something called {new_name} here.");
+        }
         let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         format!("Couldn't rename {name}: {e}")
     })?;
