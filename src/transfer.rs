@@ -472,8 +472,13 @@ fn copy_owned(src: &Path, to: &Path, ctl: &Ctl) -> io::Result<()> {
         // From a server: it tidies only what it made itself (P-012), so nothing here.
         return remote::download_new(src, to, ctl);
     }
-    if remote::is_remote(src) || remote::is_remote(to) || archive::inside(src) {
-        // To servers, and out of archives, can't be claimed this way here; as before.
+    if remote::is_remote(to) {
+        // To a server: never over something that appears at a name meanwhile, and a failed
+        // copy removes only what it made there.
+        return remote::send_new(src, to, ctl);
+    }
+    if archive::inside(src) {
+        // Out of archives, can't be claimed this way here; as before.
         return copy_tree(src, to, ctl).inspect_err(|_| {
             let _ = actions::delete(to);
         });

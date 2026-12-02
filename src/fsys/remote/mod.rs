@@ -1070,7 +1070,74 @@ fn set_current(ctl: &Ctl, name: &str) {
 /// Copy a file or folder tree where either end (or both) is on a server. Archive items are
 /// extracted to a temporary folder first.
 pub fn copy_tree(src: &Path, dest: &Path, ctl: &Ctl) -> io::Result<()> {
-    copy_tree_in(src, dest, ctl, None)
+    copy_tree_in(src, dest, ctl, None, &mut Vec::new())
+}
+
+/// What an upload made on a server, so a failed one removes only that.
+enum Mine {
+    /// A folder it made (made with a call that fails if the name is taken).
+    Dir,
+    /// A file it put in place, as the server showed it then.
+    File(Meta),
+    /// A file's part left by a failed upload inside a folder it made.
+    Part,
+}
+
+/// Copy to `dest` on a server, a name that was free when looked at (P-012), from here, an
+/// archive or a server. Nothing is sent over anything: a file is put in place only if nothing
+/// has taken its name meanwhile (see `publish_sent`), and folders are made with a call that
+/// fails if the name is taken. A failed copy removes only what it made, last first: a file
+/// only while the server still shows it as the copy left it, a folder only when empty. What
+/// it had to leave is named in the error. (A change between that look and the removal isn't
+/// covered.)
+pub fn send_new(src: &Path, dest: &Path, ctl: &Ctl) -> io::Result<()> {
+    let mut made = Vec::new();
+    let r = copy_tree_in(src, dest, ctl, None, &mut made);
+    let Err(e) = r else { return Ok(()) };
+    let left = tidy_sent(&made);
+    if left.is_empty() {
+        return Err(e);
+    }
+    Err(io::Error::new(e.kind(), format!("{}; left on the server, as something else is in it or changed it: {}", describe(&e), left.join(", "))))
+}
+
+/// Remove what a failed upload made, last first. Returns the paths left.
+fn tidy_sent(made: &[(Site, String, Mine)]) -> Vec<String> {
+    let mut left = Vec::new();
+    for (s, p, k) in made.iter().rev() {
+        let gone = match k {
+            Mine::Part => with(s, |c| c.rm(p)).is_ok() || with(s, |c| c.stat(p)).is_err(),
+            Mine::File(m) => {
+                with(s, |c| c.stat(p)).is_ok_and(|now| !now.is_dir && now.len == m.len && now.modified == m.modified) && with(s, |c| c.rm(p)).is_ok()
+            }
+            // Looked in first: WebDAV removes a folder with everything in it.
+            Mine::Dir => with(s, |c| c.list(p)).is_ok_and(|l| l.iter().all(|(n, _)| n == "." || n == "..")) && with(s, |c| c.rmdir(p)).is_ok(),
+        };
+        if !gone {
+            left.push(path_of(s, p).display().to_string());
+        }
+    }
+    left
+}
+
+/// Upload a file to a name that was free, noting what it made in `made`.
+fn send_file(src: &Path, site: &Site, p: &str, ctl: &Ctl, made: &mut Vec<(Site, String, Mine)>) -> io::Result<()> {
+    match upload_to(src, site, p, ctl, false) {
+        Ok(()) => {
+            if let Ok(m) = with(site, |c| c.stat(p)) {
+                made.push((site.clone(), p.to_string(), Mine::File(m)));
+            }
+            Ok(())
+        }
+        Err(e) => {
+            // Its part is kept for continuing later, except inside a folder this copy made.
+            let dir = p.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+            if made.iter().any(|(s, d, k)| matches!(k, Mine::Dir) && s == site && d == dir) {
+                made.push((site.clone(), remote_part(p), Mine::Part));
+            }
+            Err(e)
+        }
+    }
 }
 
 /// Copy a server file or folder to `to` here, a name that was free when looked at (P-012). A file
@@ -1240,7 +1307,7 @@ fn same_entry(a: &fs::Metadata, b: &fs::Metadata) -> bool {
 /// followed only when what it points to is inside that folder too, so a link to a private
 /// file elsewhere (`~/.ssh/id_ed25519`) left in a folder isn't sent to a server with it. A
 /// link chosen on its own is followed as usual.
-fn copy_tree_in(src: &Path, dest: &Path, ctl: &Ctl, root: Option<&Path>) -> io::Result<()> {
+fn copy_tree_in(src: &Path, dest: &Path, ctl: &Ctl, root: Option<&Path>, made: &mut Vec<(Site, String, Mine)>) -> io::Result<()> {
     if !ctl.go_on() {
         return Err(stopped());
     }
@@ -1249,9 +1316,10 @@ fn copy_tree_in(src: &Path, dest: &Path, ctl: &Ctl, root: Option<&Path>) -> io::
             let m = with(&ss, |c| c.stat(&sp))?;
             if m.is_dir && !m.is_link {
                 create_dir(dest)?;
+                made.push((ds.clone(), dp.clone(), Mine::Dir));
                 for (n, _) in listed_fresh(&ss, &sp)? {
                     if n != "." && n != ".." {
-                        copy_tree(&path_of(&ss, &join(&sp, &n)), &path_of(&ds, &join(&dp, &n)), ctl)?;
+                        copy_tree_in(&path_of(&ss, &join(&sp, &n)), &path_of(&ds, &join(&dp, &n)), ctl, None, made)?;
                     }
                 }
                 Ok(())
@@ -1263,7 +1331,7 @@ fn copy_tree_in(src: &Path, dest: &Path, ctl: &Ctl, root: Option<&Path>) -> io::
                 download_file(&ss, &sp, &tmp, m, ctl)?;
                 // The bytes are counted once.
                 ctl.bytes_done.fetch_sub(m.len.min(ctl.bytes_done.load(Ordering::Relaxed)), Ordering::Relaxed);
-                let r = upload_file(&tmp, &ds, &dp, ctl);
+                let r = send_file(&tmp, &ds, &dp, ctl, made);
                 let _ = fs::remove_file(&tmp);
                 r
             }
@@ -1287,13 +1355,14 @@ fn copy_tree_in(src: &Path, dest: &Path, ctl: &Ctl, root: Option<&Path>) -> io::
                 fs::create_dir_all(&dir)?;
                 let name = src.file_name().map(|n| n.to_os_string()).unwrap_or_default();
                 let local = dir.join(&name);
-                let r = super::archive::extract_path(src, &local, ctl).and_then(|_| copy_tree(&local, dest, ctl));
+                let r = super::archive::extract_path(src, &local, ctl).and_then(|_| copy_tree_in(&local, dest, ctl, None, made));
                 let _ = fs::remove_dir_all(&dir);
                 return r;
             }
             let md = fs::symlink_metadata(src)?;
             if md.is_dir() || (root.is_none() && fs::metadata(src).is_ok_and(|m| m.is_dir())) {
                 create_dir(dest)?;
+                made.push((ds.clone(), dp.clone(), Mine::Dir));
                 let top = match root {
                     Some(r) => r.to_path_buf(),
                     None => fs::canonicalize(src)?,
@@ -1301,7 +1370,7 @@ fn copy_tree_in(src: &Path, dest: &Path, ctl: &Ctl, root: Option<&Path>) -> io::
                 for e in fs::read_dir(src)? {
                     let e = e?;
                     let n = e.file_name().to_string_lossy().to_string();
-                    copy_tree_in(&e.path(), &path_of(&ds, &join(&dp, &n)), ctl, Some(&top))?;
+                    copy_tree_in(&e.path(), &path_of(&ds, &join(&dp, &n)), ctl, Some(&top), made)?;
                 }
                 Ok(())
             } else if md.file_type().is_symlink() {
@@ -1317,9 +1386,9 @@ fn copy_tree_in(src: &Path, dest: &Path, ctl: &Ctl, root: Option<&Path>) -> io::
                     note(&ds, false, format!("Skipped {}: a link to something outside the folder being sent, or to a folder", src.display()));
                     return Ok(());
                 }
-                upload_file(src, &ds, &dp, ctl)
+                send_file(src, &ds, &dp, ctl, made)
             } else {
-                upload_file(src, &ds, &dp, ctl)
+                send_file(src, &ds, &dp, ctl, made)
             }
         }
         (None, None) => Err(io::Error::new(io::ErrorKind::InvalidInput, "neither path is on a server")),
@@ -1798,10 +1867,17 @@ mod made_hook {
     }
 }
 
-/// Upload one file. It's written to `.name.dirmap-part` in the server folder and renamed over
-/// the target only once complete and the right size, so a cut-off upload never replaces a good
-/// file. A dropped connection is tried again, continuing where it got to on SFTP.
+/// Upload one file over what's at `p` (an edited file saved back). It's written to
+/// `.name.dirmap-part` in the server folder and renamed over the target only once complete and
+/// the right size, so a cut-off upload never replaces a good file. A dropped connection is tried
+/// again, continuing where it got to on SFTP.
 fn upload_file(src: &Path, site: &Site, p: &str, ctl: &Ctl) -> io::Result<()> {
+    upload_to(src, site, p, ctl, true)
+}
+
+/// `upload_file`; unless `replace`, `p` was free and the finished file is put there only if it
+/// still is (`publish_sent`).
+fn upload_to(src: &Path, site: &Site, p: &str, ctl: &Ctl, replace: bool) -> io::Result<()> {
     use std::io::{Seek, SeekFrom};
     set_current(ctl, &src.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default());
     let md = fs::metadata(src)?;
@@ -1887,11 +1963,36 @@ fn upload_file(src: &Path, site: &Site, p: &str, ctl: &Ctl) -> io::Result<()> {
             format!("{p} reached the server as {} but is {} here; it may have changed while it was copied", crate::scan::human(sent.len), crate::scan::human(md.len())),
         ));
     }
-    replace_with(site, &tmp, p)?;
+    if replace {
+        replace_with(site, &tmp, p)?;
+    } else {
+        publish_sent(site, &tmp, p)?;
+    }
     if secs > 0 {
         let _ = with(site, |c| c.touch(p, secs));
     }
     Ok(())
+}
+
+/// Rename `tmp` to `p`, a name that was free: never over anything. Something put there
+/// meanwhile (by another program or person on the server) stays, and the upload's part is
+/// removed. SFTP and WebDAV (`Overwrite: F`) refuse to rename over an item; FTP servers may
+/// not, so the name is looked at first, and something arriving between that look and the
+/// rename isn't covered there.
+fn publish_sent(site: &Site, tmp: &str, p: &str) -> io::Result<()> {
+    let c = conn(site)?;
+    let taken = || {
+        let _ = c.rm(tmp);
+        io::Error::new(io::ErrorKind::AlreadyExists, format!("something else was put at {p} while it was being sent, so that was left there and this copy wasn't put in its place"))
+    };
+    if c.stat(p).is_ok() {
+        return Err(taken());
+    }
+    match c.rename(tmp, p) {
+        Ok(()) => Ok(()),
+        Err(_) if c.stat(p).is_ok() => Err(taken()),
+        Err(e) => Err(e),
+    }
 }
 
 /// Rename `tmp` over `p`. Servers that won't rename over an item get the old one moved aside
