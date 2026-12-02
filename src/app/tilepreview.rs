@@ -127,7 +127,7 @@ enum Got {
 const KIND_TILE: Vec2 = vec2(14.0, 14.0);
 const KIND_FROM: f32 = 8.0;
 const KIND_FULL: f32 = 12.0;
-const KIND_MOST: f32 = 26.0;
+const KIND_MOST: f32 = 34.0;
 /// Most kind icons drawn in one frame.
 const KIND_TILES: usize = 3000;
 
@@ -1218,7 +1218,9 @@ mod tests {
         assert_eq!(kind_icon("track.flac"), Some(Icon::Wave));
         assert_eq!(kind_icon("report.pdf"), Some(Icon::Document));
         assert_eq!(kind_icon("sheet.xlsx"), Some(Icon::Table));
-        assert_eq!(kind_icon("pkg.zip"), Some(Icon::Archive));
+        for name in ["pkg.zip", "a.7z", "a.rar", "a.tar.gz", "a.xz", "a.zst", "a.tgz"] {
+            assert_eq!(kind_icon(name), Some(Icon::Archive), "{name}");
+        }
         assert_eq!(kind_icon("blob.dat"), Some(Icon::Binary));
         assert_eq!(kind_icon("mystery.qqq"), None);
     }
