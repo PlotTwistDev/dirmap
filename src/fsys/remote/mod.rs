@@ -1549,6 +1549,8 @@ fn copy_new(f: &fs::File, dest: &Path) -> io::Result<()> {
     let mut out = o.open(dest).map_err(|e| if e.kind() == io::ErrorKind::AlreadyExists { appeared(dest) } else { e })?;
     let mut from = f;
     let r = from.seek(SeekFrom::Start(0)).and_then(|_| io::copy(&mut from, &mut out)).and_then(|_| out.flush());
+    #[cfg(test)]
+    copy_hook::run(dest);
     if let Err(e) = r {
         // Only the file made here is removed, not whatever has taken its name since.
         if still_ours(dest, &out).is_ok() {
@@ -1560,6 +1562,33 @@ fn copy_new(f: &fs::File, dest: &Path) -> io::Result<()> {
         let _ = out.set_modified(t);
     }
     Ok(())
+}
+
+/// Tests run something once `copy_new` has written its file and before it's checked, as if
+/// another program had changed the destination during the copy.
+#[cfg(test)]
+mod copy_hook {
+    use std::cell::RefCell;
+    use std::path::Path;
+    type Hook = Box<dyn FnMut(&Path)>;
+    thread_local!(static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) });
+    pub(super) struct Set;
+    impl Drop for Set {
+        fn drop(&mut self) {
+            HOOK.with(|c| *c.borrow_mut() = None);
+        }
+    }
+    #[must_use]
+    pub(super) fn set(h: impl FnMut(&Path) + 'static) -> Set {
+        HOOK.with(|c| *c.borrow_mut() = Some(Box::new(h)));
+        Set
+    }
+    pub(super) fn run(dest: &Path) {
+        let h = HOOK.with(|c| c.borrow_mut().take());
+        if let Some(mut h) = h {
+            h(dest);
+        }
+    }
 }
 
 /// Upload one file. It's written to `.name.dirmap-part` in the server folder and renamed over
@@ -2265,6 +2294,14 @@ mod part_ownership {
         /// Fails the first transfer with this, half way, after `during`.
         fail: Mutex<Option<io::ErrorKind>>,
         calls: Arc<std::sync::atomic::AtomicUsize>,
+        host: String,
+    }
+
+    /// Server files a fake was asked to remove: (host, path).
+    static REMOVED: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+    fn removed(site: &Site) -> Vec<String> {
+        REMOVED.lock().unwrap().iter().filter(|(h, _)| *h == site.host).map(|(_, p)| p.clone()).collect()
     }
 
     impl Backend for Fake {
@@ -2280,8 +2317,10 @@ mod part_ownership {
         fn rmdir(&self, _: &str) -> io::Result<()> {
             Err(io::ErrorKind::Unsupported.into())
         }
-        fn rm(&self, _: &str) -> io::Result<()> {
-            Err(io::ErrorKind::Unsupported.into())
+        fn rm(&self, p: &str) -> io::Result<()> {
+            // Only recorded: what a move would have removed from the server.
+            REMOVED.lock().unwrap().push((self.host.clone(), p.to_string()));
+            Ok(())
         }
         fn rename(&self, _: &str, _: &str) -> io::Result<()> {
             Err(io::ErrorKind::Unsupported.into())
@@ -2327,7 +2366,7 @@ mod part_ownership {
     fn setup_failing(tag: &str, during: Option<During>, fail: Option<io::ErrorKind>) -> ((Site, PathBuf, Meta), Arc<dyn Backend>, Arc<std::sync::atomic::AtomicUsize>) {
         let site = Site { scheme: Scheme::Sftp, user: "f014".into(), host: format!("{tag}.f014.test"), port: 22 };
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let fake: Arc<dyn Backend> = Arc::new(Fake { data: REMOTE.to_vec(), during, fail: Mutex::new(fail), calls: calls.clone() });
+        let fake: Arc<dyn Backend> = Arc::new(Fake { data: REMOTE.to_vec(), during, fail: Mutex::new(fail), calls: calls.clone(), host: site.host.clone() });
         pool().lock().unwrap().insert((site.clone(), 0), Arc::new(Mutex::new(Some(fake.clone()))));
         let d = std::env::temp_dir().join(format!("dirmap-f014-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
@@ -2507,8 +2546,73 @@ mod part_ownership {
         });
         let r = download_file(&site, "/remote", &dest, m, &Ctl::default());
         assert!(r.is_err(), "{r:?}");
-        assert_eq!(fs::read(&part).unwrap(), KEEP, "THE STRANGER MUST SURVIVE, UNDER ITS OWN NAME");
-        assert!(fs::symlink_metadata(&dest).is_err(), "nothing is left published");
+        // The rename moved the stranger to dest. It's left there, never moved again (a second
+        // rename by name could move yet another item), and the error says where it is.
+        assert_eq!(fs::read(&dest).unwrap(), KEEP, "THE STRANGER MUST SURVIVE");
+        let msg = r.unwrap_err().to_string();
+        assert!(msg.contains(&dest.display().to_string()), "THE ERROR MUST SAY WHERE THE STRANGER IS NOW: {msg}");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_stranger_published_by_mistake_is_reported_where_it_is_even_when_its_old_name_is_taken() {
+        let (site, d, m) = setup("pubswap2", None);
+        let dest = d.join("download");
+        let part = part_name(&dest);
+        let (p2, dest2, n) = (part.clone(), dest.clone(), std::cell::Cell::new(0));
+        let _h = crate::transfer::excl_hook::set(move |from, _| {
+            n.set(n.get() + 1);
+            if n.get() == 1 && from == p2 {
+                // A stranger takes the part's name just before it's put in place.
+                fs::rename(&p2, p2.with_extension("moved-away")).unwrap();
+                fs::write(&p2, KEEP).unwrap();
+            } else if from == dest2 {
+                // Its old name is taken again before anything could move it back.
+                fs::write(&p2, b"second stranger").unwrap();
+            }
+            None
+        });
+        let r = download_file(&site, "/remote", &dest, m, &Ctl::default());
+        assert!(r.is_err(), "{r:?}");
+        assert_eq!(fs::read(&dest).unwrap(), KEEP, "THE FIRST STRANGER MUST SURVIVE");
+        if let Ok(b) = fs::read(&part) {
+            assert_eq!(b, b"second stranger", "THE SECOND STRANGER MUST SURVIVE");
+        }
+        let msg = r.unwrap_err().to_string();
+        assert!(msg.contains(&dest.display().to_string()), "THE ERROR MUST SAY WHERE THE FIRST STRANGER IS: {msg}");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_move_to_a_drive_without_exclusive_rename_keeps_its_source_if_its_copy_is_replaced() {
+        // F-020: on an exFAT-like drive (ENOTSUP injected) the download is copied into a new file.
+        // Another program unlinks that file during the copy and puts its own there.
+        let (site, d, _) = setup("f020", None);
+        let dest = d.join("remote");
+        let once = std::cell::Cell::new(false);
+        let _h = crate::transfer::excl_hook::set(move |_, _| (!once.replace(true)).then_some(libc::ENOTSUP));
+        let _c = copy_hook::set(|dest| {
+            fs::remove_file(dest).unwrap();
+            fs::write(dest, KEEP).unwrap();
+        });
+        let r = crate::transfer::move_path(&path_of(&site, "/remote"), &dest);
+        assert!(r.is_err(), "THE MOVE MUST NOT REPORT SUCCESS: {r:?}");
+        assert!(removed(&site).is_empty(), "THE SOURCE MUST NOT BE REMOVED: {:?}", removed(&site));
+        assert_eq!(fs::read(&dest).unwrap(), KEEP, "WHAT REPLACED THE COPY MUST SURVIVE");
+        assert_eq!(fs::read(part_name(&dest)).unwrap(), REMOTE, "THE DOWNLOADED BYTES ARE KEPT, AND THE ERROR SAYS WHERE");
+        assert!(r.unwrap_err().contains(&part_name(&dest).display().to_string()));
+        let _ = fs::remove_dir_all(&d);
+        // Control: undisturbed, the same move completes and removes the source.
+        let (site, d, _) = setup("f020ok", None);
+        let dest = d.join("remote");
+        let once = std::cell::Cell::new(false);
+        let _h = crate::transfer::excl_hook::set(move |_, _| (!once.replace(true)).then_some(libc::ENOTSUP));
+        crate::transfer::move_path(&path_of(&site, "/remote"), &dest).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), REMOTE);
+        assert_eq!(removed(&site), vec!["/remote".to_string()]);
+        assert!(fs::symlink_metadata(part_name(&dest)).is_err());
         let _ = fs::remove_dir_all(&d);
     }
 
@@ -2601,6 +2705,89 @@ mod part_ownership {
         assert!(copy_tree(&path_of(&site, &format!("/{name}")), &path_of(&site, "/copy"), &Ctl::default()).is_err());
         let left: Vec<_> = fs::read_dir(temp_dir()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains(&name)).collect();
         assert!(left.is_empty(), "{left:?}");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// A server holding `/dir` with files `a` and `b`; `b` fails half way, after `during`.
+    struct Tree {
+        during: Option<During>,
+    }
+
+    impl Backend for Tree {
+        fn stat(&self, p: &str) -> io::Result<Meta> {
+            Ok(if p == "/dir" { Meta { is_dir: true, ..Meta::default() } } else { Meta { len: REMOTE.len() as u64, ..Meta::default() } })
+        }
+        fn list(&self, _: &str) -> io::Result<Vec<(String, Meta)>> {
+            let m = Meta { len: REMOTE.len() as u64, ..Meta::default() };
+            Ok(vec![("a".into(), m.clone()), ("b".into(), m)])
+        }
+        fn mkdir(&self, _: &str) -> io::Result<()> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        fn rmdir(&self, _: &str) -> io::Result<()> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        fn rm(&self, _: &str) -> io::Result<()> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        fn rename(&self, _: &str, _: &str) -> io::Result<()> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        fn get(&self, p: &str, out: &mut dyn Write, tick: &mut dyn FnMut(u64) -> bool) -> io::Result<()> {
+            self.get_from(p, 0, out, tick)
+        }
+        fn get_from(&self, p: &str, _: u64, out: &mut dyn Write, tick: &mut dyn FnMut(u64) -> bool) -> io::Result<()> {
+            let (a, b) = REMOTE.split_at(REMOTE.len() / 2);
+            out.write_all(a)?;
+            tick(a.len() as u64);
+            if p == "/dir/b" {
+                if let Some(f) = &self.during {
+                    f();
+                }
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            out.write_all(b)?;
+            tick(b.len() as u64);
+            Ok(())
+        }
+        fn put(&self, _: &str, _: &mut dyn Read, _: u64, _: &mut dyn FnMut(u64) -> bool) -> io::Result<()> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        fn home(&self) -> io::Result<String> {
+            Ok("/".into())
+        }
+        fn alive(&self) -> bool {
+            true
+        }
+    }
+
+    fn tree_site(tag: &str, during: Option<During>) -> (Site, PathBuf) {
+        let site = Site { scheme: Scheme::Sftp, user: "f014".into(), host: format!("{tag}.tree.test"), port: 22 };
+        let fake: Arc<dyn Backend> = Arc::new(Tree { during });
+        pool().lock().unwrap().insert((site.clone(), 0), Arc::new(Mutex::new(Some(fake))));
+        let d = std::env::temp_dir().join(format!("dirmap-tree-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        (site, d)
+    }
+
+    #[test]
+    fn a_failed_folder_download_removes_only_what_it_made() {
+        // Something else puts its own file in the folder while the download fills it.
+        let d0 = std::env::temp_dir().join(format!("dirmap-tree-foreign-{}", std::process::id()));
+        let theirs = d0.join("dir").join("theirs");
+        let t2 = theirs.clone();
+        let (site, d) = tree_site("foreign", Some(Box::new(move || fs::write(&t2, KEEP).unwrap())));
+        assert_eq!(d, d0);
+        let r = download_new(&path_of(&site, "/dir"), &d.join("dir"), &Ctl::default());
+        assert!(r.is_err(), "{r:?}");
+        assert_eq!(fs::read(&theirs).unwrap(), KEEP, "WHAT SOMETHING ELSE PUT IN THE FOLDER MUST SURVIVE");
+        assert!(fs::symlink_metadata(d.join("dir").join("a")).is_err(), "the download's own file is tidied");
+        let _ = fs::remove_dir_all(&d);
+        // Control: with nothing foreign, a failed folder download leaves nothing.
+        let (site, d) = tree_site("clean", None);
+        assert!(download_new(&path_of(&site, "/dir"), &d.join("dir"), &Ctl::default()).is_err());
+        assert!(fs::symlink_metadata(d.join("dir")).is_err(), "nothing is left");
         let _ = fs::remove_dir_all(&d);
     }
 }
