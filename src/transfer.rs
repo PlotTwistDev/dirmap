@@ -330,6 +330,11 @@ fn place(src: &Path, dest_dir: &Path, copy: bool, ask: &mut dyn FnMut(&Clash) ->
             let free = actions::free_name(dest_dir, &name, "");
             put(src, &free, copy, out, ctl)
         }
+        // Replacing a folder that holds what's being placed would bin or delete the source with it.
+        Choice::Replace if src.starts_with(&target) => {
+            out.errors.push(format!("Can't replace {name} with something inside it."));
+            None
+        }
         Choice::Replace if remote::is_remote(&target) => {
             // A server has no bin: what's there is deleted.
             if let Err(e) = remote::delete(&target) {
@@ -730,6 +735,40 @@ mod tests {
         assert_eq!(fs::read_to_string(from.join("album/keep.txt")).unwrap(), "keep");
         assert_eq!(fs::read_to_string(to.join("album/keep.txt")).unwrap(), "keep");
         fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn replace_never_takes_away_the_source() {
+        // F-004: placing a/x/x into a clashes with a/x, which holds the source. Replacing a/x would
+        // bin (or on a server, delete) the source before it's placed. Merge and Keep Both still work.
+        for copy in [true, false] {
+            let d = tmp(if copy { "replace-holder-copy" } else { "replace-holder-move" });
+            let (a, holder) = (d.join("a"), d.join("a/x"));
+            let src = holder.join("x");
+            fs::create_dir_all(&src).unwrap();
+            fs::write(src.join("payload.txt"), "source").unwrap();
+            fs::write(holder.join("old.txt"), "target").unwrap();
+            let mut asked = 0;
+            let out = transfer(&[src.clone()], &a, copy, &mut |c| {
+                asked += 1;
+                assert_eq!(c.dest, holder);
+                Choice::Replace
+            });
+            assert_eq!(asked, 1);
+            assert_eq!(out.errors, ["Can't replace x with something inside it."], "{out:?}");
+            assert!(out.made.is_empty() && out.steps.is_empty() && out.touched.is_empty(), "{out:?}");
+            assert_eq!(fs::read_to_string(src.join("payload.txt")).unwrap(), "source");
+            assert_eq!(fs::read_to_string(holder.join("old.txt")).unwrap(), "target");
+            let mut names: Vec<_> = fs::read_dir(&holder).unwrap().flatten().map(|e| e.file_name()).collect();
+            names.sort();
+            assert_eq!(names, ["old.txt", "x"]);
+
+            let out = transfer(&[src.clone()], &a, copy, &mut |_| Choice::KeepBoth);
+            assert!(out.errors.is_empty(), "{out:?}");
+            assert_eq!(fs::read_to_string(a.join("x 2/payload.txt")).unwrap(), "source");
+            assert_eq!(src.exists(), copy);
+            fs::remove_dir_all(&d).ok();
+        }
     }
 
     #[test]
