@@ -3026,6 +3026,84 @@ mod part_ownership {
         let _ = fs::remove_dir_all(&d);
     }
 
+    /// A server holding `/dir` with one empty folder in it, named `inner`.
+    struct Nest {
+        inner: String,
+    }
+
+    impl Backend for Nest {
+        fn stat(&self, _: &str) -> io::Result<Meta> {
+            Ok(Meta { is_dir: true, ..Meta::default() })
+        }
+        fn list(&self, p: &str) -> io::Result<Vec<(String, Meta)>> {
+            Ok(if p == "/dir" { vec![(self.inner.clone(), Meta { is_dir: true, ..Meta::default() })] } else { vec![] })
+        }
+        fn mkdir(&self, _: &str) -> io::Result<()> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        fn rmdir(&self, _: &str) -> io::Result<()> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        fn rm(&self, _: &str) -> io::Result<()> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        fn rename(&self, _: &str, _: &str) -> io::Result<()> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        fn get(&self, _: &str, _: &mut dyn Write, _: &mut dyn FnMut(u64) -> bool) -> io::Result<()> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        fn get_from(&self, _: &str, _: u64, _: &mut dyn Write, _: &mut dyn FnMut(u64) -> bool) -> io::Result<()> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        fn put(&self, _: &str, _: &mut dyn Read, _: u64, _: &mut dyn FnMut(u64) -> bool) -> io::Result<()> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        fn home(&self) -> io::Result<String> {
+            Ok("/".into())
+        }
+        fn alive(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn folders_with_long_names_download() {
+        // Codex's F-022: a folder name the drive accepts must still download, top level and
+        // nested, in ASCII and in multi-byte Unicode (240 x U+754C is 720 UTF-8 bytes, which
+        // APFS takes since it counts characters). The long name is tried at one level at a time:
+        // two 720-byte names in one path pass the system's own path length limit.
+        let cases = [("longa", "a".repeat(240)), ("longu", "\u{754C}".repeat(240))];
+        let mut refused = vec![];
+        for (tag, long) in cases {
+            for (at, (top, inner)) in [("top", (long.clone(), "inner".to_string())), ("nested", ("dir".to_string(), long.clone()))] {
+                let tag = format!("{tag}-{at}");
+                let site = Site { scheme: Scheme::Sftp, user: "f022".into(), host: format!("{tag}.nest.test"), port: 22 };
+                let fake: Arc<dyn Backend> = Arc::new(Nest { inner: inner.clone() });
+                pool().lock().unwrap().insert((site.clone(), 0), Arc::new(Mutex::new(Some(fake))));
+                let d = std::env::temp_dir().join(format!("dirmap-nest-{tag}-{}", std::process::id()));
+                let _ = fs::remove_dir_all(&d);
+                fs::create_dir_all(&d).unwrap();
+                let to = d.join(&top);
+                // Control: the drive takes these names itself.
+                fs::create_dir_all(to.join(&inner)).expect("this drive takes the names");
+                fs::remove_dir_all(&to).unwrap();
+                if let Err(e) = download_new(&path_of(&site, "/dir"), &to, &Ctl::default()) {
+                    refused.push(format!("{tag}: {e}"));
+                    let _ = fs::remove_dir_all(&d);
+                    continue;
+                }
+                assert!(fs::symlink_metadata(to.join(&inner)).is_ok_and(|m| m.is_dir()), "{tag}: the inner folder is made");
+                let left: Vec<_> = fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name()).collect();
+                assert_eq!(left, vec![std::ffi::OsString::from(&top)], "{tag}: no hidden name is left");
+                let inside: Vec<_> = fs::read_dir(&to).unwrap().map(|e| e.unwrap().file_name()).collect();
+                assert_eq!(inside, vec![std::ffi::OsString::from(&inner)], "{tag}: no hidden name is left inside");
+                let _ = fs::remove_dir_all(&d);
+            }
+        }
+        assert!(refused.is_empty(), "LONG FOLDER NAMES MUST DOWNLOAD: {refused:#?}");
+    }
+
     #[test]
     #[cfg(target_os = "macos")]
     fn a_folder_that_cannot_be_shown_to_be_the_downloads_own_is_kept_and_reported() {
