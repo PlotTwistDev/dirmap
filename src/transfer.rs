@@ -562,28 +562,63 @@ fn move_with(from: &Path, to: &Path, ctl: &Ctl) -> Result<(), String> {
 }
 
 /// Rename that never replaces what is at `to`: something that appeared there after the check
-/// in `move_with` (or `actions::rename`) is left alone and the move fails with `AlreadyExists` (F-010). macOS asks
-/// the file system to refuse (`RENAME_EXCL`); a file system that can't falls back to a plain
-/// rename after the earlier check. exFAT and FAT32 answer `ENOTSUP` even for a free name
-/// (checked on macOS 27.2.1), so refusing there would stop every rename and move on such
-/// drives; the short gap between the check and the rename stays open on them (P-010).
-/// Elsewhere, a plain rename.
+/// in `move_with` (or `actions::rename`) is left alone and the move fails with `AlreadyExists` (F-010).
+/// macOS asks the file system to refuse (`RENAME_EXCL`). A file system that can't do that
+/// (exFAT and FAT32 answer `ENOTSUP` even for a free name, checked on macOS 27.2.1) is refused
+/// too, with `Unsupported`: a plain rename there could replace something named so after the
+/// check (P-010). This stops renames and same-drive moves on such drives until a safe way is
+/// verified; it is never treated as a move between drives. Elsewhere, a plain rename.
 pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     #[cfg(target_os = "macos")]
     {
         use std::ffi::CString;
         use std::os::unix::ffi::OsStrExt;
         let (f, t) = (CString::new(from.as_os_str().as_bytes())?, CString::new(to.as_os_str().as_bytes())?);
-        // SAFETY: both are valid NUL-terminated paths that outlive the call.
-        if unsafe { libc::renamex_np(f.as_ptr(), t.as_ptr(), libc::RENAME_EXCL) } == 0 {
-            return Ok(());
+        #[cfg(test)]
+        let injected = excl_hook::take(from, to);
+        #[cfg(not(test))]
+        let injected: Option<i32> = None;
+        let e = match injected {
+            Some(errno) => io::Error::from_raw_os_error(errno),
+            // SAFETY: both are valid NUL-terminated paths that outlive the call.
+            None if unsafe { libc::renamex_np(f.as_ptr(), t.as_ptr(), libc::RENAME_EXCL) } == 0 => return Ok(()),
+            None => io::Error::last_os_error(),
+        };
+        if matches!(e.raw_os_error(), Some(libc::ENOTSUP | libc::EINVAL)) {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, UNSAFE_RENAME));
         }
-        let e = io::Error::last_os_error();
-        if !matches!(e.raw_os_error(), Some(libc::ENOTSUP | libc::EINVAL)) {
-            return Err(e);
+        Err(e)
+    }
+    #[cfg(not(target_os = "macos"))]
+    fs::rename(from, to)
+}
+
+/// Shown when a drive can't rename without the risk of replacing something (P-010).
+pub(crate) const UNSAFE_RENAME: &str = "this drive's format can't rename without risking replacing another item, so Filescape refused";
+
+/// Tests make the next exclusive rename fail with a chosen error, optionally after running
+/// something first (to put a file at the target after the check).
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) mod excl_hook {
+    use std::cell::RefCell;
+    use std::path::Path;
+    type Hook = Box<dyn FnMut(&Path, &Path) -> Option<i32>>;
+    thread_local!(static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) });
+    /// Clears the hook when dropped, also when a test fails.
+    pub(crate) struct Set;
+    impl Drop for Set {
+        fn drop(&mut self) {
+            HOOK.with(|c| *c.borrow_mut() = None);
         }
     }
-    fs::rename(from, to)
+    #[must_use]
+    pub(crate) fn set(h: impl FnMut(&Path, &Path) -> Option<i32> + 'static) -> Set {
+        HOOK.with(|c| *c.borrow_mut() = Some(Box::new(h)));
+        Set
+    }
+    pub(super) fn take(from: &Path, to: &Path) -> Option<i32> {
+        HOOK.with(|c| c.borrow_mut().as_mut().and_then(|h| h(from, to)))
+    }
 }
 
 /// Undo recorded steps, last first. Returns the problems (empty when all went back), the
@@ -747,7 +782,7 @@ pub fn describe(steps: &[Step]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn tmp(tag: &str) -> PathBuf {
@@ -789,6 +824,197 @@ mod tests {
         let err = move_with(&d.join("c.txt"), &d.join("b.txt"), &Ctl::default()).unwrap_err();
         assert!(err.starts_with("There's already something at"), "{err}");
         assert_eq!(fs::read(d.join("b.txt")).unwrap(), b"mine");
+        fs::remove_dir_all(&d).ok();
+    }
+
+    /// The names in `d`, sorted, without the `._` files macOS adds on exFAT/FAT drives.
+    pub(crate) fn listed(d: &Path) -> Vec<String> {
+        let mut v: Vec<String> = fs::read_dir(d).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).filter(|n| !n.starts_with("._")).collect();
+        v.sort();
+        v
+    }
+
+    /// Every exclusive rename on this thread fails with `errno` (as exFAT/FAT answer ENOTSUP).
+    #[cfg(target_os = "macos")]
+    fn excl_fails(errno: i32) -> excl_hook::Set {
+        excl_hook::set(move |_, _| Some(errno))
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_drive_that_cant_rename_exclusively_is_refused_not_replaced() {
+        // P-010: ENOTSUP and EINVAL from RENAME_EXCL refuse; no plain rename, copy or delete.
+        for errno in [libc::ENOTSUP, libc::EINVAL] {
+            let d = tmp(&format!("unsup{errno}"));
+            fs::write(d.join("a.txt"), b"source").unwrap();
+            fs::create_dir(d.join("dir")).unwrap();
+            fs::write(d.join("dir/x"), b"x").unwrap();
+            let _h = excl_fails(errno);
+            // A free name: refused, nothing made, the source kept.
+            let e = rename_no_replace(&d.join("a.txt"), &d.join("free.txt")).unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::Unsupported);
+            assert!(!actions::is_cross_device(&e));
+            let err = move_with(&d.join("a.txt"), &d.join("free.txt"), &Ctl::default()).unwrap_err();
+            assert!(err.contains(UNSAFE_RENAME), "{err}");
+            let err = move_with(&d.join("dir"), &d.join("dir2"), &Ctl::default()).unwrap_err();
+            assert!(err.contains(UNSAFE_RENAME), "{err}");
+            assert_eq!(fs::read(d.join("a.txt")).unwrap(), b"source");
+            assert_eq!(fs::read(d.join("dir/x")).unwrap(), b"x");
+            assert!(fs::symlink_metadata(d.join("free.txt")).is_err() && fs::symlink_metadata(d.join("dir2")).is_err());
+            // Through actions::rename too, including a change of case only.
+            let err = actions::rename(&d.join("a.txt"), "renamed.txt").unwrap_err();
+            assert!(err.contains(UNSAFE_RENAME), "{err}");
+            let err = actions::rename(&d.join("a.txt"), "A.txt").unwrap_err();
+            assert!(err.contains(UNSAFE_RENAME), "{err}");
+            assert_eq!(listed(&d), ["a.txt", "dir"]);
+            assert_eq!(fs::read(d.join("a.txt")).unwrap(), b"source");
+            fs::remove_dir_all(&d).ok();
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_unsupported_drive_never_replaces_what_appeared_after_the_check() {
+        // P-010: a file or folder named so after move_with's check, then ENOTSUP: both kept.
+        let d = tmp("unsup-late");
+        fs::write(d.join("a.txt"), b"source").unwrap();
+        fs::create_dir(d.join("src")).unwrap();
+        fs::write(d.join("src/x"), b"x").unwrap();
+        let _h = excl_hook::set(|_, to| {
+            if to.ends_with("b.txt") {
+                fs::write(to, b"late").unwrap();
+            } else {
+                fs::create_dir(to).unwrap();
+            }
+            Some(libc::ENOTSUP)
+        });
+        let err = move_with(&d.join("a.txt"), &d.join("b.txt"), &Ctl::default()).unwrap_err();
+        assert!(err.contains(UNSAFE_RENAME), "{err}");
+        assert_eq!(fs::read(d.join("a.txt")).unwrap(), b"source");
+        assert_eq!(fs::read(d.join("b.txt")).unwrap(), b"late");
+        let err = move_with(&d.join("src"), &d.join("dst"), &Ctl::default()).unwrap_err();
+        assert!(err.contains(UNSAFE_RENAME), "{err}");
+        assert_eq!(fs::read(d.join("src/x")).unwrap(), b"x");
+        assert!(fs::read_dir(d.join("dst")).unwrap().next().is_none());
+        fs::remove_dir_all(&d).ok();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn exists_and_cross_drive_stay_distinct_from_unsupported() {
+        let d = tmp("unsup-distinct");
+        fs::write(d.join("a.txt"), b"source").unwrap();
+        {
+            let _h = excl_fails(libc::EEXIST);
+            let err = move_with(&d.join("a.txt"), &d.join("b.txt"), &Ctl::default()).unwrap_err();
+            assert!(err.starts_with("There's already something at"), "{err}");
+        }
+        {
+            // A genuine EXDEV still takes the copy-then-remove path.
+            let _h = excl_fails(libc::EXDEV);
+            move_with(&d.join("a.txt"), &d.join("b.txt"), &Ctl::default()).unwrap();
+        }
+        assert!(!d.join("a.txt").exists());
+        assert_eq!(fs::read(d.join("b.txt")).unwrap(), b"source");
+        fs::remove_dir_all(&d).ok();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn undo_and_restore_on_an_unsupported_drive_keep_everything() {
+        let d = tmp("unsup-undo");
+        fs::write(d.join("moved.txt"), b"moved").unwrap();
+        fs::write(d.join("binned"), b"binned").unwrap();
+        fs::write(d.join("binned.info"), b"info").unwrap();
+        let receipt = Receipt { in_bin: d.join("binned"), info: Some(d.join("binned.info")) };
+        let steps = vec![
+            Step::Moved { from: d.join("orig.txt"), to: d.join("moved.txt") },
+            Step::Trashed { original: d.join("restored"), receipt: Some(receipt.clone()) },
+        ];
+        let _h = excl_fails(libc::ENOTSUP);
+        let (errors, _, redo) = undo(&steps);
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert!(errors.iter().all(|e| e.contains(UNSAFE_RENAME)), "{errors:?}");
+        assert!(redo.is_empty());
+        assert_eq!(fs::read(d.join("moved.txt")).unwrap(), b"moved");
+        assert!(!d.join("orig.txt").exists() && !d.join("restored").exists());
+        // The receipt is kept: the item and the bin's note are both still there.
+        let err = restore(&receipt, &d.join("restored")).unwrap_err();
+        assert!(err.contains(UNSAFE_RENAME), "{err}");
+        assert_eq!(fs::read(d.join("binned")).unwrap(), b"binned");
+        assert_eq!(fs::read(d.join("binned.info")).unwrap(), b"info");
+        fs::remove_dir_all(&d).ok();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn real_drive_renames_exclusively_or_refuses_without_change() {
+        // P-010 on whatever drive holds the temp folder (no injection): every rename either
+        // succeeds exclusively or is refused with everything left as it was, the same way each
+        // time. Disk-image runs set TMPDIR to exFAT/FAT/APFS and check the printed marker.
+        let d = tmp("p010-real");
+        fs::write(d.join("a.txt"), b"source").unwrap();
+        fs::write(d.join("b.txt"), b"mine").unwrap();
+        fs::create_dir(d.join("src")).unwrap();
+        fs::write(d.join("src/x"), b"x").unwrap();
+        fs::write(d.join("binned"), b"binned").unwrap();
+        fs::write(d.join("binned.info"), b"info").unwrap();
+        let names = || listed(&d);
+        // Occupied: refused as occupied on every drive, both kept.
+        let err = move_with(&d.join("a.txt"), &d.join("b.txt"), &Ctl::default()).unwrap_err();
+        assert!(err.starts_with("There's already something at"), "{err}");
+        let e = rename_no_replace(&d.join("a.txt"), &d.join("b.txt")).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists, "{e}");
+        assert_eq!(fs::read(d.join("b.txt")).unwrap(), b"mine");
+        let before = names();
+        let refused = match actions::rename(&d.join("a.txt"), "free.txt") {
+            Ok(p) => {
+                assert_eq!(fs::read(&p).unwrap(), b"source");
+                actions::rename(&p, "a.txt").unwrap();
+                false
+            }
+            Err(err) => {
+                assert!(err.contains(UNSAFE_RENAME), "{err}");
+                true
+            }
+        };
+        assert_eq!(names(), before);
+        let check = |r: Result<(), String>| match r {
+            Ok(()) => assert!(!refused, "renamed after an earlier refusal"),
+            Err(err) => assert!(refused && err.contains(UNSAFE_RENAME), "{err}"),
+        };
+        // A change of case only: the actual spelling changes, or nothing does.
+        check(actions::rename(&d.join("a.txt"), "A.txt").map(|_| ()));
+        let spelled = if refused { "a.txt" } else { "A.txt" };
+        assert!(names().iter().any(|n| n == spelled), "{:?}", names());
+        assert_eq!(fs::read(d.join(spelled)).unwrap(), b"source");
+        // Same-drive moves of a file and a folder.
+        check(move_with(&d.join(spelled), &d.join("moved.txt"), &Ctl::default()));
+        check(move_with(&d.join("src"), &d.join("dst"), &Ctl::default()));
+        let (file, dir) = if refused { (spelled, "src") } else { ("moved.txt", "dst") };
+        assert_eq!(fs::read(d.join(file)).unwrap(), b"source");
+        assert_eq!(fs::read(d.join(dir).join("x")).unwrap(), b"x");
+        // Undo of a recorded move, and Restore from the bin keeping its receipt on refusal.
+        if !refused {
+            let (errors, _, _) = undo(&[Step::Moved { from: d.join("again.txt"), to: d.join(file) }]);
+            assert!(errors.is_empty(), "{errors:?}");
+            fs::rename(d.join("again.txt"), d.join(file)).unwrap();
+        } else {
+            let (errors, _, redo) = undo(&[Step::Moved { from: d.join("again.txt"), to: d.join(file) }]);
+            assert!(errors.len() == 1 && errors[0].contains(UNSAFE_RENAME) && redo.is_empty(), "{errors:?}");
+        }
+        let receipt = Receipt { in_bin: d.join("binned"), info: Some(d.join("binned.info")) };
+        check(restore(&receipt, &d.join("restored")));
+        if refused {
+            assert_eq!(fs::read(d.join("binned")).unwrap(), b"binned");
+            assert_eq!(fs::read(d.join("binned.info")).unwrap(), b"info");
+            assert!(!d.join("restored").exists());
+        } else {
+            assert_eq!(fs::read(d.join("restored")).unwrap(), b"binned");
+            assert!(!d.join("binned.info").exists());
+        }
+        assert!(!d.join("again.txt").exists() && fs::read(d.join("b.txt")).unwrap() == b"mine");
+        println!("{}", if refused { "P-010 refused unsupported, nothing changed" } else { "P-010 renamed exclusively" });
         fs::remove_dir_all(&d).ok();
     }
 

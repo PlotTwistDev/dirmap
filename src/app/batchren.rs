@@ -641,4 +641,25 @@ mod tests {
         assert!(d.join("a").exists() && !d.join("c").exists());
         let _ = std::fs::remove_dir_all(&d);
     }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn unsupported_drive_refuses_and_changes_nothing() {
+        // P-010: on a drive that can't rename exclusively (exFAT/FAT answer ENOTSUP), a batch
+        // rename is refused before anything changes.
+        let d = std::env::temp_dir().join(format!("dirmap-batch-unsup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("a"), "A").unwrap();
+        std::fs::write(d.join("b"), "B").unwrap();
+        let _h = crate::transfer::excl_hook::set(|_, _| Some(libc::ENOTSUP));
+        let (r, steps, touched) = apply(vec![(d.join("a"), "b".into()), (d.join("b"), "a".into())]);
+        let err = r.unwrap_err();
+        assert!(err.contains(crate::transfer::UNSAFE_RENAME), "{err}");
+        assert!(steps.is_empty() && touched.is_empty());
+        assert_eq!(std::fs::read_to_string(d.join("a")).unwrap(), "A");
+        assert_eq!(std::fs::read_to_string(d.join("b")).unwrap(), "B");
+        assert_eq!(crate::transfer::tests::listed(&d), ["a", "b"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }
