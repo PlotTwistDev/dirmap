@@ -545,10 +545,11 @@ fn move_with(from: &Path, to: &Path, ctl: &Ctl) -> Result<(), String> {
         // Between a server and here, or two servers: copied, then the original removed.
         Err(io::Error::new(io::ErrorKind::CrossesDevices, "between servers"))
     } else {
-        fs::rename(from, to)
+        rename_no_replace(from, to)
     };
     match renamed {
         Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(format!("There's already something at {}.", crate::fsys::PathShow::shown(to))),
         Err(e) if actions::is_cross_device(&e) => {
             ctl.bytes_total.fetch_add(bytes_in(from, ctl), Ordering::Relaxed);
             if let Err(e) = copy_owned(from, to, ctl) {
@@ -558,6 +559,28 @@ fn move_with(from: &Path, to: &Path, ctl: &Ctl) -> Result<(), String> {
         }
         Err(e) => Err(format!("Couldn't move {name}: {}", why(&e))),
     }
+}
+
+/// Rename that never replaces what is at `to`: something that appeared there after the check
+/// in `move_with` is left alone and the move fails with `AlreadyExists` (F-010). macOS asks
+/// the file system to refuse (`RENAME_EXCL`); a file system that can't (some network and FAT
+/// drives) falls back to a plain rename after the earlier check. Elsewhere, a plain rename.
+fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        let (f, t) = (CString::new(from.as_os_str().as_bytes())?, CString::new(to.as_os_str().as_bytes())?);
+        // SAFETY: both are valid NUL-terminated paths that outlive the call.
+        if unsafe { libc::renamex_np(f.as_ptr(), t.as_ptr(), libc::RENAME_EXCL) } == 0 {
+            return Ok(());
+        }
+        let e = io::Error::last_os_error();
+        if !matches!(e.raw_os_error(), Some(libc::ENOTSUP | libc::EINVAL)) {
+            return Err(e);
+        }
+    }
+    fs::rename(from, to)
 }
 
 /// Undo recorded steps, last first. Returns the problems (empty when all went back), the
@@ -737,6 +760,33 @@ mod tests {
         assert_eq!(why(&io::Error::from(io::ErrorKind::StorageFull)), "the drive is full");
         assert!(short_of_space(Path::new("/"), u64::MAX).is_some_and(|s| s.starts_with("Not enough space")));
         assert!(short_of_space(Path::new("/"), 1).is_none());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_move_never_replaces_what_appeared_at_its_target() {
+        // F-010: something made at the target after move_with's check (here, the check is
+        // skipped by calling the rename directly) is never replaced, file or empty folder.
+        let d = tmp("norep");
+        fs::write(d.join("a.txt"), b"source").unwrap();
+        fs::write(d.join("b.txt"), b"mine").unwrap();
+        let e = rename_no_replace(&d.join("a.txt"), &d.join("b.txt")).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(d.join("a.txt")).unwrap(), b"source");
+        assert_eq!(fs::read(d.join("b.txt")).unwrap(), b"mine");
+        fs::create_dir(d.join("src")).unwrap();
+        fs::write(d.join("src/x"), b"x").unwrap();
+        fs::create_dir(d.join("empty")).unwrap();
+        let e = rename_no_replace(&d.join("src"), &d.join("empty")).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+        assert!(d.join("src/x").exists() && fs::read_dir(d.join("empty")).unwrap().next().is_none());
+        // A free target still moves, and move_with reports an occupied one plainly.
+        rename_no_replace(&d.join("a.txt"), &d.join("c.txt")).unwrap();
+        assert_eq!(fs::read(d.join("c.txt")).unwrap(), b"source");
+        let err = move_with(&d.join("c.txt"), &d.join("b.txt"), &Ctl::default()).unwrap_err();
+        assert!(err.starts_with("There's already something at"), "{err}");
+        assert_eq!(fs::read(d.join("b.txt")).unwrap(), b"mine");
+        fs::remove_dir_all(&d).ok();
     }
 
     #[test]
