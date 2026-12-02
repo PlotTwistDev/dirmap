@@ -374,12 +374,14 @@ fn place(src: &Path, dest_dir: &Path, copy: bool, ask: &mut dyn FnMut(&Clash) ->
                 }
                 place(&e, &target, copy, ask, out, ctl);
             }
-            let emptied = if remote::is_remote(src) {
-                remote::read_dir(src).is_ok_and(|d| d.is_empty()) && remote::remove_dir(src).is_ok()
-            } else {
-                fs::read_dir(src).is_ok_and(|mut d| d.next().is_none()) && fs::remove_dir(src).is_ok()
-            };
-            if !copy && emptied {
+            // Only a move takes the emptied folder away; a copy leaves the source as it was.
+            let emptied = !copy
+                && if remote::is_remote(src) {
+                    remote::read_dir(src).is_ok_and(|d| d.is_empty()) && remote::remove_dir(src).is_ok()
+                } else {
+                    fs::read_dir(src).is_ok_and(|mut d| d.next().is_none()) && fs::remove_dir(src).is_ok()
+                };
+            if emptied {
                 out.steps.push(Step::RemovedDir(src.to_path_buf()));
                 out.touched.push(src.to_path_buf());
             }
