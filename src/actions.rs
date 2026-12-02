@@ -501,13 +501,16 @@ pub fn rename(path: &Path, new_name: &str) -> Result<PathBuf, String> {
     // A change of case only is fine when the new name is the same file (case-insensitive disks).
     // On a case-sensitive disk `README` can be a different file from `readme`: never replace it.
     let case_only = dest.as_os_str().to_string_lossy().to_lowercase() == path.as_os_str().to_string_lossy().to_lowercase();
-    let same_file = case_only && matches!((fs::canonicalize(path), fs::canonicalize(&dest)), (Ok(a), Ok(b)) if a == b);
+    // The same directory entry, not what a final symlink points to: on a case-sensitive disk
+    // `README -> readme` is a different entry and must not be replaced (F-012).
+    let same_file = case_only && same_entry(path, &dest);
     if !same_file && fs::symlink_metadata(&dest).is_ok() {
         return Err(format!("There's already something called {new_name} here."));
     }
-    // Something named so after the check above is never replaced (F-011); a change of case
-    // of the same file has to rename over itself.
-    let renamed = if same_file { fs::rename(path, &dest) } else { crate::transfer::rename_no_replace(path, &dest) };
+    // Something named so after the check above is never replaced (F-011). The exclusive rename
+    // also allows a change of case of the same entry (checked on case-insensitive APFS), so no
+    // replacing rename is needed for it.
+    let renamed = crate::transfer::rename_no_replace(path, &dest);
     renamed.map_err(|e| {
         if e.kind() == io::ErrorKind::AlreadyExists {
             return format!("There's already something called {new_name} here.");
@@ -516,6 +519,19 @@ pub fn rename(path: &Path, new_name: &str) -> Result<PathBuf, String> {
         format!("Couldn't rename {name}: {e}")
     })?;
     Ok(dest)
+}
+
+/// `a` and `b` name the same directory entry. A final symlink is not followed.
+#[cfg(unix)]
+fn same_entry(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    matches!((fs::symlink_metadata(a), fs::symlink_metadata(b)), (Ok(x), Ok(y)) if x.dev() == y.dev() && x.ino() == y.ino())
+}
+
+/// Not verified on Windows: compares where both lead, like before F-012.
+#[cfg(not(unix))]
+fn same_entry(a: &Path, b: &Path) -> bool {
+    matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
 }
 
 /// Make a new, empty folder in `dir` with a free name. Returns its path.
@@ -637,6 +653,26 @@ mod tests {
             let p = rename(&d.join("readme"), "README").unwrap();
             assert_eq!(fs::read_to_string(p).unwrap(), "mine");
         }
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// F-012: on a case-sensitive disk a symlink `README -> readme` is its own entry.
+    /// Exercised only where the temporary folder is case-sensitive.
+    #[cfg(unix)]
+    #[test]
+    fn rename_never_replaces_a_symlink_differing_only_in_case() {
+        let d = tmp("case-link");
+        fs::write(d.join("readme"), "mine").unwrap();
+        if fs::symlink_metadata(d.join("README")).is_ok() {
+            println!("case-insensitive temporary folder: F-012 case not exercised");
+            let _ = fs::remove_dir_all(&d);
+            return;
+        }
+        std::os::unix::fs::symlink("readme", d.join("README")).unwrap();
+        assert!(rename(&d.join("readme"), "README").is_err());
+        assert_eq!(fs::read_link(d.join("README")).unwrap(), PathBuf::from("readme"));
+        assert_eq!(fs::read_to_string(d.join("readme")).unwrap(), "mine");
+        println!("case-sensitive temporary folder: F-012 symlink kept");
         let _ = fs::remove_dir_all(&d);
     }
 
