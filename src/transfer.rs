@@ -493,10 +493,8 @@ fn copy_owned(src: &Path, to: &Path, ctl: &Ctl) -> io::Result<()> {
         return remote::send_new(src, to, ctl);
     }
     if archive::inside(src) {
-        // Out of archives, can't be claimed this way here; as before.
-        return copy_tree(src, to, ctl).inspect_err(|_| {
-            let _ = actions::delete(to);
-        });
+        // Out of an archive: extraction claims `to` itself and tidies only what it made (F-029).
+        return copy_tree(src, to, ctl);
     }
     let md = fs::symlink_metadata(src)?;
     let r = if md.is_dir() && !md.file_type().is_symlink() {

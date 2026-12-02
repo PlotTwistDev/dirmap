@@ -184,11 +184,8 @@ pub fn decompress(src: &Path, dest: &Path, ctl: &Ctl) -> io::Result<()> {
     let modified = fs::metadata(src).ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
     // Progress counts the compressed bytes read, so write_file mustn't count again.
     let quiet = Ctl::default();
-    let r = write_file_with(&mut r, dest, modified, ctl, &quiet);
-    if r.is_err() {
-        let _ = fs::remove_file(dest);
-    }
-    r
+    let mut made = Made::default();
+    write_file_with(&mut r, dest, dest, modified, ctl, &quiet, &mut made).map_err(|e| made.undo(e, dest))
 }
 
 /// For a path into an archive: the archive file and the path inside it ("" for its top level,
@@ -443,22 +440,113 @@ fn target(item: &str, inner: &str, dest: &Path) -> Option<io::Result<PathBuf>> {
     Some(safe_join(dest, rest))
 }
 
+/// What an extraction made (files and folders, with their identities where the system gives
+/// one), so that a failed or stopped one removes that and nothing else (F-029).
+#[derive(Default)]
+struct Made(Vec<(PathBuf, Option<(u64, u64)>)>);
+
+impl Made {
+    #[cfg(unix)]
+    fn id(m: &fs::Metadata) -> Option<(u64, u64)> {
+        use std::os::unix::fs::MetadataExt;
+        Some((m.dev(), m.ino()))
+    }
+    #[cfg(not(unix))]
+    fn id(_: &fs::Metadata) -> Option<(u64, u64)> {
+        None
+    }
+
+    fn add(&mut self, p: &Path, m: Option<fs::Metadata>) {
+        self.0.push((p.to_path_buf(), m.as_ref().and_then(Self::id)));
+    }
+
+    /// Whether `p` is still the file or folder this extraction made there (not a link, and the
+    /// same one where identities can be told).
+    fn owns(&self, p: &Path) -> bool {
+        let Some((_, want)) = self.0.iter().rev().find(|(q, _)| q == p) else { return false };
+        fs::symlink_metadata(p).is_ok_and(|m| !m.file_type().is_symlink() && (want.is_none() || Self::id(&m) == *want))
+    }
+
+    /// Remove what this extraction made, newest first, leaving anything that isn't its own any
+    /// more (and folders with someone else's things in them). Returns `e`, saying what was
+    /// left where, if anything was.
+    fn undo(&self, e: io::Error, dest: &Path) -> io::Error {
+        let mut left = 0;
+        for (i, (p, _)) in self.0.iter().enumerate().rev() {
+            // Only the newest record of a name counts (a duplicate entry is made again).
+            if self.0[i + 1..].iter().any(|(q, _)| q == p) {
+                continue;
+            }
+            let gone = match fs::symlink_metadata(p) {
+                Err(_) => true,
+                Ok(_) if !self.owns(p) => false,
+                Ok(m) if m.is_dir() => fs::remove_dir(p).is_ok(),
+                Ok(_) => fs::remove_file(p).is_ok(),
+            };
+            if !gone && fs::symlink_metadata(p).is_ok() {
+                left += 1;
+            }
+        }
+        if left == 0 {
+            return e;
+        }
+        io::Error::new(e.kind(), format!("{e} (left at {}: {left} item(s) it couldn't safely remove)", dest.display()))
+    }
+}
+
+/// Make the folders from `root` (made already) down to `dir`, each only if it isn't there.
+/// A folder that's there is used; a link or file in the way is refused, never followed.
+fn make_dirs(root: &Path, dir: &Path, made: &mut Made) -> io::Result<()> {
+    let Ok(rel) = dir.strip_prefix(root) else { return Err(io::Error::other(format!("{} isn't in {}", dir.display(), root.display()))) };
+    let mut at = root.to_path_buf();
+    for c in rel.components() {
+        at.push(c);
+        match fs::create_dir(&at) {
+            Ok(()) => made.add(&at, fs::symlink_metadata(&at).ok()),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                if !fs::symlink_metadata(&at).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink()) {
+                    return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("{} is in the way", at.display())));
+                }
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
 /// Write one file from an archive, honouring pause and stop.
-fn write_file(r: &mut dyn Read, to: &Path, modified: i64, ctl: &Ctl) -> io::Result<()> {
-    write_file_with(r, to, modified, ctl, ctl)
+fn write_file(r: &mut dyn Read, to: &Path, root: &Path, modified: i64, ctl: &Ctl, made: &mut Made) -> io::Result<()> {
+    write_file_with(r, to, root, modified, ctl, ctl, made)
 }
 
 /// `write_file`, with the written bytes counted on `count` (pause and stop come from `ctl`).
-fn write_file_with(r: &mut dyn Read, to: &Path, modified: i64, ctl: &Ctl, count: &Ctl) -> io::Result<()> {
+/// `to` is `root` itself or inside it; it's made new, so whatever is at that name (a file,
+/// folder or link put there by someone else) is never written over or through.
+fn write_file_with(r: &mut dyn Read, to: &Path, root: &Path, modified: i64, ctl: &Ctl, count: &Ctl, made: &mut Made) -> io::Result<()> {
     #[cfg(test)]
     write_hook::fire(to);
-    if let Some(p) = to.parent() {
-        fs::create_dir_all(p)?;
+    if to != root
+        && let Some(p) = to.parent()
+    {
+        make_dirs(root, p, made)?;
     }
     if let Ok(mut c) = ctl.current.lock() {
         *c = to.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     }
-    let mut f = fs::File::create(to)?;
+    let new = || fs::OpenOptions::new().write(true).create_new(true).open(to);
+    let mut f = match new() {
+        // The same name twice in an archive: the later one wins, as before, but only over
+        // the file this extraction made.
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists && made.owns(to) && fs::symlink_metadata(to).is_ok_and(|m| m.is_file()) => {
+            fs::remove_file(to)?;
+            new()?
+        }
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("{} already exists", to.display())));
+        }
+        r => r?,
+    };
+    made.add(to, f.metadata().ok());
     let mut buf = vec![0u8; 1 << 20];
     loop {
         if !ctl.go_on() {
@@ -478,7 +566,8 @@ fn write_file_with(r: &mut dyn Read, to: &Path, modified: i64, ctl: &Ctl, count:
 }
 
 /// Extract `inner` (a file or folder in the archive; "" for everything) so that it becomes
-/// `dest`. `dest` must not exist yet.
+/// `dest`. `dest` must not exist yet: anything there is refused and left alone, and a failed
+/// or stopped extraction removes only what it made (F-029).
 pub fn extract(archive: &Path, inner: &str, dest: &Path, ctl: &Ctl) -> io::Result<()> {
     let fmt = archive.file_name().and_then(|n| format_of(&n.to_string_lossy())).ok_or_else(|| io::Error::other("not an archive"))?;
     let ix = index(archive).map_err(io::Error::other)?;
@@ -490,16 +579,31 @@ pub fn extract(archive: &Path, inner: &str, dest: &Path, ctl: &Ctl) -> io::Resul
         let total = if inner.is_empty() { ix.items.iter().map(|i| i.size).sum() } else { item(&archive.join(inner)).map_or(0, |i| i.1) };
         return rar::extract(archive, inner, dest, total, &ix, ctl);
     }
+    if !whole && ix.get(inner).is_none() {
+        return Err(io::Error::new(io::ErrorKind::NotFound, format!("{inner} isn't in the archive")));
+    }
     if whole {
+        // Fails if anything is at `dest` now, and then nothing is this extraction's to tidy.
         fs::create_dir(dest)?;
+    }
+    let mut made = Made::default();
+    if whole {
+        made.add(dest, fs::symlink_metadata(dest).ok());
+    }
+    extract_into(archive, fmt, &ix, inner, whole, dest, ctl, &mut made).map_err(|e| made.undo(e, dest))
+}
+
+/// `extract` once `dest` is claimed (a folder) or about to be (a file), recording in `made`
+/// all it makes.
+#[allow(clippy::too_many_arguments)]
+fn extract_into(archive: &Path, fmt: Format, ix: &Index, inner: &str, whole: bool, dest: &Path, ctl: &Ctl, made: &mut Made) -> io::Result<()> {
+    if whole {
         // Folders first, so empty ones come out too.
         for it in ix.items.iter().filter(|i| i.is_dir) {
             if let Some(t) = target(&it.path, inner, dest) {
-                fs::create_dir_all(t?)?;
+                make_dirs(dest, &t?, made)?;
             }
         }
-    } else if ix.get(inner).is_none() {
-        return Err(io::Error::new(io::ErrorKind::NotFound, format!("{inner} isn't in the archive")));
     }
     match fmt {
         Format::Zip => {
@@ -512,7 +616,7 @@ pub fn extract(archive: &Path, inner: &str, dest: &Path, ctl: &Ctl) -> io::Resul
                 let Some(name) = f.name().ok().and_then(|n| clean(&n)) else { continue };
                 let Some(to) = target(&name, inner, dest) else { continue };
                 let modified = zip_time(f.last_modified());
-                write_file(&mut f, &to?, modified, ctl)?;
+                write_file(&mut f, &to?, dest, modified, ctl, made)?;
             }
         }
         Format::SevenZ => {
@@ -530,7 +634,7 @@ pub fn extract(archive: &Path, inner: &str, dest: &Path, ctl: &Ctl) -> io::Resul
                 };
                 let t: std::time::SystemTime = e.last_modified_date().into();
                 let modified = t.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-                match to.and_then(|to| write_file(rd, &to, modified, ctl)) {
+                match to.and_then(|to| write_file(rd, &to, dest, modified, ctl, made)) {
                     Ok(()) => Ok(true),
                     Err(e) => {
                         err = Some(e);
@@ -553,7 +657,7 @@ pub fn extract(archive: &Path, inner: &str, dest: &Path, ctl: &Ctl) -> io::Resul
                 let Some(name) = e.path().ok().and_then(|p| clean(&p.to_string_lossy())) else { continue };
                 let Some(to) = target(&name, inner, dest) else { continue };
                 let modified = e.header().mtime().unwrap_or(0) as i64;
-                write_file(&mut e, &to?, modified, ctl)?;
+                write_file(&mut e, &to?, dest, modified, ctl, made)?;
             }
         }
     }
@@ -561,14 +665,12 @@ pub fn extract(archive: &Path, inner: &str, dest: &Path, ctl: &Ctl) -> io::Resul
 }
 
 /// Take archive `a` apart into the new folder `to`, or unpack the compressed file `a` into the
-/// new file `to` (Extract).
+/// new file `to` (Extract). Something already at `to` is refused and left alone; a failed or
+/// stopped extraction removes what it made and nothing else, so there's nothing to delete
+/// after it (F-029).
 pub fn extract_new(a: &Path, to: &Path, ctl: &Ctl) -> io::Result<()> {
     let packed = a.file_name().is_some_and(|n| packed_of(&n.to_string_lossy()).is_some());
-    let r = if packed { decompress(a, to, ctl) } else { extract_path(a, to, ctl) };
-    if r.is_err() {
-        let _ = crate::actions::delete(to);
-    }
-    r
+    if packed { decompress(a, to, ctl) } else { extract_path(a, to, ctl) }
 }
 
 /// Tests run something just before a file is written (to put something at its name, or stop).
@@ -996,7 +1098,8 @@ mod rar {
             for p in inner.split('/') {
                 from.push(p);
             }
-            fs::rename(&from, dest)
+            // Never over something put at `dest` meanwhile (F-029).
+            crate::transfer::rename_no_replace(&from, dest)
         });
         if !direct || r.is_err() {
             let _ = fs::remove_dir_all(&work);
