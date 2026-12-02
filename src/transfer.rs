@@ -681,16 +681,57 @@ fn changed_since(p: &Path, since: SystemTime) -> bool {
 /// (a copy edited, files put into a new folder) is left where it is, so Undo never takes away
 /// someone's later work.
 pub fn undo_since(steps: &[Step], since: Option<SystemTime>) -> (Vec<String>, Vec<PathBuf>, Vec<Step>) {
+    let u = undo_kept(steps, since);
+    (u.errors, u.touched, u.redo)
+}
+
+/// What `undo_kept` did.
+#[derive(Debug, Default)]
+pub struct Undone {
+    /// The problems (empty when all went back).
+    pub errors: Vec<String>,
+    /// The paths that changed or were looked at.
+    pub touched: Vec<PathBuf>,
+    /// The steps that would redo what went back.
+    pub redo: Vec<Step>,
+    /// The steps still in effect that a later Undo may yet put back (a name was taken, the
+    /// drive refused), in their original order (F-016/F-017). Steps that can never go back
+    /// (a server deleted the item, the bin lost it, the item is gone, or it was changed since
+    /// and is left on purpose) are reported in `errors` only.
+    pub left: Vec<Step>,
+}
+
+/// `undo_since`, also saying which steps are still in effect. When a move can't be put back,
+/// the item is still at its `to`, so an earlier move whose `to` is this one's `from` is not
+/// undone either: what is at that name now is someone else's (F-016).
+pub fn undo_kept(steps: &[Step], since: Option<SystemTime>) -> Undone {
     let mut errors = Vec::new();
     let mut touched = Vec::new();
     let mut redo = Vec::new();
+    let mut left = Vec::new();
+    // A name a later step's item should have gone back to, but didn't: whether it may yet.
+    let mut blocked: std::collections::HashMap<PathBuf, bool> = std::collections::HashMap::new();
     for s in steps.iter().rev() {
+        if let Step::Moved { from, to } = s
+            && let Some(&again) = blocked.get(to)
+        {
+            touched.push(from.clone());
+            blocked.insert(from.clone(), again);
+            if again {
+                left.push(s.clone());
+            }
+            continue;
+        }
+        // Whether a failure may go away (a name freed, a drive or server back), so the step
+        // stays on Undo.
+        let mut again = true;
         let r = match s {
             Step::Created(p) => {
                 touched.push(p.clone());
                 if !exists(p) {
                     Ok(())
                 } else if since.is_some_and(|t| changed_since(p, t)) {
+                    again = false;
                     Err(format!(
                         "{} has changed since, so it was left where it is (move it to the {} yourself if you don't want it).",
                         crate::fsys::PathShow::shown(p.as_path()),
@@ -712,6 +753,7 @@ pub fn undo_since(steps: &[Step], since: Option<SystemTime>) -> (Vec<String>, Ve
                 touched.push(from.clone());
                 touched.push(to.clone());
                 if !exists(to) {
+                    again = false;
                     Err(format!("{} isn't there any more.", crate::fsys::PathShow::shown(to.as_path())))
                 } else {
                     move_path(to, from).inspect(|_| redo.push(Step::Moved { from: to.clone(), to: from.clone() }))
@@ -720,12 +762,17 @@ pub fn undo_since(steps: &[Step], since: Option<SystemTime>) -> (Vec<String>, Ve
             Step::Trashed { original, receipt } => {
                 touched.push(original.clone());
                 match receipt {
-                    Some(r) => restore(r, original).inspect(|_| redo.push(Step::Created(original.clone()))),
-                    None => Err(format!(
-                        "{} couldn't be found in the {}. Put it back from there yourself.",
-                        original.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
-                        actions::BIN
-                    )),
+                    Some(r) => restore(r, original).inspect(|_| redo.push(Step::Created(original.clone()))).inspect_err(|_| {
+                        again = fs::symlink_metadata(&r.in_bin).is_ok();
+                    }),
+                    None => {
+                        again = false;
+                        Err(format!(
+                            "{} couldn't be found in the {}. Put it back from there yourself.",
+                            original.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+                            actions::BIN
+                        ))
+                    }
                 }
             }
             Step::RemovedDir(p) => {
@@ -741,16 +788,24 @@ pub fn undo_since(steps: &[Step], since: Option<SystemTime>) -> (Vec<String>, Ve
             .inspect(|_| redo.push(Step::Created(p.clone()))),
             Step::Deleted(p) => {
                 touched.push(p.clone());
+                again = false;
                 Err(format!("{} was deleted on the server when it was replaced, and can't be brought back.", p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()))
             }
         };
         if let Err(e) = r {
             errors.push(e);
+            if let Step::Moved { from, .. } = s {
+                blocked.insert(from.clone(), again);
+            }
+            if again {
+                left.push(s.clone());
+            }
         }
     }
-    // In the order they were undone: undoing these goes through them backwards, which is the
-    // order of the original steps.
-    (errors, touched, redo)
+    left.reverse();
+    // `redo` is in the order they were undone: undoing it goes through it backwards, which is
+    // the order of the original steps.
+    Undone { errors, touched, redo, left }
 }
 
 /// Put an item back from the bin.
@@ -864,6 +919,39 @@ pub(crate) mod tests {
         assert_eq!(fs::read(d.join("t")).unwrap(), b"theirs");
         assert_eq!(fs::read(d.join("b")).unwrap(), b"mine");
         assert!(fs::symlink_metadata(d.join("a")).is_err());
+        fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn undo_keeps_what_may_yet_go_back_and_drops_what_cant() {
+        // F-016/F-017: a move blocked by a taken name stays, and so does the move before it in
+        // its chain; a bin item with no receipt, a moved item that's gone and a server deletion
+        // can never go back, so they're reported only. What went back is redoable.
+        let d = tmp("kept");
+        fs::write(d.join("b"), b"mine").unwrap();
+        fs::write(d.join("t"), b"theirs").unwrap();
+        fs::write(d.join("y"), b"y").unwrap();
+        let chain = [Step::Moved { from: d.join("a"), to: d.join("t") }, Step::Moved { from: d.join("t"), to: d.join("b") }];
+        let never = [
+            Step::Trashed { original: d.join("binned"), receipt: None },
+            Step::Moved { from: d.join("p"), to: d.join("gone") },
+            Step::Deleted(d.join("on-server")),
+        ];
+        let fine = Step::Moved { from: d.join("x"), to: d.join("y") };
+        let steps: Vec<Step> = chain.iter().cloned().chain(never.iter().cloned()).chain([fine.clone()]).collect();
+        let u = undo_kept(&steps, None);
+        assert_eq!(u.errors.len(), 4, "{:?}", u.errors);
+        assert_eq!(u.left, chain);
+        assert_eq!(u.redo, [Step::Moved { from: d.join("y"), to: d.join("x") }]);
+        assert_eq!(fs::read(d.join("x")).unwrap(), b"y");
+        assert_eq!(fs::read(d.join("t")).unwrap(), b"theirs");
+        assert_eq!(fs::read(d.join("b")).unwrap(), b"mine");
+        // With the name free again, Undo of what was left finishes the job.
+        fs::rename(d.join("t"), d.join("theirs")).unwrap();
+        let u = undo_kept(&u.left, None);
+        assert!(u.errors.is_empty() && u.left.is_empty(), "{:?}", u.errors);
+        assert_eq!(fs::read(d.join("a")).unwrap(), b"mine");
+        assert_eq!(listed(&d), ["a", "theirs", "x"]);
         fs::remove_dir_all(&d).ok();
     }
 

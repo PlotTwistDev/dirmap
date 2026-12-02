@@ -165,8 +165,8 @@ pub(super) struct Ops {
     pub undo: Vec<UndoEntry>,
     /// What was undone and can be redone, the latest last. Any new change clears it.
     pub redo: Vec<UndoEntry>,
-    /// The running operation is an Undo or Redo: (what it records goes to `redo`, the label).
-    pub undoing: Option<(bool, String)>,
+    /// The running operation is an Undo or Redo.
+    pub undoing: Option<Undoing>,
     /// The steps of the running operation, as it records them.
     pub recording: Option<Arc<Mutex<Vec<Step>>>>,
     /// The latest change has just finished: the status bar offers Undo beside its note.
@@ -199,6 +199,18 @@ pub(super) struct ClashAsk {
     pub copy: bool,
 }
 
+/// A running Undo or Redo.
+pub(super) struct Undoing {
+    /// What it records goes to `redo` (an Undo), or to `undo` (a Redo).
+    pub to_redo: bool,
+    pub label: String,
+    /// When the entry's change finished.
+    pub at: std::time::SystemTime,
+    /// The entry's steps that didn't go back and may yet: they go back on the stack they
+    /// came from, so a failed Undo can be tried again (F-017).
+    pub left: Arc<Mutex<Vec<Step>>>,
+}
+
 /// How many changes Undo remembers.
 pub(super) const UNDO_MAX: usize = 30;
 
@@ -206,6 +218,19 @@ impl Ops {
     /// A window of ours is up and owns the keyboard.
     pub(super) fn modal(&self) -> bool {
         self.confirm.is_some() || self.rename.is_some() || self.batch.is_some() || self.clash.as_ref().is_some_and(|c| c.current.is_some())
+    }
+
+    /// An Undo or Redo finished, having recorded `steps` (what would reverse what it did).
+    pub(super) fn finish_undo(&mut self, u: Undoing, steps: Vec<Step>) {
+        let left = std::mem::take(&mut *u.left.lock().unwrap());
+        let (done, from) = if u.to_redo { (&mut self.redo, &mut self.undo) } else { (&mut self.undo, &mut self.redo) };
+        // An Undo's steps can be redone, and a Redo's undone again.
+        if !steps.is_empty() {
+            done.push(UndoEntry { label: u.label.clone(), steps, at: std::time::SystemTime::now() });
+        }
+        if !left.is_empty() {
+            from.push(UndoEntry { label: u.label, steps: left, at: u.at });
+        }
     }
 
     /// Start recording the steps of the operation about to run, for Undo.
@@ -669,12 +694,8 @@ impl App {
                         let steps = std::mem::take(&mut *rec.lock().unwrap());
                         self.marks_follow(&steps);
                         let undoing = self.ops.undoing.take();
-                        if let Some((to_redo, label)) = undoing {
-                            // An Undo's steps can be redone, and a Redo's undone again.
-                            if !steps.is_empty() {
-                                let stack = if to_redo { &mut self.ops.redo } else { &mut self.ops.undo };
-                                stack.push(UndoEntry { label, steps, at: std::time::SystemTime::now() });
-                            }
+                        if let Some(u) = undoing {
+                            self.ops.finish_undo(u, steps);
                         } else if !steps.is_empty() {
                             self.ops.redo.clear();
                             self.ops.undo.push(UndoEntry { label: transfer::describe(&steps), steps, at: std::time::SystemTime::now() });
@@ -817,15 +838,19 @@ impl App {
         let at = e.at;
         let keep = label.clone();
         let rec = self.ops.record();
+        let left = Arc::new(Mutex::new(Vec::new()));
+        let kept = left.clone();
         let verb = if redo { "Redo" } else { "Undo" };
         self.run_op(format!("{verb}ing {label}"), move || {
-            let (errors, touched, inverse) = transfer::undo_since(&steps, Some(at));
-            *rec.lock().unwrap() = inverse;
+            let u = transfer::undo_kept(&steps, Some(at));
+            *rec.lock().unwrap() = u.redo;
+            let again = if u.left.is_empty() { String::new() } else { format!(" {verb} can try again.") };
+            *kept.lock().unwrap() = u.left;
             let done = if redo { "Redid" } else { "Undid" };
-            let r = if errors.is_empty() { Ok(Some(format!("{done} {label}."))) } else { Err(format!("{verb} {label}: {}", errors.join(" "))) };
-            (r, touched)
+            let r = if u.errors.is_empty() { Ok(Some(format!("{done} {label}."))) } else { Err(format!("{verb} {label}: {}{again}", u.errors.join(" "))) };
+            (r, u.touched)
         });
-        self.ops.undoing = Some((!redo, keep));
+        self.ops.undoing = Some(Undoing { to_redo: !redo, label: keep, at, left });
     }
 
     /// Asks what to do when a copy or move finds a name taken. The copy waits meanwhile.
@@ -1534,6 +1559,34 @@ fn resum(n: &mut Node) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_undo_stays_on_undo() {
+        // F-017: what didn't go back goes back on the stack it came from, with its time; what
+        // did can be redone.
+        let at = std::time::UNIX_EPOCH + Duration::from_secs(1000);
+        let (a, b, c) = (PathBuf::from("/x/a"), PathBuf::from("/x/b"), PathBuf::from("/x/c"));
+        let stuck = Step::Moved { from: a.clone(), to: b.clone() };
+        let back = Step::Moved { from: c.clone(), to: a.clone() };
+        let mut ops = Ops::default();
+        let u = Undoing { to_redo: true, label: "Move of 2 items".into(), at, left: Arc::new(Mutex::new(vec![stuck.clone()])) };
+        ops.finish_undo(u, vec![back.clone()]);
+        assert_eq!(ops.undo.len(), 1);
+        assert_eq!(ops.undo[0].steps, [stuck.clone()]);
+        assert_eq!((ops.undo[0].label.as_str(), ops.undo[0].at), ("Move of 2 items", at));
+        assert_eq!(ops.redo.len(), 1);
+        assert_eq!(ops.redo[0].steps, [back]);
+        // Nothing went back: only the entry returns. A Redo's remainder goes back on Redo.
+        let mut ops = Ops::default();
+        ops.finish_undo(Undoing { to_redo: false, label: "Rename".into(), at, left: Arc::new(Mutex::new(vec![stuck.clone()])) }, Vec::new());
+        assert!(ops.undo.is_empty());
+        assert_eq!(ops.redo.len(), 1);
+        assert_eq!(ops.redo[0].steps, [stuck]);
+        // All went back: nothing returns.
+        let mut ops = Ops::default();
+        ops.finish_undo(Undoing { to_redo: true, label: "Rename".into(), at, left: Arc::new(Mutex::new(Vec::new())) }, Vec::new());
+        assert!(ops.undo.is_empty() && ops.redo.is_empty());
+    }
 
     fn file(name: &str, size: u64) -> Node {
         Node { name: name.into(), size, logical: size, alloc: size, flags: 0, files: 1, modified: size as i64, is_dir: false, children: Vec::new() }

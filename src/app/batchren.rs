@@ -231,6 +231,8 @@ fn bad_name(n: &str) -> Option<String> {
 
 /// Rename `(path, new name)` pairs through temporary names, so names can swap. On a failure
 /// the ones already changed are put back. Returns the steps (for Undo) and the paths touched.
+/// When something can't be put back (its old name was taken meanwhile, say), the message says
+/// where it is, and the steps still in effect are returned so Undo can try again (F-016).
 pub(super) fn apply(
     pairs: Vec<(PathBuf, String)>,
 ) -> (Result<Option<String>, String>, Vec<Step>, Vec<PathBuf>) {
@@ -238,8 +240,51 @@ pub(super) fn apply(
     let mut touched = Vec::new();
     let tag = format!(".dirmap-rename-{}-", std::process::id());
     let mut temps = Vec::new();
-    let undo_all = |steps: &[Step]| {
-        crate::transfer::undo(steps);
+    let roll_back = |steps: &[Step], what: String| {
+        let u = crate::transfer::undo_kept(steps, None);
+        if u.errors.is_empty() {
+            return (Err(format!("{what} Nothing was changed.")), Vec::new(), Vec::new());
+        }
+        // Each item's moves, in order (its name, then the temporary name, then the new one).
+        let mut chains: Vec<Vec<(&PathBuf, &PathBuf)>> = Vec::new();
+        for s in steps {
+            if let Step::Moved { from, to } = s {
+                match chains.iter_mut().find(|c| c.last().is_some_and(|l| l.1 == from)) {
+                    Some(c) => c.push((from, to)),
+                    None => chains.push(vec![(from, to)]),
+                }
+            }
+        }
+        // Undo goes back from the end of a chain, and stops at the first move it can't undo:
+        // the item is at the `to` of the last move that wasn't undone.
+        let undone = |(from, to): &(&PathBuf, &PathBuf)| {
+            u.redo
+                .iter()
+                .any(|r| matches!(r, Step::Moved { from: f, to: t } if f == *to && t == *from))
+        };
+        let mut where_now: Vec<String> = Vec::new();
+        for c in &chains {
+            if let Some(m) = c.iter().rev().find(|m| !undone(m))
+                && std::fs::symlink_metadata(m.1).is_ok()
+            {
+                where_now.push(format!("{} is at {}", c[0].0.shown(), m.1.shown()));
+            }
+        }
+        let mut msg = format!("{what} Not everything could be put back: {}", u.errors.join(" "));
+        if !where_now.is_empty() {
+            msg.push_str(&format!(" Left as it is: {}.", where_now.join("; ")));
+        }
+        if !u.left.is_empty() {
+            msg.push_str(" Undo will try to put it back.");
+        }
+        let mut touched = u.touched;
+        for s in &u.left {
+            if let Step::Moved { from, to } = s {
+                touched.push(from.clone());
+                touched.push(to.clone());
+            }
+        }
+        (Err(msg), u.left, touched)
     };
     for (i, (path, _)) in pairs.iter().enumerate() {
         let tmp = format!("{tag}{i}");
@@ -252,12 +297,7 @@ pub(super) fn apply(
                 temps.push(t);
             }
             Err(e) => {
-                undo_all(&steps);
-                return (
-                    Err(format!("Couldn't rename {}: {e}", path.shown())),
-                    Vec::new(),
-                    Vec::new(),
-                );
+                return roll_back(&steps, format!("Couldn't rename {}: {e}", path.shown()));
             }
         }
     }
@@ -272,17 +312,11 @@ pub(super) fn apply(
                 touched.push(d);
             }
             Err(e) => {
-                undo_all(&steps);
-                return (
-                    Err(format!(
-                        "Couldn't rename {} to {new}: {e} Nothing was changed.",
-                        path.file_name()
-                            .map(|n| n.to_string_lossy().to_string())
-                            .unwrap_or_default()
-                    )),
-                    Vec::new(),
-                    Vec::new(),
-                );
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                return roll_back(&steps, format!("Couldn't rename {name} to {new}: {e}"));
             }
         }
     }
