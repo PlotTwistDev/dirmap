@@ -1118,14 +1118,14 @@ struct Made {
 
 /// A hidden name next to `to`, for a folder before it's put at `to`: one no other program
 /// would think to use (process, time and a count), so what's found there just after it's made
-/// is the folder made.
+/// is the folder made. It doesn't include `to`'s own name, so it stays short (76 bytes at most)
+/// however long that is: any name the drive takes for `to` can be downloaded to (F-022).
 #[cfg(target_os = "macos")]
 fn private_name(to: &Path) -> PathBuf {
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let name = to.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "folder".into());
     let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    to.with_file_name(format!(".{name}.dirmap-dir-{}-{t:x}-{n}", std::process::id()))
+    to.with_file_name(format!(".dirmap-dir-{}-{t:x}-{n}", std::process::id()))
 }
 
 /// Make the folder `to`, only if the name is free (P-012), and say what it is, if that can be
