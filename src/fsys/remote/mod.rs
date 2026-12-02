@@ -3159,8 +3159,8 @@ mod upload_ownership {
     type Hook = Box<dyn FnOnce(&mut BTreeMap<String, Node>) + Send>;
 
     /// A server answered from memory, renaming as SFTP and WebDAV (Overwrite: F) do: never over
-    /// an item. `during` runs once, when the upload of a file whose path ends with its key has
-    /// been sent; `fail` fails that upload instead.
+    /// an item. `during` runs once, when the upload to its key (sent to that name's part) has
+    /// arrived; `fail` fails that upload instead.
     struct Mem {
         files: Mutex<BTreeMap<String, Node>>,
         during: Mutex<Option<(String, Hook)>>,
@@ -3241,14 +3241,14 @@ mod upload_ownership {
             }
             {
                 let mut d = self.during.lock().unwrap();
-                if d.as_ref().is_some_and(|(k, _)| p.ends_with(k.as_str())) {
+                if d.as_ref().is_some_and(|(k, _)| p == remote_part(k)) {
                     let (_, h) = d.take().unwrap();
                     h(&mut self.files.lock().unwrap());
                 }
             }
             {
                 let mut fl = self.fail.lock().unwrap();
-                if fl.as_ref().is_some_and(|(k, _)| p.ends_with(k.as_str())) {
+                if fl.as_ref().is_some_and(|(k, _)| p == remote_part(k)) {
                     let (_, kind) = fl.take().unwrap();
                     return Err(kind.into());
                 }
