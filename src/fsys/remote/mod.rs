@@ -1077,19 +1077,18 @@ pub fn copy_tree(src: &Path, dest: &Path, ctl: &Ctl) -> io::Result<()> {
 enum Mine {
     /// A folder it made (made with a call that fails if the name is taken).
     Dir,
-    /// A file it put in place, as the server showed it then.
-    File(Meta),
-    /// A file's part left by a failed upload inside a folder it made.
-    Part,
+    /// A file it put in place.
+    File,
 }
 
 /// Copy to `dest` on a server, a name that was free when looked at (P-012), from here, an
 /// archive or a server. Nothing is sent over anything: a file is put in place only if nothing
 /// has taken its name meanwhile (see `publish_sent`), and folders are made with a call that
-/// fails if the name is taken. A failed copy removes only what it made, last first: a file
-/// only while the server still shows it as the copy left it, a folder only when empty. What
-/// it had to leave is named in the error. (A change between that look and the removal isn't
-/// covered.)
+/// fails if the name is taken. A failed copy removes only the empty folders it made, last first.
+/// The files it had copied stay (F-028): a server can't show that a name still holds the copy's
+/// own file (size and time don't), so removing them by name could remove someone else's. What
+/// was left is named in the error. (WebDAV removes a folder with everything in it, so a folder
+/// is looked in first; something put into it between that look and the removal isn't covered.)
 pub fn send_new(src: &Path, dest: &Path, ctl: &Ctl) -> io::Result<()> {
     let mut made = Vec::new();
     let r = copy_tree_in(src, dest, ctl, None, &mut made);
@@ -1098,18 +1097,18 @@ pub fn send_new(src: &Path, dest: &Path, ctl: &Ctl) -> io::Result<()> {
     if left.is_empty() {
         return Err(e);
     }
-    Err(io::Error::new(e.kind(), format!("{}; left on the server, as something else is in it or changed it: {}", describe(&e), left.join(", "))))
+    // Not the failure's own kind unless it was stopped: a kind is shown as a short phrase
+    // (`transfer::why`), which would drop the list.
+    let kind = if e.kind() == io::ErrorKind::Interrupted { e.kind() } else { io::ErrorKind::Other };
+    Err(io::Error::new(kind, format!("{}; what it had copied, or folders now holding something, were left on the server: {}", describe(&e), left.join(", "))))
 }
 
-/// Remove what a failed upload made, last first. Returns the paths left.
+/// Remove the empty folders a failed upload made, last first. Returns the paths left.
 fn tidy_sent(made: &[(Site, String, Mine)]) -> Vec<String> {
     let mut left = Vec::new();
     for (s, p, k) in made.iter().rev() {
         let gone = match k {
-            Mine::Part => with(s, |c| c.rm(p)).is_ok() || with(s, |c| c.stat(p)).is_err(),
-            Mine::File(m) => {
-                with(s, |c| c.stat(p)).is_ok_and(|now| !now.is_dir && now.len == m.len && now.modified == m.modified) && with(s, |c| c.rm(p)).is_ok()
-            }
+            Mine::File => false,
             // Looked in first: WebDAV removes a folder with everything in it.
             Mine::Dir => with(s, |c| c.list(p)).is_ok_and(|l| l.iter().all(|(n, _)| n == "." || n == "..")) && with(s, |c| c.rmdir(p)).is_ok(),
         };
@@ -1122,22 +1121,9 @@ fn tidy_sent(made: &[(Site, String, Mine)]) -> Vec<String> {
 
 /// Upload a file to a name that was free, noting what it made in `made`.
 fn send_file(src: &Path, site: &Site, p: &str, ctl: &Ctl, made: &mut Vec<(Site, String, Mine)>) -> io::Result<()> {
-    match upload_to(src, site, p, ctl, false) {
-        Ok(()) => {
-            if let Ok(m) = with(site, |c| c.stat(p)) {
-                made.push((site.clone(), p.to_string(), Mine::File(m)));
-            }
-            Ok(())
-        }
-        Err(e) => {
-            // Its part is kept for continuing later, except inside a folder this copy made.
-            let dir = p.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
-            if made.iter().any(|(s, d, k)| matches!(k, Mine::Dir) && s == site && d == dir) {
-                made.push((site.clone(), remote_part(p), Mine::Part));
-            }
-            Err(e)
-        }
-    }
+    upload_to(src, site, p, ctl, false)?;
+    made.push((site.clone(), p.to_string(), Mine::File));
+    Ok(())
 }
 
 /// Copy a server file or folder to `to` here, a name that was free when looked at (P-012). A file
@@ -1439,10 +1425,21 @@ pub fn part_name(dest: &Path) -> PathBuf {
     dest.with_file_name(format!(".{name}.dirmap-part"))
 }
 
-/// The same for an upload, in the server folder it goes to.
-fn remote_part(p: &str) -> String {
-    let (dir, name) = p.rsplit_once('/').unwrap_or(("", p));
-    format!("{dir}/.{name}.dirmap-part")
+/// The name an upload is written under until it's complete, in the server folder it goes to:
+/// `.<random>.dirmap-part`, new for each upload, so it never continues or writes over a part
+/// that another upload (or anything else) left there (F-027). Bytes found under it on a retry
+/// were written by this upload. It doesn't hold the file's name, so it's never longer than any
+/// name the server takes.
+fn new_part(p: &str) -> String {
+    use std::hash::{BuildHasher, Hasher};
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    // RandomState is keyed from the system's random source, once per process.
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u64(N.fetch_add(1, Ordering::Relaxed));
+    h.write_u32(std::process::id());
+    h.write_u128(SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+    let dir = p.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+    format!("{dir}/.{:016x}.dirmap-part", h.finish())
 }
 
 /// Why a part name was left alone: something there that this download didn't make.
@@ -1867,10 +1864,10 @@ mod made_hook {
     }
 }
 
-/// Upload one file over what's at `p` (an edited file saved back). It's written to
-/// `.name.dirmap-part` in the server folder and renamed over the target only once complete and
-/// the right size, so a cut-off upload never replaces a good file. A dropped connection is tried
-/// again, continuing where it got to on SFTP.
+/// Upload one file over what's at `p` (an edited file saved back). It's written to a part of its
+/// own in the server folder (`new_part`) and renamed over the target only once complete and the
+/// right size, so a cut-off upload never replaces a good file. A dropped connection is tried
+/// again, continuing where this upload got to on SFTP. A failed upload removes its part.
 fn upload_file(src: &Path, site: &Site, p: &str, ctl: &Ctl) -> io::Result<()> {
     upload_to(src, site, p, ctl, true)
 }
@@ -1882,19 +1879,16 @@ fn upload_to(src: &Path, site: &Site, p: &str, ctl: &Ctl, replace: bool) -> io::
     set_current(ctl, &src.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default());
     let md = fs::metadata(src)?;
     let secs = md.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(0);
-    let tmp = remote_part(p);
+    let tmp = new_part(p);
     let counted = std::cell::Cell::new(0u64);
     let mut attempt = 0;
     loop {
-        // Continue a part only if it's from this version of the file: after a failed try its
-        // modified time is set to the local file's.
-        // On a second try the part is this upload's own, whatever the server did with its time.
-        let have = conn(site)
-            .and_then(|c| c.stat(&tmp))
-            .ok()
-            .filter(|t| !t.is_dir && t.len <= md.len() && (attempt > 0 || (secs > 0 && t.modified == secs)))
-            .map(|t| t.len)
-            .unwrap_or(0);
+        // On a retry, what's at this upload's own part name is what it wrote: continue from there.
+        let have = if attempt == 0 {
+            0
+        } else {
+            conn(site).and_then(|c| c.stat(&tmp)).ok().filter(|t| !t.is_dir && t.len <= md.len()).map(|t| t.len).unwrap_or(0)
+        };
         if have != counted.get() {
             if have > counted.get() {
                 ctl.bytes_done.fetch_add(have - counted.get(), Ordering::Relaxed);
@@ -1934,22 +1928,18 @@ fn upload_to(src: &Path, site: &Site, p: &str, ctl: &Ctl, replace: bool) -> io::
                 return Err(e);
             }
             Err(e) => {
-                let retry = attempt < RETRIES && worth_retry(&e);
-                if retry {
+                if attempt < RETRIES && worth_retry(&e) {
                     note(site, true, format!("{p}: {} (trying again, {} of {RETRIES})", describe(&e), attempt + 1));
                     drop_conn(site);
-                }
-                // Marked as from this version of the file, so it can be continued.
-                if secs > 0 {
-                    let _ = conn(site).and_then(|c| c.touch(&tmp, secs));
-                }
-                if retry {
                     if !back_off(attempt, ctl) {
                         let _ = with(site, |c| c.rm(&tmp));
                         return Err(stopped());
                     }
                     attempt += 1;
                     continue;
+                }
+                if with(site, |c| c.rm(&tmp)).is_err() && with(site, |c| c.stat(&tmp)).is_ok() {
+                    return Err(io::Error::new(e.kind(), format!("{}; its unfinished copy was left on the server at {tmp}", describe(&e))));
                 }
                 return Err(e);
             }
@@ -2394,18 +2384,19 @@ mod live {
             stop.stop.store(true, Ordering::Relaxed);
             assert!(download_file(&site, &rp, &local.join("stopped.bin"), rm, &stop).is_err());
             assert!(!part_name(&local.join("stopped.bin")).exists() && !local.join("stopped.bin").exists());
-            // Uploads go to a part and replace the target only when complete; a part from
-            // this version of the file is continued where the server can.
+            // Uploads go to a part of their own and replace the target only when complete.
             let src = local.join("tree/sub/big.bin");
             let target = format!("{}/up.bin", split(&dir).unwrap().1);
             write_new(&path_of(&site, &target), b"old contents").unwrap();
             let secs = fs::metadata(&src).unwrap().modified().unwrap().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
-            write_new(&path_of(&site, &remote_part(&target)), &big[..1_000_000]).unwrap();
-            let _ = with(&site, |c| c.touch(&remote_part(&target), secs));
+            // A part left at the name uploads used to share is never continued, nor removed (F-027).
+            let stale = format!("{}/.up.bin.dirmap-part", split(&dir).unwrap().1);
+            write_new(&path_of(&site, &stale), &[b'X'; 1_000_000]).unwrap();
+            let _ = with(&site, |c| c.touch(&stale, secs));
             upload_file(&src, &site, &target, &Ctl::default()).unwrap();
             assert_eq!(read_bytes(&path_of(&site, &target), 4 << 20).unwrap(), big);
-            assert!(meta(&path_of(&site, &remote_part(&target))).is_err());
-            assert!(list(&dir).unwrap().iter().all(|e| !e.name.to_string().contains("dirmap-part")));
+            assert_eq!(read_bytes(&path_of(&site, &stale), 4 << 20).unwrap(), vec![b'X'; 1_000_000]);
+            assert!(list(&dir).unwrap().iter().all(|e| e.name.to_string() == ".up.bin.dirmap-part" || !e.name.to_string().contains("dirmap-part")));
             delete(&dir).unwrap();
             assert!(meta(&dir).is_err());
             // Nothing said about the session holds the password.
