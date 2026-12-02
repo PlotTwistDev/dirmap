@@ -3,11 +3,12 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import { handler as worker, parseLink, channelOf, kindOf, sourceOf, referrerOf, countryOf, isResume, record, _reset } from "../src/lib.js";
+import { handler as worker, PAUSED_TEXT, parseLink, channelOf, kindOf, sourceOf, referrerOf, countryOf, isResume, record, _reset } from "../src/lib.js";
 import entry from "../src/index.js";
 
 const MIGRATION_1 = readFileSync(new URL("../migrations/0001_downloads.sql", import.meta.url), "utf8");
-const MIGRATION = MIGRATION_1 + readFileSync(new URL("../migrations/0002_where_from.sql", import.meta.url), "utf8");
+const MIGRATION_2 = MIGRATION_1 + readFileSync(new URL("../migrations/0002_where_from.sql", import.meta.url), "utf8");
+const MIGRATION = MIGRATION_2 + readFileSync(new URL("../migrations/0003_switch.sql", import.meta.url), "utf8");
 const CHROME = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 /** D1's prepare/bind/run/all over node:sqlite. */
@@ -216,4 +217,74 @@ test("before migration 0002 downloads are still counted, without where from", as
   const { rows } = await call(e, req("/macos", { referer: "https://news.ycombinator.com/item" }, "GET", { country: "US" }));
   assert.equal(rows[0].ref_host, "news.ycombinator.com");
   assert.equal(e.DB.raw.prepare("SELECT COUNT(*) AS n FROM dl_events").get().n, 1);
+});
+
+// ---- The downloads switch ----
+
+function pauseIn(e, paused, message = null) {
+  e.DB.raw.prepare("INSERT INTO dl_switch (id, paused, message, changed_at, actor) VALUES (1, ?, ?, 1, 'rich') ON CONFLICT(id) DO UPDATE SET paused = excluded.paused, message = excluded.message").run(paused ? 1 : 0, message);
+  _reset();
+}
+
+test("while paused, every download link shows the paused page and nothing is recorded", async () => {
+  const e = env();
+  pauseIn(e, true, "Back on <Friday>.");
+  const { resp, rows } = await call(e, req("/macos?via=website", { "cf-connecting-ip": "198.51.100.20" }));
+  assert.equal(resp.status, 503);
+  assert.equal(resp.headers.get("location"), null);
+  assert.equal(resp.headers.get("cache-control"), "no-store, private");
+  assert.match(resp.headers.get("content-type"), /text\/html/);
+  const html = await resp.text();
+  assert.ok(html.includes("Downloads are paused") && html.includes("Back on &lt;Friday&gt;."), html);
+  assert.equal(rows.length, 0);
+  assert.equal(e.DB.raw.prepare("SELECT COUNT(*) AS n FROM dl_events").get().n, 0);
+  // Versioned links and HEAD too; unknown links are still a 404.
+  assert.equal((await call(e, req("/0.3.0/windows"))).resp.status, 503);
+  const head = (await call(e, req("/linux-deb", {}, "HEAD"))).resp;
+  assert.equal(head.status, 503);
+  assert.equal(await head.text(), "");
+  assert.equal((await call(e, req("/nothing"))).resp.status, 404);
+  // The standard text when no message was given.
+  pauseIn(e, true, null);
+  assert.ok((await (await call(e, req("/macos"))).resp.text()).includes(PAUSED_TEXT));
+});
+
+test("a browser marked for internal testing can still download while paused", async () => {
+  const e = env();
+  pauseIn(e, true);
+  const { resp, rows } = await call(e, req("/macos", { cookie: "theme=dark; fs_internal=1", "cf-connecting-ip": "198.51.100.21" }));
+  assert.equal(resp.status, 302);
+  assert.equal(rows[0].kind, "internal");
+});
+
+test("turning downloads back on, and /status for the website", async () => {
+  const e = env();
+  const on = (await call(e, req("/status"))).resp;
+  assert.equal(on.headers.get("access-control-allow-origin"), "*");
+  assert.deepEqual(await on.json(), { downloads: "on" });
+  pauseIn(e, true, "Fixing the macOS build.");
+  assert.deepEqual(await (await call(e, req("/status"))).resp.json(), { downloads: "paused", message: "Fixing the macOS build." });
+  pauseIn(e, false, "Fixing the macOS build.");
+  assert.deepEqual(await (await call(e, req("/status"))).resp.json(), { downloads: "on" });
+  assert.equal((await call(e, req("/macos", { "cf-connecting-ip": "198.51.100.22" }))).resp.status, 302);
+});
+
+test("the switch is read at most every 30 seconds, and a database problem keeps downloads on", async () => {
+  const e = env();
+  assert.equal((await call(e, req("/macos", { "cf-connecting-ip": "198.51.100.23" }))).resp.status, 302);
+  // Paused just now: this instance finds out within 30 seconds, not on the very next request.
+  e.DB.raw.prepare("INSERT INTO dl_switch (id, paused, changed_at, actor) VALUES (1, 1, 1, 'rich')").run();
+  assert.equal((await call(e, req("/macos", { "cf-connecting-ip": "198.51.100.23" }))).resp.status, 302);
+  _reset();
+  assert.equal((await call(e, req("/macos"))).resp.status, 503);
+  // D1 down from the start (a new instance): downloads stay on.
+  _reset();
+  const down = env({ fail: true });
+  assert.equal((await call(down, req("/windows"))).resp.status, 302);
+  // Before migration 0003 there's no switch: downloads stay on.
+  _reset();
+  const old = env();
+  old.DB = d1(false, MIGRATION_2);
+  assert.equal((await call(old, req("/windows"))).resp.status, 302);
+  assert.deepEqual(await (await call(old, req("/status"))).resp.json(), { downloads: "on" });
 });

@@ -17,7 +17,13 @@
 //   user agent are only used in memory, for a few minutes, to tell a repeated request or a bot
 //   from a new download (see `seen`).
 //
-// The admin site (licence Worker, admin.filescape.app/downloads) reads the same database.
+// The admin site (licence Worker, admin.filescape.app/downloads) reads the same database, and
+// can pause downloads there (the dl_switch table, migration 0003). While they're paused every
+// download link answers with a "downloads are paused" page instead of the file (`pausedPage`),
+// and GET /status tells the website to hide its download buttons. That is the one read this
+// Worker makes before answering, at most every 30 seconds per instance; if the database can't be
+// read, the last known state stands (on, for a new instance), so a database problem never stops
+// downloads.
 //
 // The Worker entry point is index.js (a Worker's main module may only export handlers); this file
 // holds the rest, so the tests can reach it.
@@ -89,7 +95,7 @@ export function kindOf(request, via) {
   const h = request.headers;
   const purpose = `${h.get("sec-purpose") ?? ""} ${h.get("purpose") ?? ""} ${h.get("x-moz") ?? ""}`.toLowerCase();
   if (/prefetch|prerender|preview/.test(purpose)) return "prefetch";
-  if (/(?:^|;\s*)fs_internal=1(?:;|$)/.test(h.get("cookie") ?? "") || via === "test") return "internal";
+  if (isInternal(request) || via === "test") return "internal";
   const ua = h.get("user-agent") ?? "";
   if (!ua.trim()) return "bot";
   if (PREVIEW_RE.test(ua)) return "preview";
@@ -323,8 +329,71 @@ export async function record(env, request, link, url, now) {
   }
 }
 
+// ---- The downloads switch, from the admin site ----
+
+export const PAUSED_TEXT = "Filescape downloads are paused for a little while. Please check back soon.";
+const SWITCH_MS = 30_000;
+let pause = { at: 0, paused: false, message: null, since: null };
+
+/** Whether downloads are paused, and the message to show. Never throws. */
+export async function switchState(env, now) {
+  if (!env.DB || now - pause.at < SWITCH_MS) return pause;
+  try {
+    let timer;
+    const read = env.DB.prepare("SELECT paused, message, changed_at FROM dl_switch WHERE id = 1").all();
+    const timeout = new Promise((_, no) => (timer = setTimeout(() => no(new Error("timed out")), 2000)));
+    const r = (await Promise.race([read, timeout]).finally(() => clearTimeout(timer))).results?.[0];
+    const message = typeof r?.message === "string" && r.message.trim() ? r.message.trim().slice(0, 500) : null;
+    pause = { at: now, paused: !!r?.paused, message, since: r?.changed_at ?? null };
+  } catch (e) {
+    // Migration 0003 not applied (no table: on), or D1 unreachable: keep what was known.
+    if (!/no such table/i.test(String(e))) console.error("downloads switch not read:", String(e));
+    pause = { ...pause, at: now };
+  }
+  return pause;
+}
+
+/** Whether this browser was marked for internal testing on the admin site (it can still download while paused). */
+export function isInternal(request) {
+  return /(?:^|;\s*)fs_internal=1(?:;|$)/.test(request.headers.get("cookie") ?? "");
+}
+
+function escHtml(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+}
+
+/** The page every download link shows while downloads are paused. */
+export function pausedPage(state, method = "GET") {
+  const text = escHtml(state.message ?? PAUSED_TEXT);
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Downloads paused · Filescape</title>
+<style>:root{color-scheme:light dark;--bg:#f6f7f9;--card:#fff;--fg:#16181c;--mute:#5d6470;--line:#e3e6ea;--key:#ff6363}@media (prefers-color-scheme:dark){:root{--bg:#0d0e10;--card:#16181c;--fg:#eceef1;--mute:#9aa1ad;--line:#2a2e35}}
+body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--bg);color:var(--fg);font:16px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif;padding:16px;box-sizing:border-box}
+main{max-width:480px;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:32px}h1{font-size:22px;margin:0 0 12px}p{margin:0 0 14px;color:var(--mute)}p.msg{color:var(--fg)}a{color:var(--fg)}a.btn{display:inline-block;margin-top:6px;padding:9px 16px;border-radius:999px;background:var(--key);color:#fff;text-decoration:none;font-weight:600}</style></head>
+<body><main><h1>Downloads are paused</h1><p class="msg">${text}</p><p>If you already have Filescape, it keeps working as usual, Pro included.</p><a class="btn" href="https://filescape.app/">Back to filescape.app</a></main></body></html>`;
+  return new Response(method === "HEAD" ? null : html, {
+    status: 503,
+    headers: {
+      "content-type": "text/html; charset=utf-8",
+      "cache-control": "no-store, private",
+      "retry-after": "3600",
+      "x-robots-tag": "noindex",
+      "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    },
+  });
+}
+
+/** GET /status, for the website: whether to show the download buttons. */
+function status(state) {
+  const body = state.paused ? { downloads: "paused", message: state.message ?? PAUSED_TEXT } : { downloads: "on" };
+  return new Response(JSON.stringify(body), {
+    status: 200,
+    headers: { "content-type": "application/json", "cache-control": "public, max-age=30", "access-control-allow-origin": "*" },
+  });
+}
+
 /** Forgets the in-memory caches (tests). */
 export function _reset() {
+  pause = { at: 0, paused: false, message: null, since: null };
   release = { at: 0, version: null };
   heads.clear();
   campaigns = { at: 0, ids: new Set() };
@@ -342,9 +411,14 @@ export const handler = {
     const url = new URL(request.url);
     if (url.pathname === "/" || url.pathname === "") return plain(302, "", { location: SITE_DOWNLOADS });
     if (url.pathname === "/health") return plain(200, "ok");
+    if (url.pathname === "/status") return status(await switchState(env, Date.now()));
     if (request.method !== "GET" && request.method !== "HEAD") return plain(405, "Method not allowed.", { allow: "GET, HEAD" });
     const link = parseLink(url);
     if (!link) return plain(404, "There's no such Filescape download. See https://filescape.app/#download");
+    // Paused on the admin site: a page saying so instead of the file (not counted). A browser
+    // marked for internal testing still gets the file, so a fixed build can be checked first.
+    const sw = await switchState(env, Date.now());
+    if (sw.paused && !isInternal(request)) return pausedPage(sw, request.method);
     // HEAD (link checkers, `curl -I`) gets the same answer but isn't counted.
     if (request.method === "GET" && env.DB) ctx.waitUntil(record(env, request, link, url, Date.now()));
     // 302, not 301, and never cached, so every click comes back here to be counted. The file

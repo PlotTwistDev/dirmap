@@ -365,6 +365,33 @@
     });
   }
 
+  /* ---------- Downloads paused (the switch on the admin site) ---------- */
+  // dl.filescape.app/status says whether downloads are paused. While they are, the download
+  // buttons give way to the message. The links themselves show a "downloads are paused" page
+  // anyway, so this only saves a click; if the check fails, the buttons stay.
+  fetch("https://dl.filescape.app/status", { cache: "no-store" })
+    .then(r => (r.ok ? r.json() : null))
+    .then(s => {
+      if (!s || s.downloads !== "paused") return;
+      const note = () => {
+        const p = document.createElement("p");
+        p.className = "dl-paused";
+        p.setAttribute("role", "status");
+        const b = document.createElement("b");
+        b.textContent = "Downloads paused";
+        p.append(b, String(s.message || "Filescape downloads are paused for a little while. Please check back soon."));
+        return p;
+      };
+      row.style.display = "none";
+      row.after(note());
+      const reqs = document.querySelector("#download .reqs");
+      if (reqs) reqs.before(note());
+      document.querySelectorAll('#download a[href^="https://dl.filescape.app/"]').forEach(a => {
+        (a.classList.contains("btn") ? a : a.closest(".req-alt") || a).style.display = "none";
+      });
+    })
+    .catch(() => {});
+
   /* ---------- Open the FAQ answer a link points to (#privacy) ---------- */
   const openHash = () => { const d = location.hash && document.getElementById(location.hash.slice(1)); if (d && d.tagName === "DETAILS") d.open = true; };
   openHash(); addEventListener("hashchange", openHash);
