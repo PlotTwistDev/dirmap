@@ -2351,4 +2351,136 @@ mod part_ownership {
         assert_eq!(calls.load(Ordering::SeqCst), 1, "not tried again into the replacement");
         let _ = fs::remove_dir_all(&d);
     }
+
+    // P-012: publication and cleanup. A download is put in place only where nothing is, and
+    // what its caller tidies up after a failure is only what the download made.
+
+    #[test]
+    fn a_destination_made_while_downloading_is_left_alone() {
+        let d0 = std::env::temp_dir().join(format!("dirmap-f014-late-{}", std::process::id()));
+        let dest = d0.join("download");
+        let d2 = dest.clone();
+        let late: During = Box::new(move || fs::write(&d2, KEEP).unwrap());
+        let (site, d, m) = setup("late", Some(late));
+        assert_eq!(d, d0);
+        let r = download_file(&site, "/remote", &dest, m, &Ctl::default());
+        assert!(r.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::AlreadyExists), "{r:?}");
+        assert_eq!(fs::read(&dest).unwrap(), KEEP, "WHAT APPEARED AT THE DESTINATION MUST SURVIVE");
+        assert!(fs::symlink_metadata(part_name(&dest)).is_err(), "the download's own part is tidied");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_part_swapped_at_publication_is_not_left_in_place() {
+        let (site, d, m) = setup("pubswap", None);
+        let dest = d.join("download");
+        let part = part_name(&dest);
+        let (p2, once) = (part.clone(), std::cell::Cell::new(false));
+        // After the last ownership check, just before the rename: a stranger takes the part's name.
+        let _h = crate::transfer::excl_hook::set(move |from, _| {
+            if from == p2 && !once.replace(true) {
+                fs::rename(&p2, p2.with_extension("moved-away")).unwrap();
+                fs::write(&p2, KEEP).unwrap();
+            }
+            None
+        });
+        let r = download_file(&site, "/remote", &dest, m, &Ctl::default());
+        assert!(r.is_err(), "{r:?}");
+        assert_eq!(fs::read(&part).unwrap(), KEEP, "THE STRANGER MUST SURVIVE, UNDER ITS OWN NAME");
+        assert!(fs::symlink_metadata(&dest).is_err(), "nothing is left published");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_drive_without_exclusive_rename_gets_a_new_file_never_a_replacement() {
+        // Control: a free destination still gets the download (exFAT-like ENOTSUP injected).
+        let (site, d, m) = setup("enotsup", None);
+        let dest = d.join("download");
+        let once = std::cell::Cell::new(false);
+        let h = crate::transfer::excl_hook::set(move |_, _| (!once.replace(true)).then_some(libc::ENOTSUP));
+        download_file(&site, "/remote", &dest, m, &Ctl::default()).unwrap();
+        drop(h);
+        assert_eq!(fs::read(&dest).unwrap(), REMOTE);
+        assert!(fs::symlink_metadata(part_name(&dest)).is_err());
+        let _ = fs::remove_dir_all(&d);
+        // And one that appeared meanwhile is never replaced.
+        let d0 = std::env::temp_dir().join(format!("dirmap-f014-enotsup2-{}", std::process::id()));
+        let dest = d0.join("download");
+        let d2 = dest.clone();
+        let late: During = Box::new(move || fs::write(&d2, KEEP).unwrap());
+        let (site, d, m) = setup("enotsup2", Some(late));
+        assert_eq!(d, d0);
+        let once = std::cell::Cell::new(false);
+        let _h = crate::transfer::excl_hook::set(move |_, _| (!once.replace(true)).then_some(libc::ENOTSUP));
+        let r = download_file(&site, "/remote", &dest, m, &Ctl::default());
+        assert!(r.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::AlreadyExists), "{r:?}");
+        assert_eq!(fs::read(&dest).unwrap(), KEEP, "WHAT APPEARED AT THE DESTINATION MUST SURVIVE");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_server_copy_never_removes_what_appeared_at_its_destination() {
+        use crate::transfer::{transfer_with, Choice};
+        // Fails half way, after something else is put where the copy was going.
+        let d0 = std::env::temp_dir().join(format!("dirmap-f014-copyfail-{}", std::process::id()));
+        let d2 = d0.join("remote");
+        let late: During = Box::new(move || fs::write(&d2, KEEP).unwrap());
+        let ((site, d, _), _, _) = setup_failing("copyfail", Some(late), Some(io::ErrorKind::PermissionDenied));
+        assert_eq!(d, d0);
+        let out = transfer_with(&[path_of(&site, "/remote")], &d, true, &mut |_| Choice::Stop, &Ctl::default());
+        assert!(!out.errors.is_empty(), "{out:?}");
+        assert_eq!(fs::read(d.join("remote")).unwrap(), KEEP, "A FAILED COPY MUST NOT DELETE WHAT IT DIDN'T MAKE");
+        let _ = fs::remove_dir_all(&d);
+        // Completes, with something put where it was going meanwhile.
+        let d0 = std::env::temp_dir().join(format!("dirmap-f014-copylate-{}", std::process::id()));
+        let d2 = d0.join("remote");
+        let late: During = Box::new(move || fs::write(&d2, KEEP).unwrap());
+        let (site, d, _) = setup("copylate", Some(late));
+        assert_eq!(d, d0);
+        let out = transfer_with(&[path_of(&site, "/remote")], &d, true, &mut |_| Choice::Stop, &Ctl::default());
+        assert!(!out.errors.is_empty(), "{out:?}");
+        assert_eq!(fs::read(d.join("remote")).unwrap(), KEEP, "A COPY MUST NOT REPLACE WHAT APPEARED");
+        let _ = fs::remove_dir_all(&d);
+        // Control: a free destination gets the file.
+        let (site, d, _) = setup("copyok", None);
+        let out = transfer_with(&[path_of(&site, "/remote")], &d, true, &mut |_| Choice::Stop, &Ctl::default());
+        assert!(out.errors.is_empty(), "{out:?}");
+        assert_eq!(fs::read(d.join("remote")).unwrap(), REMOTE);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// The server-to-server copy's temporary file here, while it's being downloaded.
+    fn s2s_temp(name: &str) -> Option<PathBuf> {
+        let suffix = format!("-{name}.dirmap-part");
+        fs::read_dir(temp_dir()).ok()?.flatten().map(|e| e.file_name().to_string_lossy().to_string()).find(|n| n.starts_with('.') && n.ends_with(&suffix)).map(|n| temp_dir().join(n[1..n.len() - ".dirmap-part".len()].to_string()))
+    }
+
+    #[test]
+    fn a_server_to_server_copy_removes_only_its_own_temporary_file() {
+        let name = format!("s2s-{}", std::process::id());
+        let (n2, seen) = (name.clone(), Arc::new(Mutex::new(None::<PathBuf>)));
+        let s2 = seen.clone();
+        // Something else takes the temporary file's name while it downloads.
+        let late: During = Box::new(move || {
+            let t = s2s_temp(&n2).expect("the temporary part");
+            fs::write(&t, KEEP).unwrap();
+            *s2.lock().unwrap() = Some(t);
+        });
+        let (site, d, _) = setup("s2s", Some(late));
+        let r = copy_tree(&path_of(&site, &format!("/{name}")), &path_of(&site, "/copy"), &Ctl::default());
+        assert!(r.is_err(), "{r:?}");
+        let t = seen.lock().unwrap().clone().unwrap();
+        assert_eq!(fs::read(&t).unwrap(), KEEP, "WHAT TOOK THE TEMPORARY NAME MUST SURVIVE");
+        let _ = fs::remove_file(&t);
+        let _ = fs::remove_dir_all(&d);
+        // Control: its own temporary file is removed (the fake server refuses the upload).
+        let name = format!("s2sok-{}", std::process::id());
+        let (site, d, _) = setup("s2sok", None);
+        assert!(copy_tree(&path_of(&site, &format!("/{name}")), &path_of(&site, "/copy"), &Ctl::default()).is_err());
+        let left: Vec<_> = fs::read_dir(temp_dir()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains(&name)).collect();
+        assert!(left.is_empty(), "{left:?}");
+        let _ = fs::remove_dir_all(&d);
+    }
 }
