@@ -849,6 +849,24 @@ pub(crate) mod tests {
         excl_hook::set(move |_, _| Some(errno))
     }
 
+    #[test]
+    fn undo_never_moves_a_stranger_along_a_chain_it_could_not_finish() {
+        // F-016/F-017: a -> t -> b (as a batch rename records). Undoing t -> b fails because
+        // something else now has the name t, so a -> t must not be undone either: that would
+        // move the stranger at t to a.
+        let d = tmp("chain");
+        fs::write(d.join("b"), b"mine").unwrap();
+        fs::write(d.join("t"), b"theirs").unwrap();
+        let steps = [Step::Moved { from: d.join("a"), to: d.join("t") }, Step::Moved { from: d.join("t"), to: d.join("b") }];
+        let (errs, _, redo) = undo(&steps);
+        assert!(!errs.is_empty());
+        assert!(redo.is_empty(), "{redo:?}");
+        assert_eq!(fs::read(d.join("t")).unwrap(), b"theirs");
+        assert_eq!(fs::read(d.join("b")).unwrap(), b"mine");
+        assert!(fs::symlink_metadata(d.join("a")).is_err());
+        fs::remove_dir_all(&d).ok();
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn a_drive_that_cant_rename_exclusively_is_refused_not_replaced() {

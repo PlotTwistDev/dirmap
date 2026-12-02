@@ -662,4 +662,77 @@ mod tests {
         assert_eq!(crate::transfer::tests::listed(&d), ["a", "b"]);
         let _ = std::fs::remove_dir_all(&d);
     }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_failed_rollback_reports_where_things_are_and_keeps_them_for_undo() {
+        // F-016: the last rename fails, and while it rolls back something else takes the first
+        // item's old name. The item stays at its temporary name; the stranger is left alone;
+        // the message says what is left where (never "Nothing was changed"); the step that
+        // couldn't be put back is returned, so Undo can put it back later.
+        let d = std::env::temp_dir().join(format!("dirmap-batch-rollback-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("a"), "A").unwrap();
+        std::fs::write(d.join("b"), "B").unwrap();
+        let _h = crate::transfer::excl_hook::set(|_, to| {
+            if to.ends_with("d") {
+                return Some(libc::EIO);
+            }
+            if to.ends_with("a") {
+                std::fs::write(to, "theirs").unwrap();
+            }
+            None
+        });
+        let (r, steps, touched) = apply(vec![(d.join("a"), "c".into()), (d.join("b"), "d".into())]);
+        drop(_h);
+        let err = r.unwrap_err();
+        assert!(!err.contains("Nothing was changed"), "{err}");
+        let tmp = format!(".dirmap-rename-{}-0", std::process::id());
+        assert!(err.contains(&tmp), "{err}");
+        assert_eq!(std::fs::read_to_string(d.join("a")).unwrap(), "theirs");
+        assert_eq!(std::fs::read_to_string(d.join(&tmp)).unwrap(), "A");
+        assert_eq!(std::fs::read_to_string(d.join("b")).unwrap(), "B");
+        assert_eq!(crate::transfer::tests::listed(&d), [tmp.as_str(), "a", "b"]);
+        assert_eq!(steps, [Step::Moved { from: d.join("a"), to: d.join(&tmp) }]);
+        assert!(touched.contains(&d.join(&tmp)), "{touched:?}");
+        // Undo puts it back once the name is free again.
+        std::fs::rename(d.join("a"), d.join("theirs")).unwrap();
+        let (errs, _, _) = crate::transfer::undo(&steps);
+        assert!(errs.is_empty(), "{errs:?}");
+        assert_eq!(std::fs::read_to_string(d.join("a")).unwrap(), "A");
+        assert_eq!(crate::transfer::tests::listed(&d), ["a", "b", "theirs"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_failed_first_rename_rollback_is_reported_too() {
+        // F-016: the second temporary rename fails, and the first can't go back either.
+        let d = std::env::temp_dir().join(format!("dirmap-batch-rollback1-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("a"), "A").unwrap();
+        std::fs::write(d.join("b"), "B").unwrap();
+        let tmp1 = format!(".dirmap-rename-{}-1", std::process::id());
+        let t1 = tmp1.clone();
+        let _h = crate::transfer::excl_hook::set(move |_, to| {
+            if to.ends_with(&t1) {
+                return Some(libc::EIO);
+            }
+            if to.ends_with("a") {
+                std::fs::write(to, "theirs").unwrap();
+            }
+            None
+        });
+        let (r, steps, _) = apply(vec![(d.join("a"), "c".into()), (d.join("b"), "d".into())]);
+        drop(_h);
+        let err = r.unwrap_err();
+        let tmp0 = format!(".dirmap-rename-{}-0", std::process::id());
+        assert!(err.contains(&tmp0), "{err}");
+        assert_eq!(std::fs::read_to_string(d.join("a")).unwrap(), "theirs");
+        assert_eq!(std::fs::read_to_string(d.join(&tmp0)).unwrap(), "A");
+        assert_eq!(steps, [Step::Moved { from: d.join("a"), to: d.join(&tmp0) }]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }
