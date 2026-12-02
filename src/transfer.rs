@@ -169,6 +169,21 @@ fn exists(p: &Path) -> bool {
     stat(p).is_ok()
 }
 
+/// Whether something is at a path, for Undo: `Ok(false)` only when the drive or server says
+/// nothing is (NotFound). Any other failure (permission denied, timed out, a drive or server
+/// gone) says nothing about the item, so it's an error, not "gone" (F-017).
+fn presence(p: &Path) -> Result<bool, String> {
+    match stat(p) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!(
+            "Couldn't check {} ({}), so it was left on Undo.",
+            crate::fsys::PathShow::shown(p),
+            if remote::is_remote(p) { remote::describe(&e) } else { e.to_string() }
+        )),
+    }
+}
+
 /// What to do when an item would land on one with the same name.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Choice {
@@ -728,7 +743,10 @@ pub fn undo_kept(steps: &[Step], since: Option<SystemTime>) -> Undone {
         let r = match s {
             Step::Created(p) => {
                 touched.push(p.clone());
-                if !exists(p) {
+                let there = presence(p);
+                if let Err(e) = there {
+                    Err(e)
+                } else if there == Ok(false) {
                     Ok(())
                 } else if since.is_some_and(|t| changed_since(p, t)) {
                     again = false;
@@ -752,7 +770,10 @@ pub fn undo_kept(steps: &[Step], since: Option<SystemTime>) -> Undone {
             Step::Moved { from, to } => {
                 touched.push(from.clone());
                 touched.push(to.clone());
-                if !exists(to) {
+                let there = presence(to);
+                if let Err(e) = there {
+                    Err(e)
+                } else if there == Ok(false) {
                     again = false;
                     Err(format!("{} isn't there any more.", crate::fsys::PathShow::shown(to.as_path())))
                 } else {
@@ -763,7 +784,8 @@ pub fn undo_kept(steps: &[Step], since: Option<SystemTime>) -> Undone {
                 touched.push(original.clone());
                 match receipt {
                     Some(r) => restore(r, original).inspect(|_| redo.push(Step::Created(original.clone()))).inspect_err(|_| {
-                        again = fs::symlink_metadata(&r.in_bin).is_ok();
+                        // Only an item the bin really doesn't have can never go back.
+                        again = fs::symlink_metadata(&r.in_bin).err().is_none_or(|e| e.kind() != io::ErrorKind::NotFound);
                     }),
                     None => {
                         again = false;
@@ -777,7 +799,10 @@ pub fn undo_kept(steps: &[Step], since: Option<SystemTime>) -> Undone {
             }
             Step::RemovedDir(p) => {
                 touched.push(p.clone());
-                if exists(p) {
+                let there = presence(p);
+                if let Err(e) = there {
+                    Err(e)
+                } else if there == Ok(true) {
                     Ok(())
                 } else if remote::is_remote(p) {
                     remote::create_dir_all(p).map_err(|e| format!("Couldn't make {} again: {e}", crate::fsys::PathShow::shown(p.as_path())))
@@ -810,8 +835,10 @@ pub fn undo_kept(steps: &[Step], since: Option<SystemTime>) -> Undone {
 
 /// Put an item back from the bin.
 pub fn restore(r: &Receipt, original: &Path) -> Result<(), String> {
-    if fs::symlink_metadata(&r.in_bin).is_err() {
-        return Err(format!("{} isn't in the {} any more.", original.display(), actions::BIN));
+    match fs::symlink_metadata(&r.in_bin) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(format!("{} isn't in the {} any more.", original.display(), actions::BIN)),
+        Err(e) => return Err(format!("Couldn't check the {} for {} ({e}), so it was left on Undo.", actions::BIN, original.display())),
+        Ok(_) => {}
     }
     if let Some(parent) = original.parent() {
         let _ = fs::create_dir_all(parent);
