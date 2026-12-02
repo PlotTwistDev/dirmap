@@ -1212,6 +1212,68 @@ fn remote_part(p: &str) -> String {
     format!("{dir}/.{name}.dirmap-part")
 }
 
+/// Why a part name was left alone: something there that this download didn't make.
+fn not_ours(part: &Path) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        format!("{} is in the way of the download and isn't a part file Filescape made, so it was left alone", part.display()),
+    )
+}
+
+/// Open the download's part file as its own regular file: never through a symbolic link, and
+/// never a file that also has another name (a hard link), which writing would change too.
+fn open_part(part: &Path) -> io::Result<fs::File> {
+    let mut o = fs::OpenOptions::new();
+    o.create(true).write(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // Not blocking matters only for a pipe, which is refused below anyway.
+        o.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let f = o.open(part).map_err(|e| {
+        #[cfg(unix)]
+        if e.raw_os_error() == Some(libc::ELOOP) {
+            return not_ours(part);
+        }
+        e
+    })?;
+    let d = f.metadata()?;
+    #[cfg(unix)]
+    let linked = {
+        use std::os::unix::fs::MetadataExt;
+        d.nlink() != 1
+    };
+    #[cfg(not(unix))]
+    let linked = false;
+    if !d.is_file() || linked {
+        return Err(not_ours(part));
+    }
+    Ok(f)
+}
+
+/// The part name still holds the file `f` was opened as (and nothing else links to it).
+fn still_ours(part: &Path, f: &fs::File) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let (now, mine) = (fs::symlink_metadata(part)?, f.metadata()?);
+        if now.dev() != mine.dev() || now.ino() != mine.ino() || mine.nlink() != 1 {
+            return Err(not_ours(part));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (part, f);
+    Ok(())
+}
+
+/// Remove this download's own part; whatever has taken its name is left alone.
+fn discard_part(part: &Path, f: &fs::File) {
+    if still_ours(part, f).is_ok() {
+        let _ = fs::remove_file(part);
+    }
+}
+
 /// Download one file. It's written to a part file next to `dest` and renamed into place only
 /// once all of it has arrived and its size matches the server's, so a cut-off download never
 /// looks like a finished file. A dropped connection is tried again (continuing where it got to,
@@ -1223,15 +1285,17 @@ fn download_file(site: &Site, p: &str, dest: &Path, m: Meta, ctl: &Ctl) -> io::R
     // Bytes of this file counted in the progress so far.
     let counted = std::cell::Cell::new(0u64);
     let mut attempt = 0;
-    loop {
-        // A part is only continued if it's from the same version of the file (its modified
-        // time is set to the server's after each try) and isn't longer than it.
-        let have = fs::metadata(&part)
+    let f = loop {
+        // The part is only ever this download's own file (F-014). It's only continued if it's
+        // from the same version of the file (its modified time is set to the server's after
+        // each try) and isn't longer than it.
+        let mut f = open_part(&part)?;
+        let have = f
+            .metadata()
             .ok()
-            .filter(|d| d.is_file() && d.len() <= m.len && m.modified > 0 && d.modified().ok() == m.modified_time())
+            .filter(|d| d.len() <= m.len && m.modified > 0 && d.modified().ok() == m.modified_time())
             .map(|d| d.len())
             .unwrap_or(0);
-        let mut f = fs::OpenOptions::new().create(true).write(true).truncate(false).open(&part)?;
         f.set_len(have)?;
         f.seek(SeekFrom::End(0))?;
         if have != counted.get() {
@@ -1265,10 +1329,9 @@ fn download_file(site: &Site, p: &str, dest: &Path, m: Meta, ctl: &Ctl) -> io::R
         });
         let r = r.and_then(|_| f.flush());
         match r {
-            Ok(()) => break,
+            Ok(()) => break f,
             Err(e) if was_stopped(&e, ctl) => {
-                drop(f);
-                let _ = fs::remove_file(&part);
+                discard_part(&part, &f);
                 return Err(e);
             }
             Err(e) => {
@@ -1276,34 +1339,35 @@ fn download_file(site: &Site, p: &str, dest: &Path, m: Meta, ctl: &Ctl) -> io::R
                 if let Some(t) = m.modified_time() {
                     let _ = f.set_modified(t);
                 }
-                drop(f);
                 if attempt < RETRIES && worth_retry(&e) {
                     note(site, true, format!("{p}: {} (trying again, {} of {RETRIES})", describe(&e), attempt + 1));
                     drop_conn(site);
                     if !back_off(attempt, ctl) {
-                        let _ = fs::remove_file(&part);
+                        discard_part(&part, &f);
                         return Err(stopped());
                     }
+                    drop(f);
                     attempt += 1;
                     continue;
                 }
                 return Err(e);
             }
         }
-    }
-    let got = fs::metadata(&part)?.len();
+    };
+    let got = f.metadata()?.len();
     if got != m.len {
-        let _ = fs::remove_file(&part);
+        discard_part(&part, &f);
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("{p} arrived as {} but the server says it's {}; it may have changed while it was copied", crate::scan::human(got), crate::scan::human(m.len)),
         ));
     }
-    if let Some(t) = m.modified_time()
-        && let Ok(f) = fs::OpenOptions::new().write(true).open(&part)
-    {
+    if let Some(t) = m.modified_time() {
         let _ = f.set_modified(t);
     }
+    // Only this download's own part is put in place, never whatever took its name meanwhile.
+    // (A swap in the instant between this check and the rename isn't covered.)
+    still_ours(&part, &f)?;
     fs::rename(&part, dest)
 }
 
