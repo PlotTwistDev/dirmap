@@ -313,13 +313,39 @@ fn holds(target: &Path, src: &Path) -> bool {
     false
 }
 
+/// Whether `dir` is the folder `src` or inside it: by name, or reached another way (through a
+/// symlink, or a name in another case on a case-insensitive volume). Putting `src` there would
+/// copy it into itself without end. `src` itself isn't followed: placing a link places the link.
+fn inside(dir: &Path, src: &Path) -> bool {
+    if dir.starts_with(src) {
+        return true;
+    }
+    if remote::is_remote(dir) || remote::is_remote(src) || !fs::symlink_metadata(src).is_ok_and(|m| m.is_dir()) {
+        return false;
+    }
+    let (Ok(s), Ok(d)) = (src.canonicalize(), dir.canonicalize()) else { return false };
+    if d.starts_with(&s) {
+        return true;
+    }
+    // A canonical name can keep the case it was typed in, so compare the folders themselves.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let id = |p: &Path| fs::metadata(p).ok().map(|m| (m.dev(), m.ino()));
+        if let Some(s) = id(&s) {
+            return d.ancestors().any(|a| id(a) == Some(s));
+        }
+    }
+    false
+}
+
 /// Put one item into `dest_dir`. Returns where it ended up.
 fn place(src: &Path, dest_dir: &Path, copy: bool, ask: &mut dyn FnMut(&Clash) -> Choice, out: &mut Outcome, ctl: &Ctl) -> Option<PathBuf> {
     let Some(name) = src.file_name().map(|n| n.to_string_lossy().to_string()) else {
         out.errors.push(format!("Can't {} a drive.", if copy { "copy" } else { "move" }));
         return None;
     };
-    if dest_dir.starts_with(src) {
+    if inside(dest_dir, src) {
         out.errors.push(format!("Can't put {name} inside itself."));
         return None;
     }
@@ -884,6 +910,66 @@ mod tests {
             assert!(out.made.is_empty() && out.steps.is_empty() && out.touched.is_empty(), "{out:?}");
             assert_eq!(fs::read_to_string(src.join("payload.txt")).unwrap(), "source");
             assert_eq!(fs::read_to_string(holder.join("old.txt")).unwrap(), "target");
+            fs::remove_dir_all(&d).ok();
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn never_put_inside_itself_by_another_name() {
+        // F-007: a/sub reached through a symlink (alias -> a), the link itself, or (on a
+        // case-insensitive volume) A/sub is inside a, though no name starts with a. Copying a there
+        // copied it into itself level after level until the stack overflowed; moving it there failed
+        // only with the system's "Invalid argument". Both are refused, and a is left as it was.
+        fn listing(root: &Path) -> Vec<(PathBuf, Option<String>)> {
+            let mut all = Vec::new();
+            let mut dirs = vec![root.to_path_buf()];
+            while let Some(d) = dirs.pop() {
+                for e in fs::read_dir(&d).unwrap().flatten() {
+                    let rel = e.path().strip_prefix(root).unwrap().to_path_buf();
+                    if e.file_type().unwrap().is_dir() {
+                        dirs.push(e.path());
+                        all.push((rel, None));
+                    } else {
+                        all.push((rel, Some(fs::read_to_string(e.path()).unwrap())));
+                    }
+                }
+            }
+            all.sort();
+            all
+        }
+        for copy in [true, false] {
+            let d = tmp(if copy { "inside-alias-copy" } else { "inside-alias-move" });
+            let a = d.join("a");
+            fs::create_dir_all(a.join("sub")).unwrap();
+            fs::write(a.join("payload.txt"), "source").unwrap();
+            fs::write(a.join("sub/inner.txt"), "inner").unwrap();
+            std::os::unix::fs::symlink(&a, d.join("alias")).unwrap();
+            let before = listing(&a);
+            let mut dests = vec![d.join("alias/sub"), d.join("alias")];
+            if d.join("A/sub").exists() {
+                dests.push(d.join("A/sub")); // a case-insensitive volume
+            }
+            for dest in dests {
+                assert!(!dest.starts_with(&a));
+                let out = transfer(&[a.clone()], &dest, copy, &mut |c| panic!("no clash expected: {c:?}"));
+                assert_eq!(out.errors, ["Can't put a inside itself."], "{dest:?}: {out:?}");
+                assert!(out.made.is_empty() && out.steps.is_empty() && out.touched.is_empty(), "{out:?}");
+                assert_eq!(listing(&a), before, "{dest:?}");
+            }
+            // A link to a, placed into a, is the link itself, not a folder inside itself. Moving it
+            // moves the link; copying refuses links for its own reason.
+            fs::create_dir_all(d.join("links")).unwrap();
+            std::os::unix::fs::symlink(&a, d.join("links/la")).unwrap();
+            let out = transfer(&[d.join("links/la")], &a.join("sub"), copy, &mut |c| panic!("no clash expected: {c:?}"));
+            assert!(!out.errors.iter().any(|e| e.contains("inside itself")), "{out:?}");
+            if copy {
+                assert!(out.errors.iter().all(|e| e.contains("is a link or special file")) && out.made.is_empty(), "{out:?}");
+            } else {
+                assert!(out.errors.is_empty(), "{out:?}");
+                assert!(fs::symlink_metadata(a.join("sub/la")).unwrap().file_type().is_symlink());
+            }
+            assert_eq!(fs::read_to_string(a.join("payload.txt")).unwrap(), "source");
             fs::remove_dir_all(&d).ok();
         }
     }
