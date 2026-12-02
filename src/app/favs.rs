@@ -1,11 +1,11 @@
 //! Favourites: the user's bookmarked folders in the sidebar, in groups they name and order.
 //!
 //! A favourite is a bookmark. Dragging a folder *between* favourites (or onto a group's title)
-//! adds a bookmark and moves nothing. Dropping items *onto* a favourite moves or copies them
-//! into that folder, as with any folder. The label by the pointer always says which.
+//! adds a bookmark and moves nothing, and so does dropping a Files tab there. Dropping items
+//! *onto* a favourite moves or copies them into that folder, as with any folder. The label by the pointer always says which.
 
 use crate::fsys::PathShow;
-use super::dnd::{self, DragFav, DragItems};
+use super::dnd::{self, DragFav, DragItems, DragTab};
 use super::drag;
 use super::files::FPicks;
 use super::*;
@@ -131,6 +131,7 @@ impl App {
         let n_groups = self.files.prefs.favourites.len();
         let dragging_items = egui::DragAndDrop::payload::<DragItems>(ui.ctx());
         let dragging_fav = egui::DragAndDrop::payload::<DragFav>(ui.ctx()).map(|d| *d);
+        let dragging_tab = egui::DragAndDrop::payload::<DragTab>(ui.ctx()).map(|d| d.0.clone());
         let pointer = ui.ctx().pointer_latest_pos();
         let released = ui.input(|i| i.pointer.any_released());
         let mods = super::drag::drop_keys(ui);
@@ -165,7 +166,7 @@ impl App {
                         t.union(arrow)
                     })
                     .inner;
-                let r = r.on_hover_text(if group.folded { "Click to show. Drag a folder here to add it" } else { "Click to fold away. Drag a folder here to add it" });
+                let r = r.on_hover_text(if group.folded { "Click to show. Drag a folder or a tab here to add it" } else { "Click to fold away. Drag a folder or a tab here to add it" });
                 if r.clicked() {
                     self.files.prefs.favourites[g].folded = !group.folded;
                 }
@@ -207,14 +208,14 @@ impl App {
                 }
                 if group.items.is_empty() {
                     let r = ui.add(egui::Label::new(egui::RichText::new("Drag folders here").italics().color(pal.weak)).sense(Sense::hover()));
-                    let r = r.on_hover_text("Drag a folder from the list to bookmark it here. Nothing is moved.");
+                    let r = r.on_hover_text("Drag a folder from the list, or a tab, to bookmark it here. Nothing is moved.");
                     rects.push(r.rect.expand2(vec2(ui.available_width(), 2.0)));
                 }
             }
 
             // Drops: work out the slot under the pointer.
             let Some(pos) = pointer else { continue };
-            if dragging_items.is_none() && dragging_fav.is_none() {
+            if dragging_items.is_none() && dragging_fav.is_none() && dragging_tab.is_none() {
                 continue;
             }
             let on_title = title_resp.rect.expand2(vec2(40.0, 2.0)).contains(pos);
@@ -283,6 +284,17 @@ impl App {
                         egui::DragAndDrop::clear_payload(ui.ctx());
                         let n = add(&mut self.files.prefs.favourites, g, Some(at), folders);
                         if n == 0 {
+                            self.ops.notice = Some((format!("Already in {}", group.name), false));
+                        }
+                    }
+                }
+                (Slot::Before(at), None, None) if let Some(tab) = &dragging_tab => {
+                    // A tab: bookmark its folder here, as a dragged folder would be.
+                    insertion_line(ui, x, line_y(at), pal.accent);
+                    dnd::pointer_label(ui.ctx(), &format!("Add {} to {}", dnd::folder_name(tab), group.name), false);
+                    if released {
+                        egui::DragAndDrop::clear_payload(ui.ctx());
+                        if add(&mut self.files.prefs.favourites, g, Some(at), [tab.clone()]) == 0 {
                             self.ops.notice = Some((format!("Already in {}", group.name), false));
                         }
                     }
