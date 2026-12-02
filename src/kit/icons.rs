@@ -105,7 +105,7 @@ pub enum Icon {
     Table,
     /// A database: a stack of discs.
     Database,
-    /// An archive: a box with a lid.
+    /// An archive or other compressed file: a page with a zip down the middle.
     Archive,
     /// Data that isn't text: a 0 and a 1.
     Binary,
@@ -510,9 +510,16 @@ pub fn paint(p: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
             line((13.8, 3.8), (13.8, 12.2));
         }
         Icon::Archive => {
-            rrect(1.5, 2.5, 14.5, 5.8, 1.0);
-            poly(&[(2.6, 5.8), (2.6, 13.8), (13.4, 13.8), (13.4, 5.8)], false);
-            line((6.2, 8.8), (9.8, 8.8));
+            // A page zipped down the middle, like a compressed file: teeth either side of the
+            // zip, and its pull near the bottom.
+            poly(&[(3.0, 1.5), (9.5, 1.5), (13.0, 5.0), (13.0, 14.5), (3.0, 14.5)], true);
+            poly(&[(9.5, 1.5), (9.5, 5.0), (13.0, 5.0)], false);
+            for (k, y) in [1.5f32, 3.0, 4.5, 6.0, 7.5].iter().enumerate() {
+                let (x0, x1) = if k % 2 == 0 { (6.4, 8.0) } else { (8.0, 9.6) };
+                line((x0, y + 0.6), (x1, y + 0.6));
+            }
+            rrect(6.6, 9.2, 9.4, 13.0, 0.6);
+            line((6.6, 11.0), (9.4, 11.0));
         }
         Icon::Binary => {
             let n = 24;
