@@ -2067,6 +2067,9 @@ mod part_ownership {
     struct Fake {
         data: Vec<u8>,
         during: Option<During>,
+        /// Fails the first transfer with this, half way, after `during`.
+        fail: Mutex<Option<io::ErrorKind>>,
+        calls: Arc<std::sync::atomic::AtomicUsize>,
     }
 
     impl Backend for Fake {
@@ -2092,12 +2095,16 @@ mod part_ownership {
             self.get_from(p, 0, out, tick)
         }
         fn get_from(&self, _: &str, offset: u64, out: &mut dyn Write, tick: &mut dyn FnMut(u64) -> bool) -> io::Result<()> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
             let rest = &self.data[offset as usize..];
             let (a, b) = rest.split_at(rest.len() / 2);
             out.write_all(a)?;
             tick(a.len() as u64);
             if let Some(f) = &self.during {
                 f();
+            }
+            if let Some(k) = self.fail.lock().unwrap().take() {
+                return Err(k.into());
             }
             out.write_all(b)?;
             tick(b.len() as u64);
@@ -2118,13 +2125,19 @@ mod part_ownership {
     const KEEP: &[u8] = b"original irreplaceable bytes";
 
     fn setup(tag: &str, during: Option<During>) -> (Site, PathBuf, Meta) {
+        setup_failing(tag, during, None).0
+    }
+
+    /// Also fails the first transfer with `fail`; counts the transfers asked for.
+    fn setup_failing(tag: &str, during: Option<During>, fail: Option<io::ErrorKind>) -> ((Site, PathBuf, Meta), Arc<dyn Backend>, Arc<std::sync::atomic::AtomicUsize>) {
         let site = Site { scheme: Scheme::Sftp, user: "f014".into(), host: format!("{tag}.f014.test"), port: 22 };
-        let fake: Arc<dyn Backend> = Arc::new(Fake { data: REMOTE.to_vec(), during });
-        pool().lock().unwrap().insert((site.clone(), 0), Arc::new(Mutex::new(Some(fake))));
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let fake: Arc<dyn Backend> = Arc::new(Fake { data: REMOTE.to_vec(), during, fail: Mutex::new(fail), calls: calls.clone() });
+        pool().lock().unwrap().insert((site.clone(), 0), Arc::new(Mutex::new(Some(fake.clone()))));
         let d = std::env::temp_dir().join(format!("dirmap-f014-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
-        (site, d, Meta { len: REMOTE.len() as u64, modified: 1_700_000_000, ..Meta::default() })
+        ((site, d, Meta { len: REMOTE.len() as u64, modified: 1_700_000_000, ..Meta::default() }), fake, calls)
     }
 
     #[test]
@@ -2186,16 +2199,81 @@ mod part_ownership {
         download_file(&site, "/remote", &dest, m, &Ctl::default()).unwrap();
         assert_eq!(fs::read(&dest).unwrap(), REMOTE);
         assert!(!part_name(&dest).exists());
-        // A part of this version of the file (same modified time) is continued, not restarted.
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_part_left_by_a_failed_download_is_continued_by_the_next() {
+        // The first try fails half way with an error not worth trying again, leaving its part.
+        let ((site, d, m), _, calls) = setup_failing("resume", None, Some(io::ErrorKind::PermissionDenied));
         let dest = d.join("resumed");
-        let part = part_name(&dest);
-        fs::write(&part, &REMOTE[..5]).unwrap();
-        fs::OpenOptions::new().write(true).open(&part).unwrap().set_modified(m.modified_time().unwrap()).unwrap();
-        let ctl = Ctl::default();
-        download_file(&site, "/remote", &dest, m, &ctl).unwrap();
+        assert!(download_file(&site, "/remote", &dest, m, &Ctl::default()).is_err());
+        assert_eq!(fs::read(part_name(&dest)).unwrap(), &REMOTE[..REMOTE.len() / 2], "the part is kept");
+        assert!(fs::symlink_metadata(&dest).is_err());
+        download_file(&site, "/remote", &dest, m, &Ctl::default()).unwrap();
         assert_eq!(fs::read(&dest).unwrap(), REMOTE);
-        assert!(log_of(&site.url()).iter().any(|l| l.text.contains("Continuing")));
+        assert!(!part_name(&dest).exists());
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert!(log_of(&site.url()).iter().any(|l| l.text.contains("Continuing")), "continued, not restarted");
         assert_eq!(fs::metadata(&dest).unwrap().modified().unwrap(), m.modified_time().unwrap());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn an_unrelated_regular_part_is_refused_and_kept() {
+        let (site, d, m) = setup("regular", None);
+        let dest = d.join("download");
+        let part = part_name(&dest);
+        fs::write(&part, KEEP).unwrap();
+        // Even with the server's modified time, so it looks like a part of this version.
+        fs::OpenOptions::new().write(true).open(&part).unwrap().set_modified(m.modified_time().unwrap()).unwrap();
+        let r = download_file(&site, "/remote", &dest, m, &Ctl::default());
+        assert!(r.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::AlreadyExists), "{r:?}");
+        assert_eq!(fs::read(&part).unwrap(), KEEP, "UNOWNED PART MUST SURVIVE");
+        assert!(fs::symlink_metadata(&dest).is_err(), "nothing is published");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_part_of_another_server_file_is_refused_and_kept() {
+        let ((site, d, m), _, _) = setup_failing("otherfile", None, Some(io::ErrorKind::PermissionDenied));
+        let dest = d.join("download");
+        // A part Filescape left for a different file on the server, at this name.
+        assert!(download_file(&site, "/other", &dest, m, &Ctl::default()).is_err());
+        let left = fs::read(part_name(&dest)).unwrap();
+        let r = download_file(&site, "/remote", &dest, m, &Ctl::default());
+        assert!(r.is_err(), "{r:?}");
+        assert_eq!(fs::read(part_name(&dest)).unwrap(), left, "the other download's part is left alone");
+        assert!(fs::symlink_metadata(&dest).is_err());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_regular_file_swapped_in_before_a_retry_is_left_alone() {
+        let d0 = std::env::temp_dir().join(format!("dirmap-f014-retry-{}", std::process::id()));
+        let part = part_name(&d0.join("download"));
+        let (p2, once) = (part.clone(), std::sync::atomic::AtomicBool::new(false));
+        // Only during the first transfer: someone puts their own file at the part's name.
+        let swap: During = Box::new(move || {
+            if !once.swap(true, Ordering::SeqCst) {
+                fs::rename(&p2, p2.with_extension("moved-away")).unwrap();
+                fs::write(&p2, KEEP).unwrap();
+            }
+        });
+        let ((site, d, m), fake, calls) = setup_failing("retry", Some(swap), Some(io::ErrorKind::ConnectionReset));
+        assert_eq!(d, d0);
+        // A try again reconnects; it gets the same fake server, never a real one.
+        let (s2, f2) = (site.clone(), fake.clone());
+        let back = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            pool().lock().unwrap().insert((s2, 0), Arc::new(Mutex::new(Some(f2))));
+        });
+        let r = download_file(&site, "/remote", &d.join("download"), m, &Ctl::default());
+        back.join().unwrap();
+        assert!(r.is_err(), "{r:?}");
+        assert_eq!(fs::read(&part).unwrap(), KEEP, "THE REPLACEMENT MUST SURVIVE");
+        assert!(fs::symlink_metadata(d.join("download")).is_err(), "nothing is published");
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "not tried again into the replacement");
         let _ = fs::remove_dir_all(&d);
     }
 }
