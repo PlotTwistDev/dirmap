@@ -1131,6 +1131,8 @@ fn download_tree(site: &Site, p: &str, to: &Path, m: Meta, ctl: &Ctl, made: &mut
         return Ok(());
     }
     fs::create_dir(to)?;
+    #[cfg(test)]
+    made_hook::run(to);
     if let Some(id) = fs::symlink_metadata(to).ok().as_ref().and_then(ident) {
         made.push((to.to_path_buf(), id, true));
     }
@@ -1587,6 +1589,8 @@ fn publish_new(part: &Path, f: &fs::File, dest: &Path) -> Result<Option<Ident>, 
     let mine = f.metadata().ok();
     match crate::transfer::rename_no_replace(part, dest) {
         Ok(()) => {
+            #[cfg(test)]
+            made_hook::run(dest);
             if fs::symlink_metadata(dest).is_ok_and(|now| mine.as_ref().is_some_and(|m| same_entry(&now, m))) {
                 return Ok(mine.as_ref().and_then(ident));
             }
@@ -1680,6 +1684,40 @@ mod copy_hook {
         let h = HOOK.with(|c| c.borrow_mut().take());
         if let Some(mut h) = h {
             h(dest);
+        }
+    }
+}
+
+/// Tests run something once a download has put a file or folder at its name and before that is
+/// checked, as if another program had changed the name just then.
+#[cfg(test)]
+mod made_hook {
+    use std::cell::RefCell;
+    use std::path::Path;
+    type Hook = Box<dyn FnMut(&Path)>;
+    thread_local!(static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) });
+    pub(super) struct Set;
+    impl Drop for Set {
+        fn drop(&mut self) {
+            HOOK.with(|c| *c.borrow_mut() = None);
+        }
+    }
+    #[must_use]
+    pub(super) fn set(h: impl FnMut(&Path) + 'static) -> Set {
+        HOOK.with(|c| *c.borrow_mut() = Some(Box::new(h)));
+        Set
+    }
+    /// Runs the hook each time (it stays set), so a test can pick which name to act on.
+    pub(super) fn run(dest: &Path) {
+        let h = HOOK.with(|c| c.borrow_mut().take());
+        if let Some(mut h) = h {
+            h(dest);
+            HOOK.with(|c| {
+                let mut c = c.borrow_mut();
+                if c.is_none() {
+                    *c = Some(h);
+                }
+            });
         }
     }
 }
@@ -2653,25 +2691,30 @@ mod part_ownership {
         let (site, d, m) = setup("pubswap2", None);
         let dest = d.join("download");
         let part = part_name(&dest);
-        let (p2, dest2, n) = (part.clone(), dest.clone(), std::cell::Cell::new(0));
+        let (p2, once) = (part.clone(), std::cell::Cell::new(false));
+        // A stranger takes the part's name just before it's put in place.
         let _h = crate::transfer::excl_hook::set(move |from, _| {
-            n.set(n.get() + 1);
-            if n.get() == 1 && from == p2 {
-                // A stranger takes the part's name just before it's put in place.
+            if from == p2 && !once.replace(true) {
                 fs::rename(&p2, p2.with_extension("moved-away")).unwrap();
                 fs::write(&p2, KEEP).unwrap();
-            } else if from == dest2 {
-                // Its old name is taken again before anything could move it back.
-                fs::write(&p2, b"second stranger").unwrap();
             }
             None
         });
+        // Just after the rename, a second stranger takes the part's old name, before anything
+        // could move the first one back.
+        let (p3, dest3) = (part.clone(), dest.clone());
+        let second = std::rc::Rc::new(std::cell::Cell::new(false));
+        let s2 = second.clone();
+        let _m = made_hook::set(move |at| {
+            if at == dest3 && !s2.replace(true) {
+                fs::write(&p3, b"second stranger").unwrap();
+            }
+        });
         let r = download_file(&site, "/remote", &dest, m, &Ctl::default());
         assert!(r.is_err(), "{r:?}");
+        assert!(second.get(), "the second stranger was put there");
         assert_eq!(fs::read(&dest).unwrap(), KEEP, "THE FIRST STRANGER MUST SURVIVE");
-        if let Ok(b) = fs::read(&part) {
-            assert_eq!(b, b"second stranger", "THE SECOND STRANGER MUST SURVIVE");
-        }
+        assert_eq!(fs::read(&part).unwrap(), b"second stranger", "THE SECOND STRANGER MUST SURVIVE");
         let msg = r.unwrap_err().to_string();
         assert!(msg.contains(&dest.display().to_string()), "THE ERROR MUST SAY WHERE THE FIRST STRANGER IS: {msg}");
         let _ = fs::remove_dir_all(&d);
@@ -2877,10 +2920,50 @@ mod part_ownership {
         assert_eq!(fs::read(&theirs).unwrap(), KEEP, "WHAT SOMETHING ELSE PUT IN THE FOLDER MUST SURVIVE");
         assert!(fs::symlink_metadata(d.join("dir").join("a")).is_err(), "the download's own file is tidied");
         let _ = fs::remove_dir_all(&d);
-        // Control: with nothing foreign, a failed folder download leaves nothing.
+        // Control: with nothing foreign, a failed folder download leaves nothing, not even a
+        // hidden name it used on the way.
         let (site, d) = tree_site("clean", None);
         assert!(download_new(&path_of(&site, "/dir"), &d.join("dir"), &Ctl::default()).is_err());
-        assert!(fs::symlink_metadata(d.join("dir")).is_err(), "nothing is left");
+        let left: Vec<_> = fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert!(left.is_empty(), "nothing is left: {left:?}");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_folder_swapped_just_after_it_is_made_is_never_taken_for_the_downloads_own() {
+        // Codex's F-008/P-012 residual: just after the download's folder appears at its name,
+        // another program moves it away and makes its own empty folder there.
+        let (site, d) = tree_site("dirswap", None);
+        let (to, away) = (d.join("dir"), d.join("ours-moved-away"));
+        let (t2, a2, once) = (to.clone(), away.clone(), std::cell::Cell::new(false));
+        let _m = made_hook::set(move |at| {
+            if at == t2 && !once.replace(true) {
+                fs::rename(&t2, &a2).unwrap();
+                fs::create_dir(&t2).unwrap();
+            }
+        });
+        let r = download_new(&path_of(&site, "/dir"), &to, &Ctl::default());
+        assert!(r.is_err(), "{r:?}");
+        assert!(fs::symlink_metadata(&to).is_ok_and(|m| m.is_dir()), "THE OTHER PROGRAM'S FOLDER MUST SURVIVE");
+        assert!(fs::symlink_metadata(&away).is_ok_and(|m| m.is_dir()), "the moved folder is left where it was put");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_folder_that_cannot_be_shown_to_be_the_downloads_own_is_kept_and_reported() {
+        // A drive that can't rename exclusively (ENOTSUP injected, as on exFAT): the folder is
+        // made at its name directly, so nothing shows it's still the download's own later. A
+        // failed download leaves it, and says so; its own files are still tidied.
+        let (site, d) = tree_site("dirkeep", None);
+        let to = d.join("dir");
+        let _h = crate::transfer::excl_hook::set(|_, _| Some(libc::ENOTSUP));
+        let r = download_new(&path_of(&site, "/dir"), &to, &Ctl::default());
+        let msg = r.expect_err("the download fails at b").to_string();
+        assert!(fs::symlink_metadata(&to).is_ok_and(|m| m.is_dir()), "THE UNPROVEN FOLDER MUST BE KEPT");
+        assert!(msg.contains(&to.display().to_string()), "THE ERROR MUST SAY THE FOLDER WAS LEFT: {msg}");
+        assert!(fs::symlink_metadata(to.join("a")).is_err(), "the download's own file is tidied");
         let _ = fs::remove_dir_all(&d);
     }
 }
