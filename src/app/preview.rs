@@ -43,8 +43,9 @@ pub(super) enum Content {
         play: PathBuf,
         /// Tags, format and cover, from the file.
         info: crate::soundinfo::SoundInfo,
-        /// The waveform, if the system could decode it.
-        peaks: Option<Arc<[f32]>>,
+        /// The waveform, read on its own thread so the rest shows at once: unset while it's
+        /// read, then `None` if the sound couldn't be decoded.
+        peaks: Arc<std::sync::OnceLock<Option<Arc<[f32]>>>>,
         cover: Option<egui::TextureHandle>,
     },
     Text {
@@ -798,7 +799,17 @@ fn load(path: &Path, kind: Kind, size: u64) -> Content {
         Kind::Media(crate::media::Media::Audio) => Content::Sound {
             play: path.to_path_buf(),
             info: crate::soundinfo::read(path),
-            peaks: crate::wave::peaks(path, WAVE_BARS).ok().map(Into::into),
+            peaks: {
+                let slot: Arc<std::sync::OnceLock<Option<Arc<[f32]>>>> = Default::default();
+                let (p, fill) = (path.to_path_buf(), slot.clone());
+                let spawned = std::thread::Builder::new().name("filescape-waveform".into()).spawn(move || {
+                    let _ = fill.set(crate::wave::peaks(&p, WAVE_BARS).ok().map(Into::into));
+                });
+                if spawned.is_err() {
+                    let _ = slot.set(crate::wave::peaks(path, WAVE_BARS).ok().map(Into::into));
+                }
+                slot
+            },
             cover: None,
         },
         // Every page, drawn here; the system's picture of the first page when it can't be.
@@ -2308,7 +2319,8 @@ impl App {
                 }
                 let snd = super::soundview::Sound {
                     play: play.clone(),
-                    peaks: peaks.clone(),
+                    peaks: peaks.get().cloned().flatten(),
+                    reading: peaks.get().is_none(),
                     cover: cover.clone(),
                     secs: info.secs,
                     summary: info.summary.clone(),

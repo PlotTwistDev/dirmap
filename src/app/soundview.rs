@@ -18,6 +18,8 @@ pub(super) struct Sound {
     /// The file to play (a fetched copy for one on a server).
     pub play: PathBuf,
     pub peaks: Option<Arc<[f32]>>,
+    /// The waveform is still being read.
+    pub reading: bool,
     pub cover: Option<egui::TextureHandle>,
     pub secs: Option<f64>,
     pub summary: String,
@@ -354,6 +356,10 @@ impl App {
                     let c = if (i as f32 + 0.5) / bars as f32 <= done { pal.accent } else { pal.weak.gamma_multiply(0.6) };
                     p.rect_filled(Rect::from_min_max(pos2(x + bw * 0.15, mid - h), pos2(x + bw.max(1.2) * 0.85, mid + h)), 0.5, c);
                 }
+            }
+            None if snd.reading => {
+                ui.painter().text(wr.center(), Align2::CENTER_CENTER, "Reading waveform…", egui::FontId::proportional(12.0), pal.weak);
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
             }
             None => {
                 ui.painter().text(wr.center(), Align2::CENTER_CENTER, "No waveform for this file", egui::FontId::proportional(12.0), pal.weak);
