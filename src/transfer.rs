@@ -278,6 +278,22 @@ pub fn why(e: &io::Error) -> String {
     }
 }
 
+/// Whether binning or deleting `target` would take `src` with it: by name, or on this Mac through
+/// a folder reached another way (a symlinked parent). The last part of each path isn't followed:
+/// replacing a link bins the link, not what it points to.
+fn holds(target: &Path, src: &Path) -> bool {
+    if src.starts_with(target) {
+        return true;
+    }
+    if remote::is_remote(target) || remote::is_remote(src) {
+        return false;
+    }
+    fn real(p: &Path) -> Option<PathBuf> {
+        Some(p.parent()?.canonicalize().ok()?.join(p.file_name()?))
+    }
+    matches!((real(src), real(target)), (Some(s), Some(t)) if s.starts_with(&t))
+}
+
 /// Put one item into `dest_dir`. Returns where it ended up.
 fn place(src: &Path, dest_dir: &Path, copy: bool, ask: &mut dyn FnMut(&Clash) -> Choice, out: &mut Outcome, ctl: &Ctl) -> Option<PathBuf> {
     let Some(name) = src.file_name().map(|n| n.to_string_lossy().to_string()) else {
@@ -331,7 +347,7 @@ fn place(src: &Path, dest_dir: &Path, copy: bool, ask: &mut dyn FnMut(&Clash) ->
             put(src, &free, copy, out, ctl)
         }
         // Replacing a folder that holds what's being placed would bin or delete the source with it.
-        Choice::Replace if src.starts_with(&target) => {
+        Choice::Replace if holds(&target, src) => {
             out.errors.push(format!("Can't replace {name} with something inside it."));
             None
         }
@@ -769,6 +785,54 @@ mod tests {
             assert_eq!(src.exists(), copy);
             fs::remove_dir_all(&d).ok();
         }
+    }
+
+    #[test]
+    fn replace_never_takes_away_the_source_through_a_link() {
+        // F-004 through a symlinked parent: alias -> a, so alias/x/x is a/x/x by another name.
+        // Its name doesn't start with a/x, but replacing a/x would still bin the source.
+        for copy in [true, false] {
+            let d = tmp(if copy { "replace-alias-copy" } else { "replace-alias-move" });
+            let (a, holder) = (d.join("a"), d.join("a/x"));
+            fs::create_dir_all(holder.join("x")).unwrap();
+            fs::write(holder.join("x/payload.txt"), "source").unwrap();
+            fs::write(holder.join("old.txt"), "target").unwrap();
+            std::os::unix::fs::symlink(&a, d.join("alias")).unwrap();
+            let src = d.join("alias/x/x");
+            assert!(!src.starts_with(&holder));
+            let mut asked = 0;
+            let out = transfer(&[src.clone()], &a, copy, &mut |c| {
+                asked += 1;
+                assert_eq!(c.dest, holder);
+                Choice::Replace
+            });
+            assert_eq!(asked, 1);
+            assert_eq!(out.errors, ["Can't replace x with something inside it."], "{out:?}");
+            assert!(out.made.is_empty() && out.steps.is_empty() && out.touched.is_empty(), "{out:?}");
+            assert_eq!(fs::read_to_string(src.join("payload.txt")).unwrap(), "source");
+            assert_eq!(fs::read_to_string(holder.join("old.txt")).unwrap(), "target");
+            let mut names: Vec<_> = fs::read_dir(&holder).unwrap().flatten().map(|e| e.file_name()).collect();
+            names.sort();
+            assert_eq!(names, ["old.txt", "x"]);
+            assert!(fs::symlink_metadata(d.join("alias")).unwrap().file_type().is_symlink());
+            fs::remove_dir_all(&d).ok();
+        }
+    }
+
+    #[test]
+    fn a_link_to_inside_the_target_is_not_held_by_it() {
+        // The link entry itself is what's placed, so replacing the folder it points into is allowed.
+        let d = tmp("replace-link-entry");
+        fs::create_dir_all(d.join("a/x/inner")).unwrap();
+        fs::create_dir_all(d.join("b")).unwrap();
+        std::os::unix::fs::symlink(d.join("a/x/inner"), d.join("b/x")).unwrap();
+        assert!(!holds(&d.join("a/x"), &d.join("b/x")));
+        assert!(holds(&d.join("a/x"), &d.join("a/x/inner")));
+        fs::create_dir_all(d.join("c")).unwrap();
+        std::os::unix::fs::symlink(d.join("a"), d.join("c/alias")).unwrap();
+        assert!(holds(&d.join("a/x"), &d.join("c/alias/x/inner")));
+        assert!(!holds(&d.join("a/y"), &d.join("c/alias/x/inner")));
+        fs::remove_dir_all(&d).ok();
     }
 
     #[test]
