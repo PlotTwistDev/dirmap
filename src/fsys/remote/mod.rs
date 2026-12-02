@@ -3141,3 +3141,247 @@ mod part_ownership {
         let _ = fs::remove_dir_all(&d);
     }
 }
+
+/// Uploads to a name that was free (Copy, Move, Keep Both, a new folder's contents) never
+/// replace or remove anything else's: something that appears at the name while the file is
+/// sent stays, and a failed upload tidies only the files and folders it made itself.
+#[cfg(test)]
+mod upload_ownership {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    #[derive(Clone, Debug, PartialEq)]
+    enum Node {
+        Dir,
+        File(Vec<u8>, i64),
+    }
+
+    type Hook = Box<dyn FnOnce(&mut BTreeMap<String, Node>) + Send>;
+
+    /// A server answered from memory, renaming as SFTP and WebDAV (Overwrite: F) do: never over
+    /// an item. `during` runs once, when the upload of a file whose path ends with its key has
+    /// been sent; `fail` fails that upload instead.
+    struct Mem {
+        files: Mutex<BTreeMap<String, Node>>,
+        during: Mutex<Option<(String, Hook)>>,
+        fail: Mutex<Option<(String, io::ErrorKind)>>,
+    }
+
+    fn parent_of(p: &str) -> &str {
+        match p.rsplit_once('/') {
+            Some(("", _)) | None => "/",
+            Some((d, _)) => d,
+        }
+    }
+
+    impl Backend for Mem {
+        fn stat(&self, p: &str) -> io::Result<Meta> {
+            match self.files.lock().unwrap().get(p) {
+                Some(Node::Dir) => Ok(Meta { is_dir: true, ..Meta::default() }),
+                Some(Node::File(b, t)) => Ok(Meta { len: b.len() as u64, modified: *t, ..Meta::default() }),
+                None => Err(io::ErrorKind::NotFound.into()),
+            }
+        }
+        fn list(&self, p: &str) -> io::Result<Vec<(String, Meta)>> {
+            let names: Vec<String> = self.files.lock().unwrap().keys().filter(|k| k.as_str() != p && parent_of(k) == p).cloned().collect();
+            names.into_iter().map(|k| Ok((k.rsplit('/').next().unwrap().to_string(), self.stat(&k)?))).collect()
+        }
+        fn mkdir(&self, p: &str) -> io::Result<()> {
+            let mut f = self.files.lock().unwrap();
+            if f.contains_key(p) {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
+            if f.get(parent_of(p)) != Some(&Node::Dir) {
+                return Err(io::ErrorKind::NotFound.into());
+            }
+            f.insert(p.into(), Node::Dir);
+            Ok(())
+        }
+        fn rmdir(&self, p: &str) -> io::Result<()> {
+            let mut f = self.files.lock().unwrap();
+            if f.keys().any(|k| k != p && parent_of(k) == p) {
+                return Err(io::Error::other("folder not empty"));
+            }
+            f.remove(p).map(|_| ()).ok_or(io::ErrorKind::NotFound.into())
+        }
+        fn rm(&self, p: &str) -> io::Result<()> {
+            let mut f = self.files.lock().unwrap();
+            match f.get(p) {
+                Some(Node::File(..)) => f.remove(p).map(|_| ()).ok_or(io::ErrorKind::NotFound.into()),
+                Some(Node::Dir) => Err(io::Error::other("is a folder")),
+                None => Err(io::ErrorKind::NotFound.into()),
+            }
+        }
+        fn rename(&self, from: &str, to: &str) -> io::Result<()> {
+            let mut f = self.files.lock().unwrap();
+            if f.contains_key(to) {
+                return Err(io::Error::other("Failure"));
+            }
+            let moved: Vec<String> = f.keys().filter(|k| *k == from || k.starts_with(&format!("{from}/"))).cloned().collect();
+            if moved.is_empty() {
+                return Err(io::ErrorKind::NotFound.into());
+            }
+            for k in moved {
+                let n = f.remove(&k).unwrap();
+                f.insert(format!("{to}{}", &k[from.len()..]), n);
+            }
+            Ok(())
+        }
+        fn get(&self, p: &str, out: &mut dyn Write, tick: &mut dyn FnMut(u64) -> bool) -> io::Result<()> {
+            let Some(Node::File(b, _)) = self.files.lock().unwrap().get(p).cloned() else { return Err(io::ErrorKind::NotFound.into()) };
+            out.write_all(&b)?;
+            tick(b.len() as u64);
+            Ok(())
+        }
+        fn put(&self, p: &str, input: &mut dyn Read, _: u64, tick: &mut dyn FnMut(u64) -> bool) -> io::Result<()> {
+            let mut b = Vec::new();
+            input.read_to_end(&mut b)?;
+            if !tick(b.len() as u64) {
+                return Err(stopped());
+            }
+            {
+                let mut d = self.during.lock().unwrap();
+                if d.as_ref().is_some_and(|(k, _)| p.ends_with(k.as_str())) {
+                    let (_, h) = d.take().unwrap();
+                    h(&mut self.files.lock().unwrap());
+                }
+            }
+            {
+                let mut fl = self.fail.lock().unwrap();
+                if fl.as_ref().is_some_and(|(k, _)| p.ends_with(k.as_str())) {
+                    let (_, kind) = fl.take().unwrap();
+                    return Err(kind.into());
+                }
+            }
+            let mut f = self.files.lock().unwrap();
+            if f.get(parent_of(p)) != Some(&Node::Dir) {
+                return Err(io::ErrorKind::NotFound.into());
+            }
+            f.insert(p.into(), Node::File(b, 0));
+            Ok(())
+        }
+        fn touch(&self, p: &str, t: i64) -> io::Result<()> {
+            if let Some(Node::File(_, m)) = self.files.lock().unwrap().get_mut(p) {
+                *m = t;
+            }
+            Ok(())
+        }
+        fn home(&self) -> io::Result<String> {
+            Ok("/".into())
+        }
+        fn alive(&self) -> bool {
+            true
+        }
+    }
+
+    const MINE: &[u8] = b"the only copy of these bytes";
+    const THEIRS: &[u8] = b"someone else's file";
+
+    fn server(tag: &str, during: Option<(&str, Hook)>, fail: Option<(&str, io::ErrorKind)>) -> (Site, Arc<Mem>, PathBuf) {
+        let site = Site { scheme: Scheme::Sftp, user: "up".into(), host: format!("{tag}.upload.test"), port: 22 };
+        let mut files = BTreeMap::new();
+        files.insert("/".to_string(), Node::Dir);
+        files.insert("/up".to_string(), Node::Dir);
+        let mem = Arc::new(Mem {
+            files: Mutex::new(files),
+            during: Mutex::new(during.map(|(k, h)| (k.to_string(), h))),
+            fail: Mutex::new(fail.map(|(k, e)| (k.to_string(), e))),
+        });
+        let b: Arc<dyn Backend> = mem.clone();
+        pool().lock().unwrap().insert((site.clone(), 0), Arc::new(Mutex::new(Some(b))));
+        let d = std::env::temp_dir().join(format!("dirmap-upown-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        (site, mem, d)
+    }
+
+    fn at(mem: &Mem, p: &str) -> Option<Node> {
+        mem.files.lock().unwrap().get(p).cloned()
+    }
+
+    fn parts(mem: &Mem) -> Vec<String> {
+        mem.files.lock().unwrap().keys().filter(|k| k.contains("dirmap-part")).cloned().collect()
+    }
+
+    fn theirs_at(p: &'static str) -> Hook {
+        Box::new(move |f| {
+            f.insert(p.into(), Node::File(THEIRS.to_vec(), 7));
+        })
+    }
+
+    #[test]
+    fn a_move_never_replaces_a_file_that_appears_at_its_name_while_it_uploads() {
+        for copy in [false, true] {
+            let tag = if copy { "appear-copy" } else { "appear-move" };
+            let (site, mem, d) = server(tag, Some(("/up/f", theirs_at("/up/f"))), None);
+            let src = d.join("f");
+            fs::write(&src, MINE).unwrap();
+            let out = crate::transfer::transfer(std::slice::from_ref(&src), &path_of(&site, "/up"), copy, &mut |_| crate::transfer::Choice::Stop);
+            assert_eq!(at(&mem, "/up/f"), Some(Node::File(THEIRS.to_vec(), 7)), "THE FILE THAT APPEARED MUST SURVIVE ({tag})");
+            assert_eq!(fs::read(&src).unwrap(), MINE, "THE SOURCE MUST SURVIVE ({tag})");
+            assert!(!out.errors.is_empty(), "the upload is refused and says so ({tag}): {out:?}");
+            assert!(parts(&mem).is_empty(), "nothing of the upload's is left ({tag}): {:?}", parts(&mem));
+            let _ = fs::remove_dir_all(&d);
+        }
+    }
+
+    #[test]
+    fn a_failed_folder_upload_removes_only_what_it_made() {
+        // While `a` is sent another client puts a file into the folder the upload just made;
+        // then `b` fails. Its own `a` and empty folders go; the other file, and the folder
+        // holding it, stay.
+        let (site, mem, d) = server("tidy", Some(("/up/tree/a", theirs_at("/up/tree/theirs"))), Some(("/up/tree/sub/b", io::ErrorKind::PermissionDenied)));
+        let src = d.join("tree");
+        fs::create_dir_all(src.join("sub")).unwrap();
+        fs::write(src.join("a"), MINE).unwrap();
+        fs::write(src.join("sub/b"), MINE).unwrap();
+        let out = crate::transfer::transfer(std::slice::from_ref(&src), &path_of(&site, "/up"), false, &mut |_| crate::transfer::Choice::Stop);
+        assert!(!out.errors.is_empty(), "{out:?}");
+        assert_eq!(at(&mem, "/up/tree/theirs"), Some(Node::File(THEIRS.to_vec(), 7)), "ANOTHER CLIENT'S FILE MUST SURVIVE");
+        assert_eq!(at(&mem, "/up/tree"), Some(Node::Dir), "the folder holding it stays");
+        assert_eq!(at(&mem, "/up/tree/a"), None, "the upload's own file is tidied");
+        assert_eq!(at(&mem, "/up/tree/sub"), None, "the upload's own empty folder is tidied");
+        assert!(parts(&mem).is_empty(), "{:?}", parts(&mem));
+        assert_eq!(fs::read(src.join("sub/b")).unwrap(), MINE, "the source stays");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_failed_upload_leaves_a_folder_that_appears_at_its_name() {
+        // Something makes the folder's name between the check and the upload's own mkdir.
+        let (site, mem, d) = server("dirappear", None, None);
+        mem.files.lock().unwrap().insert("/up/tree".into(), Node::Dir);
+        mem.files.lock().unwrap().insert("/up/tree/theirs".into(), Node::File(THEIRS.to_vec(), 7));
+        let src = d.join("tree");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("a"), MINE).unwrap();
+        // Straight to the copy, as if the name had been free when `transfer` looked.
+        let r = crate::transfer::copy_owned_for_test(&src, &path_of(&site, "/up/tree"), &Ctl::default());
+        assert!(r.is_err(), "{r:?}");
+        assert_eq!(at(&mem, "/up/tree/theirs"), Some(Node::File(THEIRS.to_vec(), 7)), "THE FOLDER THAT APPEARED MUST SURVIVE, WITH ITS CONTENTS");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn uploads_to_free_names_still_complete() {
+        let (site, mem, d) = server("plain", None, None);
+        fs::create_dir_all(d.join("tree/sub")).unwrap();
+        fs::write(d.join("tree/a"), MINE).unwrap();
+        fs::write(d.join("tree/sub/b"), MINE).unwrap();
+        fs::write(d.join("f"), MINE).unwrap();
+        let out = crate::transfer::transfer(&[d.join("tree"), d.join("f")], &path_of(&site, "/up"), false, &mut |_| crate::transfer::Choice::Stop);
+        assert!(out.errors.is_empty(), "{out:?}");
+        for p in ["/up/f", "/up/tree/a", "/up/tree/sub/b"] {
+            assert!(matches!(at(&mem, p), Some(Node::File(b, _)) if b == MINE), "{p}");
+        }
+        assert!(!d.join("f").exists() && !d.join("tree").exists(), "a move removes the originals");
+        assert!(parts(&mem).is_empty(), "{:?}", parts(&mem));
+        // Saving an edited file back still replaces the file there (server refusing to rename over it).
+        let e = d.join("edited");
+        fs::write(&e, b"edited").unwrap();
+        upload_file(&e, &site, "/up/f", &Ctl::default()).unwrap();
+        assert!(matches!(at(&mem, "/up/f"), Some(Node::File(b, _)) if b == b"edited"));
+        assert!(parts(&mem).is_empty(), "{:?}", parts(&mem));
+        let _ = fs::remove_dir_all(&d);
+    }
+}

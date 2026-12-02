@@ -1640,3 +1640,9 @@ mod link_tests {
         let _ = fs::remove_dir_all(&d);
     }
 }
+
+/// `copy_owned`, for the server tests.
+#[cfg(test)]
+pub(crate) fn copy_owned_for_test(src: &Path, to: &Path, ctl: &Ctl) -> io::Result<()> {
+    copy_owned(src, to, ctl)
+}
