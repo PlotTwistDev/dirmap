@@ -115,9 +115,11 @@ LEVEL_BY_CATEGORY = {
     "Model": "rendered", "Splat": "rendered", "Map": "rendered", "Science": "rendered",
     "Raw": "embedded", "Photoshop": "embedded", "Saved": "embedded",
     "Text": "content", "Spreadsheet": "content", "Database": "content", "Document": "content",
-    "DiskImage": "content", "Cad": "rendered",
+    "DiskImage": "content", "Cad": "rendered", "ColourLut": "rendered",
+    "Colour": "rendered", "Texture": "rendered", "Numbers": "rendered", "Music": "content", "Scene": "content",
+    "Program": "details", "AiModel": "details",
 }
-LEVEL_BY_ID = {"layered": ["rendered"], "aep": ["content"], "daw": ["content"],
+LEVEL_BY_ID = {"comic": ["rendered"], "layered": ["rendered"], "aep": ["content"], "daw": ["content"],
                "cad": ["rendered", "details"], "archive": ["content"]}
 GROUPS = {  # key: label
     "images": "Images and photos", "design": "Design, fonts and creative apps",
@@ -130,9 +132,11 @@ GROUP_BY_CATEGORY = {
     "Photoshop": "design", "Saved": "design", "Drawing": "design", "Font": "design",
     "Pdf": "documents", "Document": "documents", "Text": "data", "Spreadsheet": "data", "Database": "data",
     "Video": "media", "Audio": "media", "Midi": "media", "Model": "3d", "Splat": "3d", "Cad": "3d",
-    "Map": "maps", "DiskImage": "archives",
+    "Map": "maps", "DiskImage": "archives", "ColourLut": "design",
+    "Colour": "design", "Texture": "3d", "Scene": "3d", "Music": "media", "Numbers": "data", "Program": "data",
+    "AiModel": "data",
 }
-GROUP_BY_ID = {"markdown": "documents", "iwork": "documents", "sheet": "data", "csv": "data",
+GROUP_BY_ID = {"comic": "documents", "markdown": "documents", "iwork": "documents", "sheet": "data", "csv": "data",
                "daw": "media", "mail": "mail", "mbox": "mail", "vcard": "mail", "ical": "mail",
                "archive": "archives"}
 
@@ -148,6 +152,7 @@ def formats_table():
         (REPO / "src/formats.rs").read_text())}
     registry.setdefault("Archives", ("archive", None))  # archives are browsed, not in the registry
     registry.setdefault("Compressed files", ("archive", None))  # single .gz/.xz/.bz2/.zst files: extracted, not previewed
+    registry.setdefault("Comic book (zip)", ("comic", None))  # .cbz: a zip of pages, turned on map tiles
     out, exts = [], 0
 
     def inline(text):
