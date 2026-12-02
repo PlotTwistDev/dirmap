@@ -94,6 +94,7 @@ body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-a
 .nav-bar { display: flex; align-items: center; gap: 24px; padding: 8px 8px 8px 16px; border: 1px solid var(--line); border-radius: 14px; background: rgba(7,8,10,.72); backdrop-filter: blur(16px) saturate(140%); -webkit-backdrop-filter: blur(16px) saturate(140%); }
 .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 15px; text-decoration: none; letter-spacing: -.01em; }
 .brand svg { width: 20px; height: 20px; }
+.beta-tag { font-family: var(--mono); font-size: 10px; font-weight: 500; letter-spacing: .08em; text-transform: uppercase; color: var(--coral); padding: 2px 7px; border-radius: 999px; border: 1px solid rgba(255,99,99,.3); background: var(--ember); }
 .nav-links { display: flex; gap: 4px; margin-left: auto; font-size: 14px; color: var(--text-2); }
 .nav-links a { text-decoration: none; }
 .nav-links a:hover { color: var(--text); }
@@ -132,6 +133,9 @@ body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-a
 .hero-glow::after { width: 520px; height: 360px; left: calc(50% - 40px); top: 300px; background: radial-gradient(closest-side, rgba(99,161,255,.45), transparent); }
 .hero .eyebrow { display: inline-flex; gap: 8px; align-items: center; padding: 6px 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--ink); }
 .hero .eyebrow b { color: var(--coral); font-weight: 500; }
+.beta-note { margin: 18px auto 0; font-size: 13px; line-height: 1.6; color: var(--text-3); max-width: 64ch; }
+.beta-note b { font-family: var(--mono); font-size: 10px; font-weight: 500; letter-spacing: .08em; text-transform: uppercase; color: var(--coral); padding: 2px 7px; margin-right: 6px; border-radius: 999px; border: 1px solid rgba(255,99,99,.3); background: var(--ember); }
+.beta-note a { color: var(--text-2); }
 .hero h1 { margin-top: 24px; font-size: clamp(40px, 7vw, 76px); line-height: 1.02; letter-spacing: -.035em; font-weight: 600; }
 .hero .lede { margin: 20px auto 0; text-align: center; }
 .dl-row { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin-top: 32px; }
@@ -471,7 +475,7 @@ footer .ver { margin-top: 32px; font-family: var(--mono); font-size: 11px; color
 <header class="nav">
   <div class="wrap">
     <nav class="nav-bar" aria-label="Main">
-      <a class="brand" href="/"><svg aria-hidden="true"><use href="#i-logo"/></svg>Filescape</a>
+      <a class="brand" href="/"><svg aria-hidden="true"><use href="#i-logo"/></svg>Filescape<span class="beta-tag" title="Filescape is in beta testing">Beta</span></a>
       <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="nav-links"><span class="sr">Menu</span><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
       <div class="nav-links" id="nav-links">
         <div class="nav-group">
@@ -557,7 +561,8 @@ footer .ver { margin-top: 32px; font-family: var(--mono); font-size: 11px; color
         <a class="btn btn-ghost" data-os="mac" href="https://dl.filescape.app/macos?via=website"><svg aria-hidden="true"><use href="#i-dl"/></svg>Download for macOS</a>
         <a class="btn btn-ghost" data-os="linux" href="https://dl.filescape.app/linux-appimage?via=website"><svg aria-hidden="true"><use href="#i-dl"/></svg>Download for Linux</a>
       </div>
-      <div class="dl-meta"><span>Free forever, no sign-up</span><span>Every Pro feature free for 15 days</span><span>Pro is <s class="js-list">$9.99</s> <span class="js-price">$4.99</span>, once</span><span>v0.4.0</span><span class="mac-help"><a href="/mac">Opening it on a Mac</a></span></div>
+      <div class="dl-meta"><span>Free forever, no sign-up</span><span>Every Pro feature free for 15 days</span><span>Pro is <s class="js-list">$9.99</s> <span class="js-price">$4.99</span>, once</span><span>v0.4.0 beta</span><span class="mac-help"><a href="/mac">Opening it on a Mac</a></span></div>
+      <p class="beta-note"><b>Beta</b> Filescape is in beta testing. It's ready to use every day, but some things may still change and you may find bugs. <a href="/contact">Tell us what you find</a>, and see <a href="/whats-new">what changed in each version</a>.</p>
 
       <div class="window" role="group" aria-label="Interactive example of the Filescape disk map">
         <div class="win-bar">
@@ -891,6 +896,7 @@ footer .ver { margin-top: 32px; font-family: var(--mono); font-size: 11px; color
       <p class="small" style="margin-top:16px">Memory: allow about 150 MB per million files scanned. Graphics: any GPU with Vulkan, Direct3D 12, Metal or OpenGL 3.3.</p>
 
       <div class="faq">
+        <details id="beta"><summary>Is Filescape still in beta?</summary><p>Yes. Filescape is in beta testing while we finish it with the people using it. It's ready for everyday use and new versions come out often, but features and screens may still change and you may run into bugs, so keep backups of anything important. If something goes wrong or could be better, <a href="/contact">let us know</a>. Every version and what changed is on <a href="/whats-new">What's new</a>. Pro bought during the beta is the same Pro you'd buy afterwards.</p></details>
         <details id="privacy"><summary>Do my files leave my computer?</summary><p>No. Scanning, the map, previews and Ask AI all run on your computer. Filescape goes online only to:</p><ul><li>check for a new version at launch (you can turn this off in Settings),</li><li>activate a Pro licence, and check it about once a week while you're online,</li><li>download an AI model, after you've said yes to it,</li><li>connect to a server you've asked it to open.</li></ul><p>None of these send your files, file names or questions. <a href="/privacy">Privacy policy</a></p></details>
         <details><summary>My Mac says Filescape can't be opened. Is it safe?</summary><p>Yes. Filescape isn't notarised by Apple yet, so macOS asks you to allow it once. Try to open it, click <b>Done</b>, then go to <b>System Settings &gt; Privacy &amp; Security</b> and click <b>Open Anyway</b>. <a href="/mac">Step-by-step instructions</a>.</p></details>
         <details id="mac-permissions"><summary>Which Mac permissions does Filescape need?</summary><p>None to get started. macOS asks before Filescape reads your Desktop, Documents, Downloads or an external drive; click <b>Allow</b>. For a complete scan, turn on <b>Full Disk Access</b>. To delete, move or rename other apps, turn on <b>App Management</b>. Both are in <b>System Settings &gt; Privacy &amp; Security</b>, and Filescape shows a button that opens the right page when one is needed. <a href="/mac#app-management">Step-by-step instructions</a>.</p></details>

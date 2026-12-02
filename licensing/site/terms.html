@@ -67,6 +67,7 @@ body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-a
 .nav-bar { display: flex; align-items: center; gap: 24px; padding: 8px 8px 8px 16px; border: 1px solid var(--line); border-radius: 14px; background: rgba(7,8,10,.72); backdrop-filter: blur(16px) saturate(140%); -webkit-backdrop-filter: blur(16px) saturate(140%); }
 .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 15px; text-decoration: none; letter-spacing: -.01em; }
 .brand svg { width: 20px; height: 20px; }
+.beta-tag { font-family: var(--mono); font-size: 10px; font-weight: 500; letter-spacing: .08em; text-transform: uppercase; color: var(--coral); padding: 2px 7px; border-radius: 999px; border: 1px solid rgba(255,99,99,.3); background: var(--ember); }
 .nav-links { display: flex; gap: 4px; margin-left: auto; font-size: 14px; color: var(--text-2); }
 .nav-links a { text-decoration: none; }
 .nav-links a:hover { color: var(--text); }
@@ -105,6 +106,9 @@ body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-a
 .hero-glow::after { width: 520px; height: 360px; left: calc(50% - 40px); top: 300px; background: radial-gradient(closest-side, rgba(99,161,255,.45), transparent); }
 .hero .eyebrow { display: inline-flex; gap: 8px; align-items: center; padding: 6px 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--ink); }
 .hero .eyebrow b { color: var(--coral); font-weight: 500; }
+.beta-note { margin: 18px auto 0; font-size: 13px; line-height: 1.6; color: var(--text-3); max-width: 64ch; }
+.beta-note b { font-family: var(--mono); font-size: 10px; font-weight: 500; letter-spacing: .08em; text-transform: uppercase; color: var(--coral); padding: 2px 7px; margin-right: 6px; border-radius: 999px; border: 1px solid rgba(255,99,99,.3); background: var(--ember); }
+.beta-note a { color: var(--text-2); }
 .hero h1 { margin-top: 24px; font-size: clamp(40px, 7vw, 76px); line-height: 1.02; letter-spacing: -.035em; font-weight: 600; }
 .hero .lede { margin: 20px auto 0; text-align: center; }
 .dl-row { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin-top: 32px; }
@@ -444,7 +448,7 @@ footer .ver { margin-top: 32px; font-family: var(--mono); font-size: 11px; color
 <header class="nav">
   <div class="wrap">
     <nav class="nav-bar" aria-label="Main">
-      <a class="brand" href="/"><svg aria-hidden="true"><use href="#i-logo"/></svg>Filescape</a>
+      <a class="brand" href="/"><svg aria-hidden="true"><use href="#i-logo"/></svg>Filescape<span class="beta-tag" title="Filescape is in beta testing">Beta</span></a>
       <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="nav-links"><span class="sr">Menu</span><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
       <div class="nav-links" id="nav-links">
         <div class="nav-group">
