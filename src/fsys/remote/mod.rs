@@ -1989,3 +1989,149 @@ mod live_big {
         }
     }
 }
+
+/// F-014: the download part is only ever this download's own regular file. A part name that
+/// is a link (symbolic or hard) to something else is refused, and a part swapped while the
+/// file arrives is never published, so nothing unrelated is overwritten or put in place.
+#[cfg(all(test, unix))]
+mod part_ownership {
+    use super::*;
+
+    type During = Box<dyn Fn() + Send + Sync>;
+
+    /// A server holding one file, answered from memory; `during` runs mid-download.
+    struct Fake {
+        data: Vec<u8>,
+        during: Option<During>,
+    }
+
+    impl Backend for Fake {
+        fn stat(&self, _: &str) -> io::Result<Meta> {
+            Ok(Meta { len: self.data.len() as u64, ..Meta::default() })
+        }
+        fn list(&self, _: &str) -> io::Result<Vec<(String, Meta)>> {
+            Ok(vec![])
+        }
+        fn mkdir(&self, _: &str) -> io::Result<()> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        fn rmdir(&self, _: &str) -> io::Result<()> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        fn rm(&self, _: &str) -> io::Result<()> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        fn rename(&self, _: &str, _: &str) -> io::Result<()> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        fn get(&self, p: &str, out: &mut dyn Write, tick: &mut dyn FnMut(u64) -> bool) -> io::Result<()> {
+            self.get_from(p, 0, out, tick)
+        }
+        fn get_from(&self, _: &str, offset: u64, out: &mut dyn Write, tick: &mut dyn FnMut(u64) -> bool) -> io::Result<()> {
+            let rest = &self.data[offset as usize..];
+            let (a, b) = rest.split_at(rest.len() / 2);
+            out.write_all(a)?;
+            tick(a.len() as u64);
+            if let Some(f) = &self.during {
+                f();
+            }
+            out.write_all(b)?;
+            tick(b.len() as u64);
+            Ok(())
+        }
+        fn put(&self, _: &str, _: &mut dyn Read, _: u64, _: &mut dyn FnMut(u64) -> bool) -> io::Result<()> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        fn home(&self) -> io::Result<String> {
+            Ok("/".into())
+        }
+        fn alive(&self) -> bool {
+            true
+        }
+    }
+
+    const REMOTE: &[u8] = b"remote bytes";
+    const KEEP: &[u8] = b"original irreplaceable bytes";
+
+    fn setup(tag: &str, during: Option<During>) -> (Site, PathBuf, Meta) {
+        let site = Site { scheme: Scheme::Sftp, user: "f014".into(), host: format!("{tag}.f014.test"), port: 22 };
+        let fake: Arc<dyn Backend> = Arc::new(Fake { data: REMOTE.to_vec(), during });
+        pool().lock().unwrap().insert((site.clone(), 0), Arc::new(Mutex::new(Some(fake))));
+        let d = std::env::temp_dir().join(format!("dirmap-f014-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        (site, d, Meta { len: REMOTE.len() as u64, modified: 1_700_000_000, ..Meta::default() })
+    }
+
+    #[test]
+    fn a_part_that_is_a_symlink_is_refused_and_its_target_kept() {
+        let (site, d, m) = setup("symlink", None);
+        let (keep, dest) = (d.join("unrelated"), d.join("download"));
+        fs::write(&keep, KEEP).unwrap();
+        std::os::unix::fs::symlink(&keep, part_name(&dest)).unwrap();
+        let r = download_file(&site, "/remote", &dest, m, &Ctl::default());
+        assert!(r.is_err(), "{r:?}");
+        assert_eq!(fs::read(&keep).unwrap(), KEEP, "UNOWNED SOURCE MUST SURVIVE");
+        assert!(fs::symlink_metadata(&dest).is_err(), "nothing is published");
+        assert!(fs::symlink_metadata(part_name(&dest)).unwrap().is_symlink(), "the link is left alone");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_part_that_is_a_hard_link_is_refused_and_the_other_name_kept() {
+        let (site, d, m) = setup("hardlink", None);
+        let (keep, dest) = (d.join("unrelated"), d.join("download"));
+        fs::write(&keep, KEEP).unwrap();
+        fs::hard_link(&keep, part_name(&dest)).unwrap();
+        let r = download_file(&site, "/remote", &dest, m, &Ctl::default());
+        assert!(r.is_err(), "{r:?}");
+        assert_eq!(fs::read(&keep).unwrap(), KEEP, "UNOWNED SOURCE MUST SURVIVE");
+        assert!(fs::symlink_metadata(&dest).is_err(), "nothing is published");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_part_swapped_while_downloading_is_not_published() {
+        let d0 = std::env::temp_dir().join(format!("dirmap-f014-swap-{}", std::process::id()));
+        let (keep, dest) = (d0.join("unrelated"), d0.join("download"));
+        let (k2, part) = (keep.clone(), part_name(&dest));
+        let swap: During = Box::new(move || {
+            fs::rename(&part, part.with_extension("moved-away")).unwrap();
+            std::os::unix::fs::symlink(&k2, &part).unwrap();
+        });
+        let (site, d, m) = setup("swap", Some(swap));
+        assert_eq!(d, d0);
+        // The stranger's file is the download's size, so a size check alone can't catch it.
+        let same_size = b"other 12 b!!";
+        assert_eq!(same_size.len(), REMOTE.len());
+        fs::write(&keep, same_size).unwrap();
+        let before = fs::metadata(&keep).unwrap().modified().unwrap();
+        let r = download_file(&site, "/remote", &dest, m, &Ctl::default());
+        assert!(r.is_err(), "{r:?}");
+        assert_eq!(fs::read(&keep).unwrap(), same_size, "UNOWNED SOURCE MUST SURVIVE");
+        assert_eq!(fs::metadata(&keep).unwrap().modified().unwrap(), before, "its modified time too");
+        assert!(fs::symlink_metadata(&dest).is_err(), "a swapped part is never put in place");
+        assert!(fs::symlink_metadata(part_name(&dest)).unwrap().is_symlink(), "the stranger's link is left alone");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn own_parts_still_download_and_continue() {
+        let (site, d, m) = setup("control", None);
+        let dest = d.join("fresh");
+        download_file(&site, "/remote", &dest, m, &Ctl::default()).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), REMOTE);
+        assert!(!part_name(&dest).exists());
+        // A part of this version of the file (same modified time) is continued, not restarted.
+        let dest = d.join("resumed");
+        let part = part_name(&dest);
+        fs::write(&part, &REMOTE[..5]).unwrap();
+        fs::OpenOptions::new().write(true).open(&part).unwrap().set_modified(m.modified_time().unwrap()).unwrap();
+        let ctl = Ctl::default();
+        download_file(&site, "/remote", &dest, m, &ctl).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), REMOTE);
+        assert!(log_of(&site.url()).iter().any(|l| l.text.contains("Continuing")));
+        assert_eq!(fs::metadata(&dest).unwrap().modified().unwrap(), m.modified_time().unwrap());
+        let _ = fs::remove_dir_all(&d);
+    }
+}
