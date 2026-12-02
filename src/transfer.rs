@@ -955,6 +955,67 @@ pub(crate) mod tests {
         fs::remove_dir_all(&d).ok();
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn undo_that_cannot_look_keeps_the_step_and_says_why() {
+        // F-017 (D-005): a folder whose metadata can't be read (here: no search permission)
+        // is not evidence that the item is gone. A move, a made item, the move before it in
+        // its chain and a bin receipt all stay on Undo, with the real error, and go back once
+        // the folder can be read again. Only NotFound means gone.
+        use std::os::unix::fs::PermissionsExt;
+        let d = tmp("denied");
+        let shut = d.join("shut");
+        fs::create_dir_all(shut.join("bin")).unwrap();
+        fs::write(shut.join("moved"), b"thirty-five bytes of original data!").unwrap();
+        fs::write(shut.join("made"), b"made").unwrap();
+        fs::write(shut.join("bin/old"), b"old").unwrap();
+        let chain = [Step::Moved { from: d.join("a"), to: d.join("b") }, Step::Moved { from: d.join("b"), to: shut.join("moved") }];
+        let made = Step::Created(shut.join("made"));
+        let binned = Step::Trashed { original: d.join("old"), receipt: Some(Receipt { in_bin: shut.join("bin/old"), info: None }) };
+        let steps: Vec<Step> = chain.iter().cloned().chain([made.clone(), binned.clone()]).collect();
+        fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::symlink_metadata(shut.join("moved")).err().map(|e| e.kind()) != Some(io::ErrorKind::PermissionDenied) {
+            fs::set_permissions(&shut, fs::Permissions::from_mode(0o755)).unwrap();
+            fs::remove_dir_all(&d).ok();
+            panic!("this test needs a folder whose items can't be looked at (not root)");
+        }
+        let u = undo_kept(&steps, None);
+        fs::set_permissions(&shut, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(u.left, steps, "{:?}", u.errors);
+        assert!(u.redo.is_empty(), "{:?}", u.redo);
+        assert_eq!(u.errors.len(), 3, "{:?}", u.errors);
+        assert!(u.errors.iter().all(|e| !e.contains("any more")), "{:?}", u.errors);
+        assert!(u.errors.iter().filter(|e| e.to_lowercase().contains("permission denied")).count() == 3, "{:?}", u.errors);
+        assert_eq!(fs::read(shut.join("moved")).unwrap(), b"thirty-five bytes of original data!");
+        assert_eq!(fs::read(shut.join("made")).unwrap(), b"made");
+        assert!(fs::symlink_metadata(d.join("a")).is_err() && fs::symlink_metadata(d.join("b")).is_err());
+        // Readable again: the chain and the bin item go back. (The made item would go to the
+        // real bin, so it isn't undone here.)
+        let rest: Vec<Step> = steps.iter().filter(|s| **s != made).cloned().collect();
+        let u = undo_kept(&rest, None);
+        assert!(u.errors.is_empty() && u.left.is_empty(), "{:?}", u.errors);
+        assert_eq!(fs::read(d.join("a")).unwrap(), b"thirty-five bytes of original data!");
+        assert!(fs::symlink_metadata(d.join("b")).is_err() && fs::symlink_metadata(shut.join("moved")).is_err());
+        assert_eq!(fs::read(d.join("old")).unwrap(), b"old");
+        fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn undo_of_what_is_really_gone_still_drops_it() {
+        // F-017 control: NotFound (and a missing bin item) are still permanent.
+        let d = tmp("reallygone");
+        let steps = [
+            Step::Moved { from: d.join("p"), to: d.join("gone") },
+            Step::Trashed { original: d.join("o"), receipt: Some(Receipt { in_bin: d.join("bin/missing"), info: None }) },
+            Step::Created(d.join("never")),
+        ];
+        let u = undo_kept(&steps, None);
+        assert_eq!(u.errors.len(), 2, "{:?}", u.errors);
+        assert!(u.left.is_empty(), "{:?}", u.left);
+        assert_eq!(u.redo, []);
+        fs::remove_dir_all(&d).ok();
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn a_drive_that_cant_rename_exclusively_is_refused_not_replaced() {
