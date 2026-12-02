@@ -279,8 +279,9 @@ pub fn why(e: &io::Error) -> String {
 }
 
 /// Whether binning or deleting `target` would take `src` with it: by name, or on this Mac through
-/// a folder reached another way (a symlinked parent). The last part of each path isn't followed:
-/// replacing a link bins the link, not what it points to.
+/// a folder reached another way (a symlinked parent, or a name in another case on a
+/// case-insensitive volume). The last part of each path isn't followed: replacing a link bins the
+/// link, not what it points to.
 fn holds(target: &Path, src: &Path) -> bool {
     if src.starts_with(target) {
         return true;
@@ -291,7 +292,25 @@ fn holds(target: &Path, src: &Path) -> bool {
     fn real(p: &Path) -> Option<PathBuf> {
         Some(p.parent()?.canonicalize().ok()?.join(p.file_name()?))
     }
-    matches!((real(src), real(target)), (Some(s), Some(t)) if s.starts_with(&t))
+    if matches!((real(src), real(target)), (Some(s), Some(t)) if s.starts_with(&t)) {
+        return true;
+    }
+    // Names can differ only in case and still be one folder, so compare the folders themselves:
+    // is the target folder the source, or one of the folders the source really sits in?
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let id = |p: &Path| fs::symlink_metadata(p).ok().map(|m| (m.is_dir(), m.dev(), m.ino()));
+        if let Some(t @ (true, _, _)) = id(target) {
+            if id(src) == Some(t) {
+                return true;
+            }
+            if let Some(parent) = src.parent().and_then(|p| p.canonicalize().ok()) {
+                return parent.ancestors().any(|a| id(a) == Some(t));
+            }
+        }
+    }
+    false
 }
 
 /// Put one item into `dest_dir`. Returns where it ended up.
@@ -835,6 +854,37 @@ mod tests {
         assert!(holds(&d.join("a/x"), &d.join("c/alias/x/inner")));
         assert!(!holds(&d.join("a/y"), &d.join("c/alias/x/inner")));
         fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn replace_never_takes_away_the_source_spelled_another_case() {
+        // F-004 by case alone: on a case-insensitive volume (the Mac default), a/x/X is a/x/x, so
+        // placing it into a clashes with a/X, which is a/x and holds the source. No name or
+        // resolved parent starts with the other, so only the folders' identities show it.
+        for copy in [true, false] {
+            let d = tmp(if copy { "replace-case-copy" } else { "replace-case-move" });
+            let (a, holder) = (d.join("a"), d.join("a/x"));
+            fs::create_dir_all(holder.join("X")).unwrap();
+            fs::write(holder.join("X/payload.txt"), "source").unwrap();
+            fs::write(holder.join("old.txt"), "target").unwrap();
+            if !d.join("A/X").exists() {
+                fs::remove_dir_all(&d).ok();
+                return; // a case-sensitive volume: a/X is a different, absent folder
+            }
+            let src = holder.join("X");
+            let mut asked = 0;
+            let out = transfer(&[src.clone()], &a, copy, &mut |c| {
+                asked += 1;
+                assert_eq!(c.dest, a.join("X"));
+                Choice::Replace
+            });
+            assert_eq!(asked, 1);
+            assert_eq!(out.errors, ["Can't replace X with something inside it."], "{out:?}");
+            assert!(out.made.is_empty() && out.steps.is_empty() && out.touched.is_empty(), "{out:?}");
+            assert_eq!(fs::read_to_string(src.join("payload.txt")).unwrap(), "source");
+            assert_eq!(fs::read_to_string(holder.join("old.txt")).unwrap(), "target");
+            fs::remove_dir_all(&d).ok();
+        }
     }
 
     #[test]
