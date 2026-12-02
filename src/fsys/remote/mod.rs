@@ -1079,7 +1079,8 @@ pub fn copy_tree(src: &Path, dest: &Path, ctl: &Ctl) -> io::Result<()> {
 /// taken. Each file and folder the copy made is noted with its identity, and a failed copy
 /// removes only those, last first, each only while its name still holds that same item, and
 /// folders only when empty: anything something else put inside them stays, with the folders
-/// that hold it. (A swap between that check and the removal by name isn't covered.)
+/// that hold it. (A swap between that check and the removal by name isn't covered.) A folder
+/// whose identity couldn't be taken safely (see `make_dir`) is left, and the error says so.
 pub fn download_new(src: &Path, to: &Path, ctl: &Ctl) -> io::Result<()> {
     if !ctl.go_on() {
         return Err(stopped());
@@ -1089,16 +1090,94 @@ pub fn download_new(src: &Path, to: &Path, ctl: &Ctl) -> io::Result<()> {
     if !m.is_dir || m.is_link {
         return download_file(&site, &p, to, m, ctl);
     }
-    let mut made = Vec::new();
+    let mut made = Made::default();
     let r = download_tree(&site, &p, to, m, ctl, &mut made);
-    if r.is_err() {
-        for (path, id, dir) in made.iter().rev() {
-            if fs::symlink_metadata(path).is_ok_and(|now| ident(&now) == Some(*id)) {
-                let _ = if *dir { fs::remove_dir(path) } else { fs::remove_file(path) };
+    let Err(e) = r else { return r };
+    for (path, id, dir) in made.items.iter().rev() {
+        if fs::symlink_metadata(path).is_ok_and(|now| ident(&now) == Some(*id)) {
+            let _ = if *dir { fs::remove_dir(path) } else { fs::remove_file(path) };
+        }
+    }
+    if made.unproven.is_empty() {
+        return Err(e);
+    }
+    let list = made.unproven.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ");
+    Err(io::Error::new(
+        e.kind(),
+        format!("{e}. The folders it made ({list}) were left in place: this drive can't show they are still the ones Filescape made"),
+    ))
+}
+
+/// What a folder download made: each item with its identity (path, identity, whether it's a
+/// folder), and the folders it made whose identity couldn't be taken safely.
+#[derive(Default)]
+struct Made {
+    items: Vec<(PathBuf, Ident, bool)>,
+    unproven: Vec<PathBuf>,
+}
+
+/// A hidden name next to `to`, for a folder before it's put at `to`: one no other program
+/// would think to use (process, time and a count), so what's found there just after it's made
+/// is the folder made.
+#[cfg(target_os = "macos")]
+fn private_name(to: &Path) -> PathBuf {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let name = to.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "folder".into());
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let n = N.fetch_add(1, Ordering::Relaxed);
+    to.with_file_name(format!(".{name}.dirmap-dir-{}-{t:x}-{n}", std::process::id()))
+}
+
+/// Make the folder `to`, only if the name is free (P-012), and say what it is, if that can be
+/// known safely. Making a folder doesn't give back a handle to it, so looking at `to` after
+/// making it could find another program's folder that took the name just then (F-008). So it's
+/// made under a private name (`private_name`), looked at there, and renamed to `to` with a
+/// rename that refuses a taken name; then `to` must still be that folder.
+///
+/// Where that rename isn't available (exFAT, FAT; or not macOS) the folder is made at `to`
+/// directly and `None` says nothing is known about it, so it's never removed as the download's.
+fn make_dir(to: &Path) -> io::Result<Option<Ident>> {
+    #[cfg(target_os = "macos")]
+    {
+        let tmp = private_name(to);
+        fs::create_dir(&tmp)?;
+        let Some(id) = fs::symlink_metadata(&tmp).ok().as_ref().and_then(ident) else {
+            let _ = fs::remove_dir(&tmp);
+            return Err(io::Error::other(format!("couldn't look at the folder just made at {}", tmp.display())));
+        };
+        let tidy = || {
+            if fs::symlink_metadata(&tmp).is_ok_and(|now| ident(&now) == Some(id)) {
+                let _ = fs::remove_dir(&tmp);
+            }
+        };
+        match crate::transfer::rename_no_replace(&tmp, to) {
+            Ok(()) => {
+                #[cfg(test)]
+                made_hook::run(to);
+                if fs::symlink_metadata(to).is_ok_and(|now| ident(&now) == Some(id)) {
+                    return Ok(Some(id));
+                }
+                Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!("{} was replaced by something else just after Filescape made it, so it was left alone and the download stopped", to.display()),
+                ))
+            }
+            Err(e) if e.kind() == io::ErrorKind::Unsupported => {
+                tidy();
+                fs::create_dir(to)?;
+                Ok(None)
+            }
+            Err(e) => {
+                tidy();
+                Err(e)
             }
         }
     }
-    r
+    #[cfg(not(target_os = "macos"))]
+    {
+        fs::create_dir(to)?;
+        Ok(None)
+    }
 }
 
 /// What a file or folder was when this copy made it: device and inode (Unix only; elsewhere
@@ -1118,23 +1197,20 @@ fn ident(m: &fs::Metadata) -> Option<Ident> {
     }
 }
 
-/// `download_new` for a folder and what's in it, noting in `made` each item it made itself
-/// (path, identity, whether it's a folder).
-fn download_tree(site: &Site, p: &str, to: &Path, m: Meta, ctl: &Ctl, made: &mut Vec<(PathBuf, Ident, bool)>) -> io::Result<()> {
+/// `download_new` for a folder and what's in it, noting in `made` each item it made itself.
+fn download_tree(site: &Site, p: &str, to: &Path, m: Meta, ctl: &Ctl, made: &mut Made) -> io::Result<()> {
     if !ctl.go_on() {
         return Err(stopped());
     }
     if !m.is_dir || m.is_link {
         if let Some(id) = download_to(site, p, to, m, ctl, false, false)? {
-            made.push((to.to_path_buf(), id, false));
+            made.items.push((to.to_path_buf(), id, false));
         }
         return Ok(());
     }
-    fs::create_dir(to)?;
-    #[cfg(test)]
-    made_hook::run(to);
-    if let Some(id) = fs::symlink_metadata(to).ok().as_ref().and_then(ident) {
-        made.push((to.to_path_buf(), id, true));
+    match make_dir(to)? {
+        Some(id) => made.items.push((to.to_path_buf(), id, true)),
+        None => made.unproven.push(to.to_path_buf()),
     }
     for (n, _) in listed_fresh(site, p)? {
         if n != "." && n != ".." {
