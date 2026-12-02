@@ -19,6 +19,8 @@ use crate::treemap::{self, Cushion};
 use crate::treemap::Tile;
 use custom::{CustomUi, FilterJob, SeqState, Shown};
 mod menus;
+#[cfg(test)]
+mod review_harness;
 
 use eframe::egui::{
     self, ecolor::Hsva, pos2, vec2, Align2, Color32, FontId, Rect, Sense, Stroke,
