@@ -1075,10 +1075,11 @@ pub fn copy_tree(src: &Path, dest: &Path, ctl: &Ctl) -> io::Result<()> {
 
 /// Copy a server file or folder to `to` here, a name that was free when looked at (P-012). A file
 /// is put there only if nothing has taken the name meanwhile, and a failed one leaves nothing
-/// there, so there's nothing to tidy. A folder is made first, which fails if the name is taken;
-/// a failed copy removes it again only while it is still that same folder. (Items something
-/// else puts in it during the copy go with it, and a swap between that check and the removal
-/// isn't covered.)
+/// there. A folder (and each one inside it) is made with a call that fails if the name is
+/// taken. Each file and folder the copy made is noted with its identity, and a failed copy
+/// removes only those, last first, each only while its name still holds that same item, and
+/// folders only when empty: anything something else put inside them stays, with the folders
+/// that hold it. (A swap between that check and the removal by name isn't covered.)
 pub fn download_new(src: &Path, to: &Path, ctl: &Ctl) -> io::Result<()> {
     if !ctl.go_on() {
         return Err(stopped());
@@ -1088,20 +1089,59 @@ pub fn download_new(src: &Path, to: &Path, ctl: &Ctl) -> io::Result<()> {
     if !m.is_dir || m.is_link {
         return download_file(&site, &p, to, m, ctl);
     }
-    fs::create_dir(to)?;
-    let made = fs::symlink_metadata(to)?;
-    let r = listed_fresh(&site, &p).and_then(|items| {
-        for (n, _) in items {
-            if n != "." && n != ".." {
-                copy_tree(&path_of(&site, &join(&p, &n)), &to.join(local_name(&n)?), ctl)?;
+    let mut made = Vec::new();
+    let r = download_tree(&site, &p, to, m, ctl, &mut made);
+    if r.is_err() {
+        for (path, id, dir) in made.iter().rev() {
+            if fs::symlink_metadata(path).is_ok_and(|now| ident(&now) == Some(*id)) {
+                let _ = if *dir { fs::remove_dir(path) } else { fs::remove_file(path) };
             }
         }
-        Ok(())
-    });
-    if r.is_err() && fs::symlink_metadata(to).is_ok_and(|now| same_entry(&now, &made)) {
-        let _ = crate::actions::delete(to);
     }
     r
+}
+
+/// What a file or folder was when this copy made it: device and inode (Unix only; elsewhere
+/// nothing is known, so nothing is ever removed as this copy's).
+type Ident = (u64, u64);
+
+fn ident(m: &fs::Metadata) -> Option<Ident> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some((m.dev(), m.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = m;
+        None
+    }
+}
+
+/// `download_new` for a folder and what's in it, noting in `made` each item it made itself
+/// (path, identity, whether it's a folder).
+fn download_tree(site: &Site, p: &str, to: &Path, m: Meta, ctl: &Ctl, made: &mut Vec<(PathBuf, Ident, bool)>) -> io::Result<()> {
+    if !ctl.go_on() {
+        return Err(stopped());
+    }
+    if !m.is_dir || m.is_link {
+        if let Some(id) = download_to(site, p, to, m, ctl, false, false)? {
+            made.push((to.to_path_buf(), id, false));
+        }
+        return Ok(());
+    }
+    fs::create_dir(to)?;
+    if let Some(id) = fs::symlink_metadata(to).ok().as_ref().and_then(ident) {
+        made.push((to.to_path_buf(), id, true));
+    }
+    for (n, _) in listed_fresh(site, p)? {
+        if n != "." && n != ".." {
+            let q = join(p, &n);
+            let m = with(site, |c| c.stat(&q))?;
+            download_tree(site, &q, &to.join(local_name(&n)?), m, ctl, made)?;
+        }
+    }
+    Ok(())
 }
 
 /// Two looks at a name found the same file system entry.
@@ -1393,16 +1433,19 @@ fn discard_part(part: &Path, f: &fs::File) {
 /// It's put in place only if nothing is at `dest` by then (P-012): something that appeared there
 /// while it downloaded is left alone and the download fails with `AlreadyExists`.
 fn download_file(site: &Site, p: &str, dest: &Path, m: Meta, ctl: &Ctl) -> io::Result<()> {
-    download_to(site, p, dest, m, ctl, false)
+    download_to(site, p, dest, m, ctl, false, true).map(|_| ())
 }
 
 /// `download_file` into Filescape's own private temporary folder (a preview's copy, a copy to
 /// edit), where a copy left from before is replaced.
 fn download_replacing(site: &Site, p: &str, dest: &Path, m: Meta, ctl: &Ctl) -> io::Result<()> {
-    download_to(site, p, dest, m, ctl, true)
+    download_to(site, p, dest, m, ctl, true, true).map(|_| ())
 }
 
-fn download_to(site: &Site, p: &str, dest: &Path, m: Meta, ctl: &Ctl, replace: bool) -> io::Result<()> {
+/// Returns the identity of the file it put at `dest` (where known). `resume`: a failed download
+/// leaves its labelled part to be continued later. Inside a folder download it doesn't, since
+/// that folder is always made afresh and its part could never be continued.
+fn download_to(site: &Site, p: &str, dest: &Path, m: Meta, ctl: &Ctl, replace: bool, resume: bool) -> io::Result<Option<Ident>> {
     use std::io::{Seek, SeekFrom};
     set_current(ctl, p.rsplit('/').next().unwrap_or(p));
     let part = part_name(dest);
@@ -1478,7 +1521,7 @@ fn download_to(site: &Site, p: &str, dest: &Path, m: Meta, ctl: &Ctl, replace: b
                     continue;
                 }
                 // A part without the label couldn't be continued later, so it isn't left behind.
-                if !kept {
+                if !kept || !resume {
                     discard_part(&part, &f);
                 }
                 return Err(e);
@@ -1499,13 +1542,27 @@ fn download_to(site: &Site, p: &str, dest: &Path, m: Meta, ctl: &Ctl, replace: b
     // Only this download's own part is put in place, never whatever took its name meanwhile.
     still_ours(&part, &f)?;
     if replace {
-        return fs::rename(&part, dest);
+        fs::rename(&part, dest)?;
+        return Ok(f.metadata().ok().as_ref().and_then(ident));
     }
-    let r = publish_new(&part, &f, dest);
-    // Left at the part's name only if the drive needed a copy, or it couldn't be put in place;
-    // removed only while it's still this download's own.
-    discard_part(&part, &f);
-    r
+    match publish_new(&part, &f, dest) {
+        // The only complete copy of the download: kept, and the error says where (F-020).
+        Err(Publish::KeepPart(e)) => Err(e),
+        r => {
+            // Left at the part's name only if the drive needed a copy, or it couldn't be put
+            // in place; removed only while it's still this download's own.
+            discard_part(&part, &f);
+            r.map_err(|e| match e {
+                Publish::Failed(e) | Publish::KeepPart(e) => e,
+            })
+        }
+    }
+}
+
+/// Why `publish_new` didn't put the download in place, and whether its part must be kept.
+enum Publish {
+    Failed(io::Error),
+    KeepPart(io::Error),
 }
 
 /// Something appeared where a download was going while it downloaded.
@@ -1517,27 +1574,56 @@ fn appeared(dest: &Path) -> io::Error {
 }
 
 /// Put a complete part `f` (at `part`) at `dest`, never over anything (P-012). The rename itself
-/// refuses a taken name; then what arrived at `dest` is checked to be `f`, since a stranger could
-/// have taken the part's name after the last check: if so it's put back, never over anything.
+/// refuses a taken name; then what arrived at `dest` is checked to be `f`. A stranger could have
+/// taken the part's name after the last check, and then it's the stranger that was renamed to
+/// `dest`. It's left there and the error says so: moving it back by name could move yet
+/// another item that has taken `dest` or the part's name since. Nothing is deleted or
+/// overwritten either way.
+///
 /// A drive that can't rename exclusively (exFAT, FAT) gets a new file made only if the name is
-/// free, with `f`'s bytes, and the part is then removed by the caller.
-fn publish_new(part: &Path, f: &fs::File, dest: &Path) -> io::Result<()> {
+/// free, with `f`'s bytes. It counts as done only if, once written, `dest` is still that new
+/// file; otherwise the part is kept, as the only complete copy (F-020).
+fn publish_new(part: &Path, f: &fs::File, dest: &Path) -> Result<Option<Ident>, Publish> {
+    let mine = f.metadata().ok();
     match crate::transfer::rename_no_replace(part, dest) {
         Ok(()) => {
-            if fs::symlink_metadata(dest).is_ok_and(|now| f.metadata().is_ok_and(|mine| same_entry(&now, &mine))) {
-                return Ok(());
+            if fs::symlink_metadata(dest).is_ok_and(|now| mine.as_ref().is_some_and(|m| same_entry(&now, m))) {
+                return Ok(mine.as_ref().and_then(ident));
             }
-            let _ = crate::transfer::rename_no_replace(dest, part);
-            Err(not_ours(part))
+            Err(Publish::Failed(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!(
+                    "{} was replaced by something else just before the download was put in place, so that item is now at {}. Nothing was deleted or overwritten; the download wasn't put there",
+                    part.display(),
+                    dest.display()
+                ),
+            )))
         }
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(appeared(dest)),
-        Err(e) if e.kind() == io::ErrorKind::Unsupported => copy_new(f, dest),
-        Err(e) => Err(e),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(Publish::Failed(appeared(dest))),
+        Err(e) if e.kind() == io::ErrorKind::Unsupported => copy_new(f, dest, part),
+        Err(e) => Err(Publish::Failed(e)),
     }
 }
 
-/// `f`'s bytes into a new file at `dest`, made only if nothing is there.
-fn copy_new(f: &fs::File, dest: &Path) -> io::Result<()> {
+/// `f`'s bytes into a new file at `dest`, made only if nothing is there, and done only if `dest`
+/// is still that file once written (F-020). If not, what's there is left alone, and the part
+/// (`f`, at `part`) must be kept.
+fn copy_new(f: &fs::File, dest: &Path, part: &Path) -> Result<Option<Ident>, Publish> {
+    copy_new_into(f, dest).map_err(Publish::Failed)?.map_err(|_| {
+        Publish::KeepPart(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!(
+                "{} was changed by something else while the download was being copied there, so it was left alone. The downloaded copy is kept at {}",
+                dest.display(),
+                part.display()
+            ),
+        ))
+    })
+}
+
+/// `copy_new`'s copy: the outer error is a failed copy (nothing of it left); the inner one
+/// means it was written but `dest` no longer holds it.
+fn copy_new_into(f: &fs::File, dest: &Path) -> io::Result<Result<Option<Ident>, ()>> {
     use std::io::{Seek, SeekFrom};
     let mut o = fs::OpenOptions::new();
     o.write(true).create_new(true);
@@ -1561,7 +1647,14 @@ fn copy_new(f: &fs::File, dest: &Path) -> io::Result<()> {
     if let Ok(t) = f.metadata().and_then(|d| d.modified()) {
         let _ = out.set_modified(t);
     }
-    Ok(())
+    // The bytes went into the file opened here; another program could have unlinked or
+    // renamed it meanwhile and put its own at `dest`. A Move deletes its source after this,
+    // so it counts only if `dest` holds this file, complete, now.
+    let complete = out.metadata().is_ok_and(|o| f.metadata().is_ok_and(|i| o.len() == i.len()));
+    if !complete || still_ours(dest, &out).is_err() {
+        return Ok(Err(()));
+    }
+    Ok(Ok(out.metadata().ok().as_ref().and_then(ident)))
 }
 
 /// Tests run something once `copy_new` has written its file and before it's checked, as if
