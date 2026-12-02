@@ -461,13 +461,48 @@ fn place(src: &Path, dest_dir: &Path, copy: bool, ask: &mut dyn FnMut(&Clash) ->
     }
 }
 
+/// Copy to a path that was free when looked at, taking the path first so that something put
+/// there since (by another job, say) is never overwritten, nor deleted as if half-made by this
+/// copy. A stopped or failed copy removes only what it made itself.
+fn copy_owned(src: &Path, to: &Path, ctl: &Ctl) -> io::Result<()> {
+    if !ctl.go_on() {
+        return Err(Ctl::stopped());
+    }
+    if remote::is_remote(src) || remote::is_remote(to) || archive::inside(src) {
+        // Servers and archives can't be claimed this way here; as before.
+        return copy_tree(src, to, ctl).inspect_err(|_| {
+            let _ = actions::delete(to);
+        });
+    }
+    let md = fs::symlink_metadata(src)?;
+    let r = if md.is_dir() && !md.file_type().is_symlink() {
+        // Fails if anything is there now: nothing of this copy's to tidy.
+        fs::create_dir(to)?;
+        fs::read_dir(src).and_then(|rd| {
+            for e in rd {
+                let e = e?;
+                copy_tree(&e.path(), &to.join(e.file_name()), ctl)?;
+            }
+            Ok(())
+        })
+    } else if md.is_file() {
+        fs::OpenOptions::new().write(true).create_new(true).open(to)?;
+        copy_tree(src, to, ctl)
+    } else {
+        // A link or the like is made in one step, and fails if the name is taken.
+        return copy_tree(src, to, ctl);
+    };
+    if r.is_err() {
+        let _ = actions::delete(to);
+    }
+    r
+}
+
 /// Copy or move to a path that's free.
 fn put(src: &Path, to: &Path, copy: bool, out: &mut Outcome, ctl: &Ctl) -> Option<PathBuf> {
     let name = src.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let r = if copy {
-        copy_tree(src, to, ctl).map_err(|e| {
-            // A stopped copy leaves nothing half-made behind.
-            let _ = actions::delete(to);
+        copy_owned(src, to, ctl).map_err(|e| {
             if e.kind() == io::ErrorKind::Interrupted { String::new() } else { format!("Couldn't copy {name}: {}", why(&e)) }
         })
     } else {
@@ -516,8 +551,7 @@ fn move_with(from: &Path, to: &Path, ctl: &Ctl) -> Result<(), String> {
         Ok(()) => Ok(()),
         Err(e) if actions::is_cross_device(&e) => {
             ctl.bytes_total.fetch_add(bytes_in(from, ctl), Ordering::Relaxed);
-            if let Err(e) = copy_tree(from, to, ctl) {
-                let _ = actions::delete(to);
+            if let Err(e) = copy_owned(from, to, ctl) {
                 return Err(if e.kind() == io::ErrorKind::Interrupted { String::new() } else { format!("Couldn't move {name}: {}", why(&e)) });
             }
             actions::delete(from).map_err(|e| format!("Moved {name}, but couldn't remove the original: {}", why(&e)))
@@ -737,6 +771,61 @@ mod tests {
         let ctl = Ctl::default();
         ctl.stop.store(true, Ordering::Relaxed);
         assert!(copy_tree(&src, &stopped_dir.join("x"), &ctl).is_err());
+        fs::remove_dir_all(&d).ok();
+    }
+
+    /// F-008: something put at the target after it was seen free (by another job) is neither
+    /// overwritten nor deleted by a copy that fails or is stopped there.
+    #[test]
+    fn a_copy_leaves_what_appeared_at_its_target_alone() {
+        let d = tmp("owned");
+        fs::create_dir_all(d.join("src/sub")).unwrap();
+        fs::write(d.join("src/sub/a.txt"), "mine").unwrap();
+        fs::write(d.join("f.txt"), "mine").unwrap();
+        let theirs = |t: &Path| {
+            fs::create_dir_all(t).unwrap();
+            fs::write(t.join("theirs.txt"), "unique unrelated bytes").unwrap();
+        };
+        // A folder: the other job's folder and bytes survive; no step to undo.
+        let t = d.join("t1");
+        theirs(&t);
+        let mut out = Outcome::default();
+        assert_eq!(put(&d.join("src"), &t, true, &mut out, &Ctl::default()), None);
+        assert_eq!(fs::read(t.join("theirs.txt")).unwrap(), b"unique unrelated bytes");
+        assert!(out.steps.is_empty() && out.errors.len() == 1 && !out.stopped, "{out:?}");
+        // Stopped before starting: the same.
+        let t = d.join("t2");
+        theirs(&t);
+        let ctl = Ctl::default();
+        ctl.stop.store(true, Ordering::Relaxed);
+        let mut out = Outcome::default();
+        assert_eq!(put(&d.join("src"), &t, true, &mut out, &ctl), None);
+        assert_eq!(fs::read(t.join("theirs.txt")).unwrap(), b"unique unrelated bytes");
+        assert!(out.steps.is_empty() && out.stopped, "{out:?}");
+        // A file is not written over, and no Created step would let Undo delete theirs.
+        let t = d.join("t3.txt");
+        fs::write(&t, "their file").unwrap();
+        let mut out = Outcome::default();
+        assert_eq!(put(&d.join("f.txt"), &t, true, &mut out, &Ctl::default()), None);
+        assert_eq!(fs::read(&t).unwrap(), b"their file");
+        assert!(out.steps.is_empty() && out.errors.len() == 1, "{out:?}");
+        // Free targets still copy, and a stopped copy still tidies what it made.
+        let mut out = Outcome::default();
+        assert!(put(&d.join("src"), &d.join("free"), true, &mut out, &Ctl::default()).is_some());
+        assert_eq!(fs::read(d.join("free/sub/a.txt")).unwrap(), b"mine");
+        let ctl = Ctl::default();
+        ctl.paused.store(true, Ordering::Relaxed);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(Duration::from_millis(200));
+                ctl.stop.store(true, Ordering::Relaxed);
+            });
+            let mut out = Outcome::default();
+            // Paused before it starts, then stopped: nothing was made, nothing is left.
+            assert_eq!(put(&d.join("src"), &d.join("free2"), true, &mut out, &ctl), None);
+            assert!(out.stopped, "{out:?}");
+        });
+        assert!(fs::symlink_metadata(d.join("free2")).is_err());
         fs::remove_dir_all(&d).ok();
     }
 
