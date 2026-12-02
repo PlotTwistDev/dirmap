@@ -43,8 +43,9 @@ pub(super) enum Content {
         play: PathBuf,
         /// Tags, format and cover, from the file.
         info: crate::soundinfo::SoundInfo,
-        /// The waveform, if the system could decode it.
-        peaks: Option<Arc<[f32]>>,
+        /// The waveform, read on its own thread so the rest shows at once: unset while it's
+        /// read, then `None` if the sound couldn't be decoded.
+        peaks: Arc<std::sync::OnceLock<Option<Arc<[f32]>>>>,
         cover: Option<egui::TextureHandle>,
     },
     Text {
@@ -77,6 +78,9 @@ pub(super) enum Content {
     Data(Arc<crate::numbers::Data>),
     /// An Xcode asset catalog: its images, icons and colours as a grid.
     Gallery(Arc<crate::texture::Catalog>),
+    /// A font: its specimen, drawn at the pane's own size in screen pixels so it's sharp, again
+    /// once the pane has stopped changing size (`want`: the size and when it was first asked).
+    Font { font: Arc<crate::fontview::Font>, facts: Vec<(&'static str, String)>, tex: Option<egui::TextureHandle>, drawn: [u32; 2], want: Option<([u32; 2], f64)> },
     Binary,
     /// A file no reader claims: its first bytes, and the readable text found in them.
     Hex(Arc<HexDump>),
@@ -99,6 +103,7 @@ impl Content {
             Content::Tree { tree, .. } => &tree.facts,
             Content::Data(d) => &d.facts,
             Content::Gallery(c) => &c.facts,
+            Content::Font { facts, .. } => facts,
             _ => &[],
         }
     }
@@ -759,20 +764,14 @@ fn load(path: &Path, kind: Kind, size: u64) -> Content {
             }
             Err(e) => Content::Error(e),
         },
-        Kind::Font => match crate::fontview::specimen(path, 800) {
-            Ok(s) => Content::Image {
-                look: None,
-                pixels: Some(egui::ColorImage::from_rgba_unmultiplied([s.width as usize, s.height as usize], &s.rgba)),
-                tex: None,
-                size: [s.width, s.height],
-                info: s.about.line(),
-                poster: true,
-                source: None,
-                facts: match s.about.packed {
-                    Some((kind, packed)) => vec![("Web font", format!("{kind}, packed to {} ({}% of the font's {})", crate::scan::human(packed as u64), (packed * 100).checked_div(s.about.unpacked).unwrap_or(0), crate::scan::human(s.about.unpacked as u64)))],
-                    None => Vec::new(),
-                },
-            },
+        Kind::Font => match crate::fontview::read(path) {
+            Ok(f) => {
+                let mut facts = vec![("Font", f.about.line())];
+                if let Some((kind, packed)) = f.about.packed {
+                    facts.push(("Web font", format!("{kind}, packed to {} ({}% of the font's {})", crate::scan::human(packed as u64), (packed * 100).checked_div(f.about.unpacked).unwrap_or(0), crate::scan::human(f.about.unpacked as u64))));
+                }
+                Content::Font { font: Arc::new(f), facts, tex: None, drawn: [0, 0], want: None }
+            }
             Err(e) => Content::Error(e),
         },
         Kind::Drawing => match crate::svg::render(path, SHOW_MAX.min(1600)) {
@@ -798,7 +797,17 @@ fn load(path: &Path, kind: Kind, size: u64) -> Content {
         Kind::Media(crate::media::Media::Audio) => Content::Sound {
             play: path.to_path_buf(),
             info: crate::soundinfo::read(path),
-            peaks: crate::wave::peaks(path, WAVE_BARS).ok().map(Into::into),
+            peaks: {
+                let slot: Arc<std::sync::OnceLock<Option<Arc<[f32]>>>> = Default::default();
+                let (p, fill) = (path.to_path_buf(), slot.clone());
+                let spawned = std::thread::Builder::new().name("filescape-waveform".into()).spawn(move || {
+                    let _ = fill.set(crate::wave::peaks(&p, WAVE_BARS).ok().map(Into::into));
+                });
+                if spawned.is_err() {
+                    let _ = slot.set(crate::wave::peaks(path, WAVE_BARS).ok().map(Into::into));
+                }
+                slot
+            },
             cover: None,
         },
         // Every page, drawn here; the system's picture of the first page when it can't be.
@@ -1845,11 +1854,6 @@ impl App {
                 ui.label(info);
                 ui.end_row();
             }
-            if kind_of(&e.name) == Kind::Font && let Some(Content::Image { info, .. }) = self.files.look.cache.iter().find(|c| c.0 == path).map(|c| &c.2) {
-                ui.weak("Font");
-                ui.add(egui::Label::new(info.as_str()).wrap());
-                ui.end_row();
-            }
             if let Some(facts) = self.files.look.cache.iter().find(|c| c.0 == path).map(|c| c.2.facts()) {
                 for (k, v) in facts {
                     ui.weak(*k);
@@ -2302,13 +2306,43 @@ impl App {
                 }
                 text_view(ui, path, &text, truncated, size, colours.as_deref());
             }
+            Content::Font { font, tex, drawn, want, .. } => {
+                let (r, _) = ui.allocate_exact_size(size, Sense::hover());
+                let ppp = ctx.pixels_per_point();
+                let target = [(r.width() * ppp).round().max(1.0) as u32, (r.height() * ppp).round().max(1.0) as u32];
+                let now = ui.input(|i| i.time);
+                // Drawn straight away the first time; while the pane is being resized the last
+                // picture stays (at its own size, so still sharp) until the size settles.
+                let redraw = match (&tex, *want) {
+                    (None, _) => true,
+                    _ if *drawn == target => false,
+                    (_, Some((w, since))) if w == target => now - since >= 0.12,
+                    _ => {
+                        *want = Some((target, now));
+                        false
+                    }
+                };
+                if redraw {
+                    let img = font.draw(target[0], target[1], ppp);
+                    *tex = Some(ctx.load_texture(format!("font:{}", path.display()), img, egui::TextureOptions::LINEAR));
+                    *drawn = target;
+                    *want = None;
+                } else if *drawn != target {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(130));
+                }
+                if let Some(t) = tex {
+                    let shown = Rect::from_min_size(r.min, vec2(drawn[0] as f32, drawn[1] as f32) / ppp);
+                    ui.painter().with_clip_rect(r.intersect(ui.clip_rect())).image(t.id(), shown, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), ui.visuals().strong_text_color());
+                }
+            }
             Content::Sound { play, info, peaks, cover } => {
                 if cover.is_none() && let Some((w, h, rgba)) = info.cover.take() {
                     *cover = Some(ctx.load_texture(format!("cover:{}", path.display()), egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba), egui::TextureOptions::LINEAR));
                 }
                 let snd = super::soundview::Sound {
                     play: play.clone(),
-                    peaks: peaks.clone(),
+                    peaks: peaks.get().cloned().flatten(),
+                    reading: peaks.get().is_none(),
                     cover: cover.clone(),
                     secs: info.secs,
                     summary: info.summary.clone(),

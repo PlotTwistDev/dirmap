@@ -25,6 +25,13 @@ Not released yet.
   CSV, following a format, remembering long text) scored by rules, to compare builds of a model.
   Speed results now also record the model's size on disk, load time and Filescape's memory use.
 
+### Sharper font previews
+
+- A font's specimen in the preview pane and Quick Look now fills the space it has and is drawn at
+  your screen's own resolution, so it's sharp on Retina and other high-density displays. It's
+  drawn in the theme's text colour, and a short pane shows fewer lines in larger type rather than
+  shrinking them all. Font pictures on large map tiles are sharper too.
+
 ### Drag and drop
 
 - Dragging files shows a card by the pointer: thumbnails or icons of up to three of the items in

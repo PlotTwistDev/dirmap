@@ -33,7 +33,7 @@ A trackpad works too: two-finger scrolling acts as the wheel, and pinching zooms
 | **Click a place or drive in the sidebar** | Go there. Right-click for Open in New Tab, Open in Other Pane, Add to Favourites, Copy Path and Analyse. |
 | **Back / forward mouse buttons** | Back and Forward. |
 | **Drag the sidebar's right edge** | Make the sidebar wider or narrower. |
-| **Drag a tab** | Move it along the tab strip. Right-click a tab for New Tab, Close Tab and Close Other Tabs. |
+| **Drag a tab** | Move it along the tab strip, or drop it on Favourites to bookmark its folder. Right-click a tab for New Tab, Close Tab and Close Other Tabs. |
 | **Drag a divider between column headings** | Resize the column to its right. Double-click the divider to reset it. |
 
 ### Sequence player

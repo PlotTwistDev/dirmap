@@ -560,7 +560,7 @@ fn picture(job: &Job, config: Config, kind: Kind, name: &str) -> Option<Decoded>
             let (w, h) = (max, (max * 2 / 3).max(1));
             Decoded::Image(egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &song.roll(w, h)))
         }),
-        Kind::Font => crate::fontview::specimen(&local, max.min(512)).ok().map(|s| Decoded::Image(egui::ColorImage::from_rgba_unmultiplied([s.width as usize, s.height as usize], &s.rgba))),
+        Kind::Font => crate::fontview::specimen(&local, max).ok().map(|s| Decoded::Image(egui::ColorImage::from_rgba_unmultiplied([s.width as usize, s.height as usize], &s.rgba))),
         Kind::Drawing => crate::svg::render(&local, max).ok().map(|d| Decoded::Image(egui::ColorImage::from_rgba_unmultiplied([d.width as usize, d.height as usize], &d.rgba))),
         // The picture Office and LibreOffice save of the first page or slide.
         Kind::Doc => if name.to_ascii_lowercase().ends_with(".epub") { crate::epub::cover(&local) } else { crate::officedoc::saved_thumbnail(&local) }.map(|img| {
@@ -629,7 +629,7 @@ fn snippet(path: &Path, kind: TextKind) -> Option<String> {
             let k = crate::officedoc::kind_of(&path.file_name()?.to_string_lossy())?;
             crate::officedoc::plain_text(&crate::officedoc::read(path, k).ok()?)
         }
-        TextKind::Database => crate::sheets::snippet(&crate::tables::read_sqlite(path, 40, 12, false).ok()?),
+        TextKind::Database => return table_snippet(&crate::tables::read_sqlite(path, 40, 12, false).ok()?),
         TextKind::Book => crate::officedoc::plain_text(&crate::epub::open(path, 40).ok()?.blocks),
         TextKind::Mail => crate::mailview::snippet(path)?,
         TextKind::Project => crate::officedoc::plain_text(&crate::daw::read(path).ok()?.0),
@@ -642,6 +642,26 @@ fn snippet(path: &Path, kind: TextKind) -> Option<String> {
     }
     let out = out.trim_end().to_string();
     (!out.trim().is_empty()).then_some(out)
+}
+
+/// Starts the text of a database tile: what follows is a table (see `table_snippet`).
+pub(super) const TABLE: char = '\u{E000}';
+/// Between the cells of a row in a table snippet.
+pub(super) const CELL: char = '\u{E001}';
+
+/// A database's largest table for its tile, drawn as a table rather than as text: a first line of
+/// `TABLE`, the table's name, its rows and the tables in the file (split by `CELL`), then the
+/// column names and rows, cells split by `CELL`.
+fn table_snippet(book: &crate::sheets::Book) -> Option<String> {
+    let s = book.sheets.first()?;
+    let clean = |c: &str| -> String { c.chars().map(|c| if c.is_control() || c == TABLE || c == CELL { ' ' } else { c }).take(40).collect::<String>().trim().to_string() };
+    let mut out = format!("{TABLE}{}{CELL}{}{CELL}{}", clean(&s.name), s.size.0, book.total);
+    let heads = (!s.heads.is_empty()).then_some(&s.heads);
+    for row in heads.into_iter().chain(s.rows.iter()).take(SNIPPET_LINES) {
+        out.push('\n');
+        out.push_str(&row.iter().map(|c| clean(c)).collect::<Vec<_>>().join(&CELL.to_string()));
+    }
+    Some(out)
 }
 
 /// The first lines of a file whose name says nothing, only if its start is plainly text (strict

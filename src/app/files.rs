@@ -2401,11 +2401,14 @@ impl App {
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
             .show(&mut strip_ui, |ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
+                let base = ui.id();
+                let tab_id = |i: usize| base.with(("files-tab", pane, i));
                 let mut rects = Vec::with_capacity(n);
                 for i in 0..n {
                     let here = self.files.panes[pane].tabs[i].here().clone();
                     let on = i == active;
-                    let (r, resp) = ui.allocate_exact_size(vec2(tab_w, TAB_STRIP_H - 4.0), Sense::click_and_drag());
+                    let (r, _) = ui.allocate_exact_size(vec2(tab_w, TAB_STRIP_H - 4.0), Sense::hover());
+                    let resp = ui.interact(r, tab_id(i), Sense::click_and_drag());
                     rects.push(r);
                     let hovered = resp.hovered() || resp.dragged();
                     let p = ui.painter();
@@ -2446,8 +2449,17 @@ impl App {
                             closed = true;
                         }
                     }
+                    // A folder tab also carries its folder, so it can be dropped on the Favourites.
+                    if resp.drag_started()
+                        && let Location::Dir(d) = &here
+                    {
+                        egui::DragAndDrop::set_payload(&ctx, dnd::DragTab(d.clone()));
+                    }
+                    // Reorder only while the pointer stays near the strip, so a tab taken
+                    // down to the sidebar keeps its place.
                     if resp.dragged()
                         && let Some(p) = ctx.pointer_interact_pos()
+                        && strip.expand2(vec2(0.0, 24.0)).y_range().contains(p.y)
                     {
                         drag_to = Some((i, p.x));
                     }
@@ -2483,10 +2495,18 @@ impl App {
                     });
                 }
                 if let Some((i, x)) = drag_to {
-                    if i > 0 && x < rects[i - 1].center().x {
-                        picks.move_tab = Some((i, i - 1));
+                    let to = if i > 0 && x < rects[i - 1].center().x {
+                        Some(i - 1)
                     } else if i + 1 < n && x > rects[i + 1].center().x {
-                        picks.move_tab = Some((i, i + 1));
+                        Some(i + 1)
+                    } else {
+                        None
+                    };
+                    if let Some(j) = to {
+                        picks.move_tab = Some((i, j));
+                        // The drag follows the tab to its new place; otherwise it stays with the
+                        // slot and the next frame swaps the tabs straight back.
+                        ctx.set_dragged_id(tab_id(j));
                     }
                 }
             });
