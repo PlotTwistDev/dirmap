@@ -891,6 +891,57 @@ pub(crate) mod tests {
         assert!(short_of_space(Path::new("/"), 1).is_none());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_out_of_an_archive_never_removes_what_was_there() {
+        // F-029: Copy/Move out of an archive (copy_owned's archive arm). A name taken after
+        // the free-name check, by a file, a folder or a link, is refused and left as it was;
+        // a copy that fails reading the archive removes only what it made; a stop leaves
+        // nothing. The archive is a generated zip.
+        use crate::fsys::archive::tests::{Foreign, check, damage, foreign, names, zip_of};
+        let d = tmp("f029copy");
+        let zp = d.join("set.zip");
+        zip_of(&zp, &[("day1/a.txt", b"alpha"), ("day1/b.txt", b"BROKEN-BODY"), ("good/c.txt", b"gamma"), ("top.txt", b"top")]);
+        damage(&zp, b"BROKEN-BODY");
+        let ctl = Ctl::default();
+        // Controls: a file and a readable folder come out.
+        copy_owned(&zp.join("top.txt"), &d.join("top.txt"), &ctl).unwrap();
+        assert_eq!(fs::read(d.join("top.txt")).unwrap(), b"top");
+        copy_owned(&zp.join("good"), &d.join("good"), &ctl).unwrap();
+        assert_eq!(fs::read(d.join("good/c.txt")).unwrap(), b"gamma");
+        for kind in [Foreign::File, Foreign::Folder, Foreign::Link] {
+            for inner in ["top.txt", "good"] {
+                let to = d.join(format!("taken-{inner}-{kind:?}"));
+                foreign(kind, &to, &d);
+                let e = copy_owned(&zp.join(inner), &to, &ctl).expect_err("over a taken name");
+                assert_eq!(e.kind(), io::ErrorKind::AlreadyExists, "{inner} over a {kind:?}: {e}");
+                check(kind, &to, &d);
+            }
+        }
+        // A folder that can't be read whole: nothing of it is left.
+        assert!(copy_owned(&zp.join("day1"), &d.join("day1"), &ctl).is_err());
+        assert!(fs::symlink_metadata(d.join("day1")).is_err());
+        // ... and someone else's file put in it meanwhile stays.
+        let theirs = d.join("day1/theirs.txt");
+        let t2 = theirs.clone();
+        let _h = archive::write_hook::set(move |_| {
+            if !t2.exists() {
+                fs::write(&t2, b"someone else's").unwrap();
+            }
+        });
+        assert!(copy_owned(&zp.join("day1"), &d.join("day1"), &ctl).is_err());
+        assert_eq!(fs::read(&theirs).unwrap(), b"someone else's");
+        assert_eq!(names(&d.join("day1")), ["theirs.txt"]);
+        drop(_h);
+        // Stopped: nothing left.
+        let stop = Ctl::default();
+        stop.stop.store(true, Ordering::Relaxed);
+        assert!(copy_owned(&zp.join("good"), &d.join("stopped"), &stop).is_err());
+        assert!(fs::symlink_metadata(d.join("stopped")).is_err());
+        assert!(names(&d).iter().all(|n| !n.starts_with(".filescape")), "{:?}", names(&d));
+        fs::remove_dir_all(&d).ok();
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn a_move_never_replaces_what_appeared_at_its_target() {

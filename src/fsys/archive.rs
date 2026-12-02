@@ -450,6 +450,8 @@ fn write_file(r: &mut dyn Read, to: &Path, modified: i64, ctl: &Ctl) -> io::Resu
 
 /// `write_file`, with the written bytes counted on `count` (pause and stop come from `ctl`).
 fn write_file_with(r: &mut dyn Read, to: &Path, modified: i64, ctl: &Ctl, count: &Ctl) -> io::Result<()> {
+    #[cfg(test)]
+    write_hook::fire(to);
     if let Some(p) = to.parent() {
         fs::create_dir_all(p)?;
     }
@@ -556,6 +558,45 @@ pub fn extract(archive: &Path, inner: &str, dest: &Path, ctl: &Ctl) -> io::Resul
         }
     }
     Ok(())
+}
+
+/// Take archive `a` apart into the new folder `to`, or unpack the compressed file `a` into the
+/// new file `to` (Extract).
+pub fn extract_new(a: &Path, to: &Path, ctl: &Ctl) -> io::Result<()> {
+    let packed = a.file_name().is_some_and(|n| packed_of(&n.to_string_lossy()).is_some());
+    let r = if packed { decompress(a, to, ctl) } else { extract_path(a, to, ctl) };
+    if r.is_err() {
+        let _ = crate::actions::delete(to);
+    }
+    r
+}
+
+/// Tests run something just before a file is written (to put something at its name, or stop).
+#[cfg(test)]
+pub(crate) mod write_hook {
+    use std::cell::RefCell;
+    use std::path::Path;
+    type Hook = Box<dyn FnMut(&Path)>;
+    thread_local!(static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) });
+    /// Clears the hook when dropped, also when a test fails.
+    pub(crate) struct Set;
+    impl Drop for Set {
+        fn drop(&mut self) {
+            HOOK.with(|c| *c.borrow_mut() = None);
+        }
+    }
+    #[must_use]
+    pub(crate) fn set(h: impl FnMut(&Path) + 'static) -> Set {
+        HOOK.with(|c| *c.borrow_mut() = Some(Box::new(h)));
+        Set
+    }
+    pub(super) fn fire(to: &Path) {
+        HOOK.with(|c| {
+            if let Some(h) = c.borrow_mut().as_mut() {
+                h(to)
+            }
+        })
+    }
 }
 
 /// Copy something out of an archive given its full path (see `split`).
@@ -965,7 +1006,7 @@ mod rar {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn tmp(tag: &str) -> PathBuf {
@@ -1123,6 +1164,251 @@ mod tests {
         assert_eq!(list(&p, "pics").unwrap()[0].name.as_ref(), "one.txt");
         extract(&p, "", &d.join("out"), &Ctl::default()).unwrap();
         assert_eq!(fs::read(d.join("out/pics/one.txt")).unwrap(), b"hello");
+        fs::remove_dir_all(&d).ok();
+    }
+
+    // ---- F-029: Extract and copies out of archives never write over, follow or remove what
+    // isn't theirs. Archives are generated here; `write_hook` puts something at a name just
+    // before a file is written there (another job, say), or stops the job.
+
+    /// A zip of `files`, stored (not compressed) so `damage` can break one entry's bytes.
+    pub(crate) fn zip_of(p: &Path, files: &[(&str, &[u8])]) {
+        let mut w = zip::ZipWriter::new(fs::File::create(p).unwrap());
+        let o = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        for (n, b) in files {
+            w.start_file(*n, o).unwrap();
+            w.write_all(b).unwrap();
+        }
+        w.finish().unwrap();
+    }
+
+    /// Flip the last stored byte of the entry holding `body`: reading it then fails its
+    /// checksum after all of it was read (a partial read failure).
+    pub(crate) fn damage(p: &Path, body: &[u8]) {
+        let mut z = fs::read(p).unwrap();
+        let at = z.windows(body.len()).position(|w| w == body).unwrap();
+        z[at + body.len() - 1] ^= 0xff;
+        fs::write(p, z).unwrap();
+    }
+
+    fn gz_of(p: &Path, body: &[u8]) {
+        let mut w = flate2::write::GzEncoder::new(fs::File::create(p).unwrap(), flate2::Compression::fast());
+        w.write_all(body).unwrap();
+        w.finish().unwrap();
+    }
+
+    /// Names in `d` (hidden work folders included), sorted.
+    pub(crate) fn names(d: &Path) -> Vec<String> {
+        let mut v: Vec<String> = fs::read_dir(d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+        v.sort();
+        v
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    pub(crate) enum Foreign {
+        File,
+        Folder,
+        Link,
+    }
+
+    /// Put someone else's item at `at`: a file, a folder with a file in it, or a link to a file
+    /// outside (`d/referent.txt`). `check` later says whether it's all untouched.
+    pub(crate) fn foreign(kind: Foreign, at: &Path, d: &Path) {
+        match kind {
+            Foreign::File => fs::write(at, b"someone else's").unwrap(),
+            Foreign::Folder => {
+                fs::create_dir(at).unwrap();
+                fs::write(at.join("theirs.txt"), b"someone else's").unwrap();
+            }
+            Foreign::Link => {
+                fs::write(d.join("referent.txt"), b"the link's target").unwrap();
+                #[cfg(unix)]
+                std::os::unix::fs::symlink(d.join("referent.txt"), at).unwrap();
+            }
+        }
+    }
+
+    pub(crate) fn check(kind: Foreign, at: &Path, d: &Path) {
+        let m = fs::symlink_metadata(at).unwrap_or_else(|e| panic!("{kind:?} at {} is gone: {e}", at.display()));
+        match kind {
+            Foreign::File => assert_eq!(fs::read(at).unwrap(), b"someone else's", "{kind:?}"),
+            Foreign::Folder => {
+                assert!(m.is_dir());
+                assert_eq!(fs::read(at.join("theirs.txt")).unwrap(), b"someone else's", "{kind:?}");
+            }
+            Foreign::Link => {
+                assert!(m.file_type().is_symlink());
+                assert_eq!(fs::read_link(at).unwrap(), d.join("referent.txt"));
+                assert_eq!(fs::read(d.join("referent.txt")).unwrap(), b"the link's target", "the link's target was written to");
+            }
+        }
+    }
+
+    const KINDS: [Foreign; 3] = [Foreign::File, Foreign::Folder, Foreign::Link];
+
+    #[cfg(unix)]
+    #[test]
+    fn extract_works_and_leaves_nothing_else() {
+        // Controls: ordinary success for a whole zip, one folder, one file, and a .gz.
+        let d = tmp("f029ok");
+        let zp = d.join("set.zip");
+        zip_of(&zp, &[("day1/a.txt", b"alpha"), ("day1/deep/b.txt", b"beta!"), ("top.txt", b"top")]);
+        let gz = d.join("log.txt.gz");
+        gz_of(&gz, b"a log line\n");
+        let ctl = Ctl::default();
+        extract_new(&zp, &d.join("set"), &ctl).unwrap();
+        assert_eq!(fs::read(d.join("set/day1/deep/b.txt")).unwrap(), b"beta!");
+        assert_eq!(fs::read(d.join("set/top.txt")).unwrap(), b"top");
+        extract_new(&gz, &d.join("log.txt"), &ctl).unwrap();
+        assert_eq!(fs::read(d.join("log.txt")).unwrap(), b"a log line\n");
+        extract_path(&zp.join("day1"), &d.join("day1"), &ctl).unwrap();
+        assert_eq!(fs::read(d.join("day1/a.txt")).unwrap(), b"alpha");
+        extract_path(&zp.join("top.txt"), &d.join("top.txt"), &ctl).unwrap();
+        assert_eq!(fs::read(d.join("top.txt")).unwrap(), b"top");
+        assert_eq!(names(&d), ["day1", "log.txt", "log.txt.gz", "set", "set.zip", "top.txt"]);
+        fs::remove_dir_all(&d).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn extract_to_a_taken_name_leaves_what_is_there() {
+        // A name taken by a file, a folder or a link (between Extract's free-name check and
+        // the extraction) is refused and left exactly as it was: never written through,
+        // truncated or removed. Whole zip, one zip file, one zip folder, and a .gz.
+        for kind in KINDS {
+            let d = tmp(&format!("f029taken-{kind:?}"));
+            let zp = d.join("set.zip");
+            zip_of(&zp, &[("day1/a.txt", b"alpha"), ("top.txt", b"top")]);
+            let gz = d.join("log.txt.gz");
+            gz_of(&gz, b"a log line\n");
+            let ctl = Ctl::default();
+            let cases: [(&str, Box<dyn Fn(&Path) -> io::Result<()>>); 4] = [
+                ("whole zip", Box::new(|to| extract_new(&zp, to, &ctl))),
+                ("zip file", Box::new(|to| extract_path(&zp.join("top.txt"), to, &ctl))),
+                ("zip folder", Box::new(|to| extract_path(&zp.join("day1"), to, &ctl))),
+                ("gz", Box::new(|to| extract_new(&gz, to, &ctl))),
+            ];
+            for (what, run) in &cases {
+                let to = d.join(format!("taken-{what}"));
+                foreign(kind, &to, &d);
+                let e = run(&to).expect_err(&format!("{what} over a {kind:?}"));
+                assert_eq!(e.kind(), io::ErrorKind::AlreadyExists, "{what} over a {kind:?}: {e}");
+                check(kind, &to, &d);
+            }
+            assert!(names(&d).iter().all(|n| !n.starts_with(".filescape")), "{:?}", names(&d));
+            fs::remove_dir_all(&d).ok();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn extract_never_writes_over_what_appears_meanwhile() {
+        // Something put at the name just before the bytes are written (after the start of the
+        // job) is left alone: a single file out of a zip, and a .gz.
+        for kind in KINDS {
+            let d = tmp(&format!("f029late-{kind:?}"));
+            let zp = d.join("set.zip");
+            zip_of(&zp, &[("top.txt", b"top")]);
+            let gz = d.join("log.txt.gz");
+            gz_of(&gz, b"a log line\n");
+            let ctl = Ctl::default();
+            for (what, to) in [("zip file", d.join("one.txt")), ("gz", d.join("log.txt"))] {
+                let (dd, at) = (d.clone(), to.clone());
+                let fired = std::rc::Rc::new(std::cell::Cell::new(false));
+                let f2 = fired.clone();
+                let _h = write_hook::set(move |p| {
+                    if p == at && !f2.get() {
+                        f2.set(true);
+                        foreign(kind, &at, &dd);
+                    }
+                });
+                let r = if what == "gz" { extract_new(&gz, &to, &ctl) } else { extract_path(&zp.join("top.txt"), &to, &ctl) };
+                assert!(fired.get(), "{what}: the hook never ran");
+                let e = r.expect_err(&format!("{what} with a {kind:?} put there meanwhile"));
+                assert_eq!(e.kind(), io::ErrorKind::AlreadyExists, "{what}, {kind:?}: {e}");
+                check(kind, &to, &d);
+            }
+            fs::remove_dir_all(&d).ok();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_extract_removes_only_its_own() {
+        // A zip whose second file can't be read (its checksum fails after it was read):
+        // what the extraction made goes, and nothing else does. Someone else's file put in
+        // the new folder meanwhile stays, and so does the folder holding it.
+        let d = tmp("f029fail");
+        let zp = d.join("set.zip");
+        zip_of(&zp, &[("day1/a.txt", b"alpha"), ("day1/b.txt", b"BROKEN-BODY"), ("top.txt", b"top")]);
+        damage(&zp, b"BROKEN-BODY");
+        let ctl = Ctl::default();
+        // Control: nothing else there, so nothing is left at all.
+        let e = extract_new(&zp, &d.join("set"), &ctl).unwrap_err();
+        assert_ne!(e.kind(), io::ErrorKind::Interrupted);
+        assert_eq!(names(&d), ["set.zip"]);
+        let e = extract_path(&zp.join("day1"), &d.join("day1"), &ctl).unwrap_err();
+        assert_ne!(e.kind(), io::ErrorKind::Interrupted);
+        assert_eq!(names(&d), ["set.zip"]);
+        // Someone else's file appears in the new folder while it's being filled.
+        let at = d.join("set");
+        let theirs = at.join("theirs.txt");
+        let t2 = theirs.clone();
+        let _h = write_hook::set(move |_| {
+            if !t2.exists() {
+                fs::write(&t2, b"someone else's").unwrap();
+            }
+        });
+        let e = extract_new(&zp, &at, &ctl).unwrap_err();
+        assert_eq!(fs::read(&theirs).unwrap(), b"someone else's", "{e}");
+        assert_eq!(names(&at), ["theirs.txt"], "its own files are removed");
+        assert!(e.to_string().contains(&at.display().to_string()), "says what was left where: {e}");
+        assert!(names(&d).iter().all(|n| !n.starts_with(".filescape")), "{:?}", names(&d));
+        fs::remove_dir_all(&d).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_unpack_leaves_nothing() {
+        // A .gz cut short: nothing is left, and a file someone put at the name isn't removed.
+        let d = tmp("f029gzfail");
+        let body: Vec<u8> = (0..400_000u32).flat_map(|i| (i % 251).to_le_bytes()).collect();
+        let gz = d.join("big.bin.gz");
+        gz_of(&gz, &body);
+        let z = fs::read(&gz).unwrap();
+        fs::write(&gz, &z[..z.len() / 2]).unwrap();
+        let ctl = Ctl::default();
+        assert!(extract_new(&gz, &d.join("big.bin"), &ctl).is_err());
+        assert_eq!(names(&d), ["big.bin.gz"]);
+        fs::remove_dir_all(&d).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stopped_extract_leaves_nothing() {
+        // Stopped before the first file and after it: Interrupted, and nothing left.
+        let d = tmp("f029stop");
+        let zp = d.join("set.zip");
+        zip_of(&zp, &[("day1/a.txt", b"alpha"), ("day1/b.txt", b"beta"), ("top.txt", b"top")]);
+        let gz = d.join("log.txt.gz");
+        gz_of(&gz, b"a log line\n");
+        let ctl = Ctl::default();
+        ctl.stop.store(true, Ordering::Relaxed);
+        assert_eq!(extract_new(&zp, &d.join("set"), &ctl).unwrap_err().kind(), io::ErrorKind::Interrupted);
+        assert_eq!(extract_new(&gz, &d.join("log.txt"), &ctl).unwrap_err().kind(), io::ErrorKind::Interrupted);
+        assert_eq!(names(&d), ["log.txt.gz", "set.zip"]);
+        let ctl = Arc::new(Ctl::default());
+        let (c2, n) = (ctl.clone(), std::rc::Rc::new(std::cell::Cell::new(0)));
+        let n2 = n.clone();
+        let _h = write_hook::set(move |_| {
+            n2.set(n2.get() + 1);
+            if n2.get() == 2 {
+                c2.stop.store(true, Ordering::Relaxed);
+            }
+        });
+        assert_eq!(extract_new(&zp, &d.join("set"), &ctl).unwrap_err().kind(), io::ErrorKind::Interrupted);
+        assert_eq!(n.get(), 2);
+        assert_eq!(names(&d), ["log.txt.gz", "set.zip"]);
         fs::remove_dir_all(&d).ok();
     }
 

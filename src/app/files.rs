@@ -3946,15 +3946,13 @@ impl App {
                 let Some(dir) = dest.clone().or_else(|| a.parent().map(Path::to_path_buf)) else { continue };
                 let name = a.file_name().map(|n| archive::extracted_name(&n.to_string_lossy())).unwrap_or_else(|| "Extracted".into());
                 let to = actions::free_name(&dir, &name, "");
-                let r = if packed(a) { archive::decompress(a, &to, &ctl) } else { archive::extract_path(a, &to, &ctl) };
-                match r {
+                match archive::extract_new(a, &to, &ctl) {
                     Ok(()) => {
                         steps.push(crate::transfer::Step::Created(to.clone()));
                         touched.push(to.clone());
                         made.push(to);
                     }
                     Err(e) => {
-                        let _ = actions::delete(&to);
                         if e.kind() == std::io::ErrorKind::Interrupted {
                             break;
                         }
