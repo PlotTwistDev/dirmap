@@ -788,6 +788,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn replace_never_takes_away_the_source_through_a_link() {
         // F-004 through a symlinked parent: alias -> a, so alias/x/x is a/x/x by another name.
         // Its name doesn't start with a/x, but replacing a/x would still bin the source.
@@ -820,6 +821,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_link_to_inside_the_target_is_not_held_by_it() {
         // The link entry itself is what's placed, so replacing the folder it points into is allowed.
         let d = tmp("replace-link-entry");
