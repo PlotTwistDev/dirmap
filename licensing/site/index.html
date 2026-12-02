@@ -136,6 +136,9 @@ body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-a
 .beta-note { margin: 18px auto 0; font-size: 13px; line-height: 1.6; color: var(--text-3); max-width: 64ch; }
 .beta-note b { font-family: var(--mono); font-size: 10px; font-weight: 500; letter-spacing: .08em; text-transform: uppercase; color: var(--coral); padding: 2px 7px; margin-right: 6px; border-radius: 999px; border: 1px solid rgba(255,99,99,.3); background: var(--ember); }
 .beta-note a { color: var(--text-2); }
+.dl-paused { margin: 28px auto 0; max-width: 56ch; padding: 14px 18px; font-size: 14px; line-height: 1.6; color: var(--text-2); border: 1px solid rgba(255,99,99,.3); border-radius: 14px; background: var(--ember); text-align: left; }
+.dl-paused b { display: block; font-family: var(--mono); font-size: 11px; font-weight: 500; letter-spacing: .08em; text-transform: uppercase; color: var(--coral); margin-bottom: 4px; }
+#download .dl-paused { margin: 0 0 20px; max-width: none; }
 .hero h1 { margin-top: 24px; font-size: clamp(40px, 7vw, 76px); line-height: 1.02; letter-spacing: -.035em; font-weight: 600; }
 .hero .lede { margin: 20px auto 0; text-align: center; }
 .dl-row { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin-top: 32px; }
@@ -943,6 +946,33 @@ footer .ver { margin-top: 32px; font-family: var(--mono); font-size: 11px; color
       a.href = u.toString();
     });
   }
+
+  /* ---------- Downloads paused (the switch on the admin site) ---------- */
+  // dl.filescape.app/status says whether downloads are paused. While they are, the download
+  // buttons give way to the message. The links themselves show a "downloads are paused" page
+  // anyway, so this only saves a click; if the check fails, the buttons stay.
+  fetch("https://dl.filescape.app/status", { cache: "no-store" })
+    .then(r => (r.ok ? r.json() : null))
+    .then(s => {
+      if (!s || s.downloads !== "paused") return;
+      const note = () => {
+        const p = document.createElement("p");
+        p.className = "dl-paused";
+        p.setAttribute("role", "status");
+        const b = document.createElement("b");
+        b.textContent = "Downloads paused";
+        p.append(b, String(s.message || "Filescape downloads are paused for a little while. Please check back soon."));
+        return p;
+      };
+      row.style.display = "none";
+      row.after(note());
+      const reqs = document.querySelector("#download .reqs");
+      if (reqs) reqs.before(note());
+      document.querySelectorAll('#download a[href^="https://dl.filescape.app/"]').forEach(a => {
+        (a.classList.contains("btn") ? a : a.closest(".req-alt") || a).style.display = "none";
+      });
+    })
+    .catch(() => {});
 
   /* ---------- Open the FAQ answer a link points to (#privacy) ---------- */
   const openHash = () => { const d = location.hash && document.getElementById(location.hash.slice(1)); if (d && d.tagName === "DETAILS") d.open = true; };

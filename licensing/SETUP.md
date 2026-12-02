@@ -298,7 +298,7 @@ point at dl.filescape.app after it exists):
    npx wrangler@4 d1 migrations apply filescape-downloads --remote
    ```
    Run the same `migrations apply` again whenever `licensing/downloads/migrations` gains a file
-   (0002 adds country, referring site and page), before deploying. Until it's applied, downloads
+   (0002 adds country, referring site and page; 0003 adds the downloads switch), before deploying. Until it's applied, downloads
    are still counted, just without where they came from, and the admin page says so.
 2. Deploy the downloads Worker (this also creates dl.filescape.app):
    ```
@@ -320,6 +320,22 @@ point at dl.filescape.app after it exists):
 5. Deploy the website (step 8), whose buttons now use dl.filescape.app.
 6. On https://admin.filescape.app/downloads press **Mark this browser as internal**, in each browser
    you test downloads from.
+
+**Pausing downloads.** The **Downloads switch** at the top of
+https://admin.filescape.app/downloads (owners only) pauses every download, for example while a
+broken build is replaced. Within a minute every dl.filescape.app link (website, the app's update
+notice, account.filescape.app) shows a "Downloads are paused" page with the message you typed,
+instead of the file, and the website hides its download buttons and shows the message. Nothing
+is redeployed; press **Turn downloads back on** to undo it. Paused requests aren't counted. A
+browser marked as internal (step 6 above) can still download while paused, to check a fixed
+build. Check it from a browser that isn't marked:
+```
+curl -s https://dl.filescape.app/status          # {"downloads":"on"} or {"downloads":"paused",...}
+curl -sI https://dl.filescape.app/macos | head -1 # HTTP/2 503 while paused
+```
+It doesn't reach files fetched straight from `downloads.filescape.app/...` or the GitHub releases
+page; only the official links go through dl.filescape.app. Before migration 0003 is applied the
+switch says it isn't available and downloads stay on.
 
 **Estimated history from before tracking.** Cloudflare's own R2 analytics count reads of each file,
 but only keep **31 days**, so import them soon. Either give the licence Worker a read-only token

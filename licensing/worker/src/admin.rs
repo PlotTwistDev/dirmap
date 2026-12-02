@@ -36,7 +36,7 @@ fn owner_only(method: &str, segs: &[&str]) -> bool {
         ("POST", ["renewals" | "maintenance" | "releases" | "settings"]) => true,
         ("POST", ["licence", _, action]) => OWNER_ACTIONS.contains(action),
         ("GET", ["reports", "customers.csv"]) => true,
-        ("POST", ["downloads", "campaigns" | "history"]) => true,
+        ("POST", ["downloads", "campaigns" | "history" | "switch"]) => true,
         _ => false,
     }
 }
@@ -81,6 +81,7 @@ pub async fn route<D: Db, N: Net>(cx: &Ctx<'_, D, N>, req: &Req, path: &str, bas
         ("GET", ["downloads", "history"]) => dl::history(cx, &a, req.query_param("msg").as_deref()).await,
         ("POST", ["downloads", "history"]) => dl::history_post(cx, &a, &form).await,
         ("POST", ["downloads", "internal"]) => Ok(dl::internal(cx, &a, &form)),
+        ("POST", ["downloads", "switch"]) => dl::switch_post(cx, &a, &form).await,
         ("GET", []) => home(cx, &a, req).await,
         ("GET", ["licence", id]) => licence(cx, &a, id, req.query_param("msg").as_deref()).await,
         ("POST", ["licence", id, action]) => licence_action(cx, &a, id, action, &form).await,
@@ -1051,6 +1052,9 @@ async fn reports<D: Db, N: Net>(cx: &Ctx<'_, D, N>, a: &A<'_>) -> Result<Resp, S
         ),
         Err(e) => format!("<h2>Downloads</h2><p class=\"mute\">Not available: {}</p>", esc(&e)),
     });
+    if cx.dl_switch().await.is_ok_and(|sw| sw.paused) {
+        body.push_str(&format!("<p class=\"bad\"><b>Downloads are paused.</b> Nobody can download Filescape until they're turned back on under <a href=\"{b}/downloads#switch\">Downloads</a>.</p>"));
+    }
     body.push_str(&format!(
         "<h2>Maintenance ending</h2><div class=\"stats\"><div><b>{}</b>in 30 days</div><div><b>{}</b>in 60 days</div><div><b>{}</b>in 90 days</div></div>",
         s.ending[0], s.ending[1], s.ending[2]

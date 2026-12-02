@@ -253,6 +253,19 @@ pub struct Campaign {
     pub count: Count,
 }
 
+/// The downloads switch (the dl_switch table, downloads migration 0003). No row: downloads are on.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Switch {
+    pub paused: bool,
+    /// What visitors see while paused; none for the downloads Worker's standard text.
+    pub message: Option<String>,
+    pub changed_at: Option<Ts>,
+    pub actor: Option<String>,
+}
+
+/// The longest message the switch keeps (the downloads Worker shows up to 500 characters).
+pub const SWITCH_MESSAGE_MAX: usize = 500;
+
 /// One day of estimated history.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HistoryDay {
@@ -607,6 +620,38 @@ impl<D: Db, N: Net> Ctx<'_, D, N> {
     pub async fn dl_archive_campaign(&self, id: &str, archived: bool) -> Result<bool, String> {
         let at: V = if archived { self.now.into() } else { V::Null };
         Ok(self.dl_db()?.run("UPDATE dl_campaigns SET archived_at = ?1 WHERE id = ?2", vec![at, id.into()]).await? == 1)
+    }
+
+    /// Whether downloads are paused. An error when the database or migration 0003 is missing.
+    pub async fn dl_switch(&self) -> Result<Switch, String> {
+        let row = self.dl_db()?.first("SELECT paused, message, changed_at, actor FROM dl_switch WHERE id = 1", vec![]).await.map_err(|e| {
+            if e.contains("no such table") { "The downloads switch needs downloads migration 0003 (SETUP.md step 9b: wrangler d1 migrations apply filescape-downloads --remote).".to_string() } else { e }
+        })?;
+        Ok(row
+            .map(|r| Switch {
+                paused: db::int(&r, "paused").unwrap_or(0) != 0,
+                message: db::text(&r, "message").filter(|m| !m.trim().is_empty()),
+                changed_at: db::int(&r, "changed_at"),
+                actor: db::text(&r, "actor"),
+            })
+            .unwrap_or_default())
+    }
+
+    /// Pauses downloads, or turns them back on, with the message visitors see while paused. The
+    /// time and admin are only updated when it's actually turned on or off.
+    pub async fn dl_set_switch(&self, paused: bool, message: &str, actor: &str) -> Result<(), String> {
+        let message = message.trim();
+        let message: V = if message.is_empty() { V::Null } else { message.chars().take(SWITCH_MESSAGE_MAX).collect::<String>().into() };
+        self.dl_db()?
+            .run(
+                "INSERT INTO dl_switch (id, paused, message, changed_at, actor) VALUES (1, ?1, ?2, ?3, ?4) \
+                 ON CONFLICT(id) DO UPDATE SET message = excluded.message, \
+                 changed_at = CASE WHEN paused = excluded.paused THEN changed_at ELSE excluded.changed_at END, \
+                 actor = CASE WHEN paused = excluded.paused THEN actor ELSE excluded.actor END, paused = excluded.paused",
+                vec![(paused as i64).into(), message, self.now.into(), actor.into()],
+            )
+            .await?;
+        Ok(())
     }
 
     pub async fn dl_history(&self) -> Result<Vec<HistoryDay>, String> {

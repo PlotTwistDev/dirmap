@@ -223,10 +223,66 @@ pub async fn overview<D: Db, N: Net>(cx: &Ctx<'_, D, N>, a: &A<'_>, req: &Req) -
     }
 }
 
+/// The downloads switch, at the top of the Downloads overview: whether people can download
+/// Filescape, and (for owners) the buttons to pause downloads or turn them back on.
+async fn switch_card<D: Db, N: Net>(cx: &Ctx<'_, D, N>, a: &A<'_>, msg: Option<&str>) -> String {
+    let b = a.base;
+    let m = msg.map(|m| format!("<p><b>{}</b></p>", esc(m))).unwrap_or_default();
+    let sw = match cx.dl_switch().await {
+        Ok(sw) => sw,
+        Err(e) => return format!("<div class=\"card\" id=\"switch\"><b>Downloads switch</b>{m}<p class=\"mute\">Not available: {}</p></div>", esc(&e)),
+    };
+    let since = sw.changed_at.map(|t| format!(" since {}", esc(&crate::web::date(t)))).unwrap_or_default();
+    let by = sw.actor.as_ref().map(|x| format!(" by {}", esc(x))).unwrap_or_default();
+    let state = if sw.paused {
+        format!("<p style=\"margin:6px 0\"><span class=\"pill bad\">Paused</span> <b>Nobody can download Filescape</b>{since}{by}. Every download link shows a “Downloads are paused” page and the website shows the message below instead of its download buttons. Copies people already have keep working.</p>")
+    } else {
+        format!("<p style=\"margin:6px 0\"><span class=\"pill good\">On</span> <b>Anyone can download Filescape</b>{}.</p>", if sw.changed_at.is_some() { format!(" (turned back on{since}{by})") } else { String::new() })
+    };
+    let form = if a.owner {
+        let (button, value, cls) = if sw.paused { ("Turn downloads back on", "on", "primary") } else { ("Pause downloads", "pause", "danger") };
+        let update = if sw.paused { "<button name=\"switch\" value=\"message\">Save message</button>" } else { "" };
+        format!(
+            "<form method=\"post\" action=\"{b}/downloads/switch\" style=\"display:grid;gap:8px;max-width:640px\">\
+             <label>What visitors see while downloads are paused <span class=\"mute\">(optional, up to {max} characters)</span>\
+             <textarea name=\"message\" rows=\"2\" maxlength=\"{max}\" style=\"width:100%\" placeholder=\"Filescape downloads are paused for a little while. Please check back soon.\">{}</textarea></label>\
+             <div class=\"row\"><button class=\"{cls}\" name=\"switch\" value=\"{value}\">{button}</button>{update}</div></form>",
+            esc(sw.message.as_deref().unwrap_or("")),
+            max = dl::SWITCH_MESSAGE_MAX,
+        )
+    } else {
+        sw.message.as_ref().filter(|_| sw.paused).map(|t| format!("<p class=\"mute\">Visitors see: {}</p>", esc(t))).unwrap_or_default()
+    };
+    format!(
+        "<div class=\"card\" id=\"switch\"><b>Downloads switch</b>{m}{state}{form}\
+         <p class=\"mute\" style=\"font-size:13px;margin:8px 0 0\">Takes effect within a minute. While paused, a browser marked for internal testing (below) can still download, so a fixed build can be checked first. This switch covers every dl.filescape.app link: the website, the app's update notice and customer accounts. Someone who already has a direct downloads.filescape.app address, or uses the GitHub releases page, can still get the files.</p></div>"
+    )
+}
+
+/// Pauses downloads, turns them back on, or changes the paused message (owners).
+pub async fn switch_post<D: Db, N: Net>(cx: &Ctx<'_, D, N>, a: &A<'_>, form: &Form) -> Result<Resp, String> {
+    let message = form.get("message");
+    let r = match form.get("switch").as_str() {
+        "pause" => cx.dl_set_switch(true, &message, a.actor).await.map(|_| "Downloads are paused."),
+        "on" => cx.dl_set_switch(false, &message, a.actor).await.map(|_| "Downloads are on again."),
+        "message" => match cx.dl_switch().await {
+            Ok(sw) => cx.dl_set_switch(sw.paused, &message, a.actor).await.map(|_| "Message saved."),
+            Err(e) => Err(e),
+        },
+        _ => Ok("Nothing changed."),
+    };
+    let msg = match r {
+        Ok(m) => m.to_string(),
+        Err(e) => format!("Not changed: {e}"),
+    };
+    Ok(Resp::redirect(&format!("{}/downloads?msg={}#switch", a.base, encode(&msg))))
+}
+
 async fn overview_body<D: Db, N: Net>(cx: &Ctx<'_, D, N>, a: &A<'_>, req: &Req, f: &Filter) -> Result<String, String> {
     let b = a.base;
+    let card = switch_card(cx, a, req.query_param("msg").as_deref()).await;
     let o = cx.dl_overview(f).await?;
-    let mut body = format!("{STYLE}<h1>Downloads</h1>{}", sub_nav(b, "", &f.query()));
+    let mut body = format!("{STYLE}<h1>Downloads</h1>{}{card}", sub_nav(b, "", &f.query()));
     let started = match &o.started {
         Some(d) => format!("Tracking started on <b>{}</b>.", esc(d)),
         None => "Nothing recorded yet: downloads are counted once the website links go through dl.filescape.app.".into(),

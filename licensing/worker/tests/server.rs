@@ -14,7 +14,11 @@ use std::task::{Context, Poll};
 const T0: i64 = 1_795_392_000; // 23 Nov 2026
 const SCHEMA: &[&str] = &[include_str!("../migrations/0001_init.sql"), include_str!("../migrations/0002_seats_and_account.sql"), include_str!("../migrations/0003_contact_messages.sql"), include_str!("../migrations/0004_maintenance.sql"), include_str!("../migrations/0005_renewals.sql"), include_str!("../migrations/0006_account_dashboard.sql"), include_str!("../migrations/0007_release_catalogue.sql"), include_str!("../migrations/0008_reminders.sql")];
 
-const DL_SCHEMA: &str = concat!(include_str!("../../downloads/migrations/0001_downloads.sql"), include_str!("../../downloads/migrations/0002_where_from.sql"));
+const DL_SCHEMA: &str = concat!(
+    include_str!("../../downloads/migrations/0001_downloads.sql"),
+    include_str!("../../downloads/migrations/0002_where_from.sql"),
+    include_str!("../../downloads/migrations/0003_switch.sql")
+);
 
 /// Gives way once, so two requests run with `join` interleave like concurrent Workers.
 struct YieldOnce(bool);
@@ -1727,6 +1731,41 @@ fn campaigns_history_and_internal_marking() {
     assert_eq!(w.admin("/downloads/campaigns", "add=1&id=x&label=x&channel=reddit").status, 403);
     assert_eq!(w.admin("/downloads/history", "import=1").status, 403);
     assert_eq!(w.call("GET", "localhost", "/admin/downloads", &[], "").status, 200);
+}
+
+#[test]
+fn downloads_switch_pauses_and_resumes() {
+    let mut w = world();
+    let page = w.call("GET", "localhost", "/admin/downloads", &[], "").body;
+    assert!(page.contains("<span class=\"pill good\">On</span>") && page.contains("value=\"pause\">Pause downloads</button>"), "{page}");
+
+    let r = w.admin("/downloads/switch", "switch=pause&message=Fixing+the+macOS+build.");
+    assert_eq!(r.status, 303, "{}", r.body);
+    assert!(r.header("location").unwrap().contains("paused"), "{:?}", r.headers);
+    let sw = pollster::block_on(w.cx().dl_switch()).unwrap();
+    assert!(sw.paused);
+    assert_eq!(sw.message.as_deref(), Some("Fixing the macOS build."));
+    let paused_at = sw.changed_at.unwrap();
+    let page = w.call("GET", "localhost", "/admin/downloads", &[], "").body;
+    assert!(page.contains("<span class=\"pill bad\">Paused</span>") && page.contains("Turn downloads back on") && page.contains(">Fixing the macOS build.</textarea>"), "{page}");
+    assert!(w.call("GET", "localhost", "/admin/reports", &[], "").body.contains("Downloads are paused."));
+
+    // Changing the message keeps it paused, and keeps when and who paused it.
+    w.admin("/downloads/switch", "switch=message&message=Back+tomorrow.");
+    let sw = pollster::block_on(w.cx().dl_switch()).unwrap();
+    assert_eq!((sw.paused, sw.message.as_deref(), sw.changed_at), (true, Some("Back tomorrow."), Some(paused_at)));
+
+    // Support can see it, not change it.
+    w.cfg.admin_owners = vec!["rich@filescape.app".into()];
+    assert_eq!(w.admin("/downloads/switch", "switch=on").status, 403);
+    let page = w.call("GET", "localhost", "/admin/downloads", &[], "").body;
+    assert!(page.contains("Paused") && page.contains("Visitors see: Back tomorrow.") && !page.contains("Turn downloads back on"), "{page}");
+    w.cfg.admin_owners = Vec::new();
+
+    w.admin("/downloads/switch", "switch=on&message=");
+    let sw = pollster::block_on(w.cx().dl_switch()).unwrap();
+    assert!(!sw.paused && sw.message.is_none());
+    assert!(!w.call("GET", "localhost", "/admin/reports", &[], "").body.contains("Downloads are paused."));
 }
 
 #[test]
