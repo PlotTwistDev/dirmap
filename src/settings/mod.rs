@@ -953,7 +953,7 @@ impl Dialog {
             });
         }
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-            ui.label(RichText::new(format!("Filescape {}", env!("CARGO_PKG_VERSION"))).size(kit::SMALL).color(t.weak));
+            ui.label(RichText::new(format!("Filescape {} beta", env!("CARGO_PKG_VERSION"))).size(kit::SMALL).color(t.weak));
         });
     }
 

@@ -730,8 +730,17 @@ impl App {
         let mut ok = false;
         egui::Modal::new(id).show(ctx, |ui| {
             ui.set_max_width(460.0);
-            ui.heading("Keep backups of your files");
+            ui.heading("Filescape is in beta");
             ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(crate::BETA_NOTICE);
+                if ui.link("Tell us what you find").clicked() {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(crate::licence::CONTACT_URL));
+                }
+            });
+            ui.add_space(10.0);
+            ui.label(egui::RichText::new("Keep backups of your files").strong());
+            ui.add_space(4.0);
             ui.label(
                 "Filescape can delete, move, rename and overwrite files, on this computer and on servers you \
                  connect to. Some of that can't be undone: a permanent delete, anything deleted on a server, \
