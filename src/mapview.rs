@@ -1428,6 +1428,30 @@ impl MapView {
         out
     }
 
+    /// The tiles on screen now at least `min` points across, with their paths from the folder
+    /// on show (the tiles that could carry a name, of every size).
+    pub fn tiles_on_screen(&self, bounds: Rect, min: Vec2) -> Vec<(Rect, Vec<u32>)> {
+        let mut out = Vec::new();
+        let Some(scene) = &self.scene else { return out };
+        if self.trans.is_some() {
+            return out;
+        }
+        let view = self.camera.view();
+        let key = self.paint_key().unwrap_or(0);
+        let mut seen = std::collections::HashSet::new();
+        for set in scene.label_sets(&view, key) {
+            let sv = set_view(set, &scene.world, &view);
+            for l in &set.labels {
+                let r = rect_on_screen(&sv, bounds, &l.rect);
+                if r.width() < min.x || r.height() < min.y || !r.intersects(bounds) || !seen.insert(&l.path) {
+                    continue;
+                }
+                out.push((r, l.path.clone()));
+            }
+        }
+        out
+    }
+
     /// True while any label is still fading.
     pub fn labels_fading(&self) -> bool {
         self.label_alpha.values().any(|a| *a < 1.0)

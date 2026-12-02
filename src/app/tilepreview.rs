@@ -12,6 +12,7 @@
 
 use super::preview::Content;
 use super::thumbs::{self, Config, Pic, Thumbs};
+use crate::kit::icons::Icon;
 use super::*;
 use crate::fsys::listing::Entry;
 use eframe::egui::Vec2;
@@ -58,6 +59,9 @@ pub(super) struct TilePreviews {
     /// last frame (for the map's clicks).
     pub(super) media: Vec<super::tilemedia::MCtl>,
     pub(super) media_last: Vec<super::tilemedia::MCtl>,
+    /// How strongly each tile's preview was drawn this frame (paths from the folder on show), so
+    /// its kind icon fades out as the preview fades in.
+    drawn: HashMap<Vec<u32>, f32>,
 }
 
 impl TilePreviews {
@@ -96,6 +100,7 @@ impl Default for TilePreviews {
             pages: Default::default(),
             media: Vec::new(),
             media_last: Vec::new(),
+            drawn: HashMap::new(),
         }
     }
 }
@@ -117,6 +122,54 @@ enum Got {
     Wave(Arc<[f32]>),
 }
 
+/// Kind icons: tiles at least this big (points) can get one, and the icon is drawn at most
+/// `KIND_MOST` points across, from `KIND_FROM` (fading in up to `KIND_FULL`).
+const KIND_TILE: Vec2 = vec2(14.0, 14.0);
+const KIND_FROM: f32 = 8.0;
+const KIND_FULL: f32 = 12.0;
+const KIND_MOST: f32 = 26.0;
+/// Most kind icons drawn in one frame.
+const KIND_TILES: usize = 3000;
+
+/// The icon for what kind of file this is, from its name alone (nothing is read): text, code,
+/// a picture, a video, a sound… None when the name doesn't say.
+pub(super) fn kind_icon(name: &str) -> Option<Icon> {
+    use crate::categories::Category as G;
+    use crate::formats::Category as C;
+    let group = crate::categories::of(name);
+    if let Some(f) = crate::formats::by_name(name) {
+        return Some(match f.category {
+            C::Picture | C::LinearPicture | C::Raw | C::Photoshop | C::SystemPicture | C::Drawing | C::Texture | C::Science => Icon::Image,
+            C::Video => Icon::Film,
+            C::Audio | C::Midi | C::Music => Icon::Wave,
+            C::Text if group == G::Code => Icon::Code,
+            C::Text => Icon::Text,
+            C::Pdf | C::Document | C::Saved => Icon::Document,
+            C::Spreadsheet | C::Numbers => Icon::Table,
+            C::Database => Icon::Database,
+            C::Font => Icon::Font,
+            C::Model | C::Splat | C::Scene | C::Cad => Icon::Cube,
+            C::Colour | C::ColourLut => Icon::Palette,
+            C::Map => Icon::Compass,
+            C::AiModel => Icon::Sparkle,
+            C::Program => Icon::Cpu,
+            C::DiskImage => Icon::Drive,
+        });
+    }
+    match group {
+        G::Audio => Some(Icon::Wave),
+        G::Video => Some(Icon::Film),
+        G::Images => Some(Icon::Image),
+        G::Models => Some(Icon::Sparkle),
+        G::Archives => Some(Icon::Archive),
+        G::Documents => Some(Icon::Document),
+        G::Code => Some(Icon::Code),
+        G::Programs => Some(Icon::Cpu),
+        G::DiskImages => Some(Icon::Drive),
+        G::Applications | G::Other => crate::formats::never_text(name).then_some(Icon::Binary),
+    }
+}
+
 fn smooth(a: f32, b: f32, x: f32) -> f32 {
     let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
@@ -133,6 +186,7 @@ impl App {
         self.tile_prev.sharp.poll(&ctx);
         self.tile_prev.pages.poll(&ctx);
         self.tile_prev.media_last = std::mem::take(&mut self.tile_prev.media);
+        self.tile_prev.drawn.clear();
         if !self.settings.tile_previews || self.map.in_transition() {
             self.tile_prev.hover_video = None;
             self.tile_prev.hover_wait = None;
@@ -234,6 +288,7 @@ impl App {
             let fade_in = (now.duration_since(born).as_secs_f32() / FADE_IN).min(1.0);
             fading |= fade_in < 1.0;
             let alpha = a * fade_in * smooth(MIN.x, FULL.x, r.width()) * smooth(MIN.y, FULL.y, r.height());
+            self.tile_prev.drawn.insert(rel.clone(), alpha);
             if alpha < 0.02 {
                 continue;
             }
@@ -385,6 +440,45 @@ impl App {
             ctx.request_repaint();
         }
         shown
+    }
+
+    /// A small icon for the kind of file (text, picture, sound, binary…) on file tiles too small or
+    /// too far away to show what's in them, so a zoomed-out map still says what its tiles are.
+    /// Call after `draw_tile_previews` (an icon fades out as its tile's preview fades in).
+    /// `named` gives, for tiles with a name drawn on them, how far down from the tile's top the
+    /// writing goes: the icon sits in the room under it.
+    pub(super) fn draw_kind_icons(&self, painter: &egui::Painter, zroot: &Node, root: &[u32], bounds: Rect, named: &HashMap<Vec<u32>, f32>) {
+        if !self.settings.tile_kind_icons || self.map.in_transition() {
+            return;
+        }
+        for (r, rel) in self.map.tiles_on_screen(bounds, KIND_TILE).into_iter().take(KIND_TILES) {
+            let Some(n) = zroot.at(&rel) else { continue };
+            if n.is_dir {
+                continue;
+            }
+            let shown = self.tile_prev.drawn.get(&rel).copied().unwrap_or(0.0);
+            if shown > 0.98 {
+                continue;
+            }
+            let Some(icon) = kind_icon(&n.name) else { continue };
+            let top = named.get(&rel).map_or(r.top(), |h| r.top() + h);
+            let room = Rect::from_min_max(pos2(r.left() + 3.0, top + 2.0), pos2(r.right() - 3.0, r.bottom() - 3.0));
+            let side = (room.width().min(room.height()) * 0.5).min(KIND_MOST);
+            if side < KIND_FROM {
+                continue;
+            }
+            let alpha = smooth(KIND_FROM, KIND_FULL, side) * (1.0 - shown);
+            let mut abs = root.to_vec();
+            abs.extend_from_slice(&rel);
+            // Ink like the names': dark on light tiles, light on dark ones, half strength so the
+            // tile's colour still leads.
+            let c = self.node_color(n, &abs);
+            let lum = (0.2126 * c.r() as f32 + 0.7152 * c.g() as f32 + 0.0722 * c.b() as f32) / 255.0;
+            let ink = if lum > 0.42 { Color32::from_rgb(10, 10, 12).gamma_multiply(0.55) } else { Color32::from_white_alpha(200) };
+            let at = Rect::from_center_size(room.center(), vec2(side, side));
+            let p = painter.with_clip_rect(r.intersect(painter.clip_rect()));
+            crate::kit::icons::paint(&p, at, icon, ink.gamma_multiply(alpha));
+        }
     }
 
     /// Ask for the previews of tiles not yet big enough for one but getting there: tiles nearly
@@ -802,6 +896,22 @@ fn wrap(text: &str, cols: usize, rows: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kind_icons_come_from_the_name() {
+        use crate::kit::icons::Icon;
+        assert_eq!(kind_icon("agent-1.jsonl"), Some(Icon::Text));
+        assert_eq!(kind_icon("notes.txt"), Some(Icon::Text));
+        assert_eq!(kind_icon("main.rs"), Some(Icon::Code));
+        assert_eq!(kind_icon("IMG_1.jpg"), Some(Icon::Image));
+        assert_eq!(kind_icon("clip.mp4"), Some(Icon::Film));
+        assert_eq!(kind_icon("track.flac"), Some(Icon::Wave));
+        assert_eq!(kind_icon("report.pdf"), Some(Icon::Document));
+        assert_eq!(kind_icon("sheet.xlsx"), Some(Icon::Table));
+        assert_eq!(kind_icon("pkg.zip"), Some(Icon::Archive));
+        assert_eq!(kind_icon("blob.dat"), Some(Icon::Binary));
+        assert_eq!(kind_icon("mystery.qqq"), None);
+    }
 
     #[test]
     fn which_tiles_can_show_contents() {

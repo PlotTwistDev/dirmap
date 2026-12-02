@@ -95,6 +95,24 @@ pub enum Icon {
     Ai,
     /// Extract an archive: an arrow rising out of an open tray.
     Unpack,
+    /// Plain text: lines of uneven length.
+    Text,
+    /// Source code and data: angle brackets round a slash.
+    Code,
+    /// A document (PDF, Word…): a page with a folded corner and lines on it.
+    Document,
+    /// A spreadsheet or table: a grid with a heading row.
+    Table,
+    /// A database: a stack of discs.
+    Database,
+    /// An archive: a box with a lid.
+    Archive,
+    /// Data that isn't text: a 0 and a 1.
+    Binary,
+    /// A font: a capital A.
+    Font,
+    /// A 3D model or scene: a cube.
+    Cube,
 }
 
 /// Draw `icon` filling `rect` (best square), in `color`.
@@ -451,6 +469,69 @@ pub fn paint(p: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
         Icon::Ai => {
             poly(&[(6.5, 3.0), (7.8, 7.2), (12.0, 8.5), (7.8, 9.8), (6.5, 14.0), (5.2, 9.8), (1.0, 8.5), (5.2, 7.2)], true);
             poly(&[(12.5, 1.0), (13.1, 2.9), (15.0, 3.5), (13.1, 4.1), (12.5, 6.0), (11.9, 4.1), (10.0, 3.5), (11.9, 2.9)], true);
+        }
+        Icon::Text => {
+            for (y, x1) in [(3.0, 14.0), (6.3, 11.5), (9.6, 14.0), (12.9, 8.5)] {
+                line((2.0, y), (x1, y));
+            }
+        }
+        Icon::Code => {
+            poly(&[(5.2, 4.2), (1.6, 8.0), (5.2, 11.8)], false);
+            poly(&[(10.8, 4.2), (14.4, 8.0), (10.8, 11.8)], false);
+            line((9.2, 2.8), (6.8, 13.2));
+        }
+        Icon::Document => {
+            poly(&[(3.0, 1.5), (9.5, 1.5), (13.0, 5.0), (13.0, 14.5), (3.0, 14.5)], true);
+            poly(&[(9.5, 1.5), (9.5, 5.0), (13.0, 5.0)], false);
+            for (y, x1) in [(7.5, 10.5), (10.0, 10.5), (12.5, 8.0)] {
+                line((5.5, y), (x1, y));
+            }
+        }
+        Icon::Table => {
+            rrect(1.5, 2.5, 14.5, 13.5, 1.2);
+            line((1.5, 6.2), (14.5, 6.2));
+            line((1.5, 9.9), (14.5, 9.9));
+            line((6.0, 2.5), (6.0, 13.5));
+            line((10.3, 6.2), (10.3, 13.5));
+        }
+        Icon::Database => {
+            let ring = |cy: f32, a0: f32, a1: f32, closed: bool| {
+                let n = 24;
+                let pts: Vec<(f32, f32)> = (0..=n).map(|i| {
+                    let a = a0 + (a1 - a0) * i as f32 / n as f32;
+                    (8.0 + 5.8 * a.cos(), cy + 2.1 * a.sin())
+                }).collect();
+                poly(&pts, closed);
+            };
+            ring(3.8, 0.0, TAU, true);
+            ring(8.0, 0.0, PI, false);
+            ring(12.2, 0.0, PI, false);
+            line((2.2, 3.8), (2.2, 12.2));
+            line((13.8, 3.8), (13.8, 12.2));
+        }
+        Icon::Archive => {
+            rrect(1.5, 2.5, 14.5, 5.8, 1.0);
+            poly(&[(2.6, 5.8), (2.6, 13.8), (13.4, 13.8), (13.4, 5.8)], false);
+            line((6.2, 8.8), (9.8, 8.8));
+        }
+        Icon::Binary => {
+            let n = 24;
+            let zero: Vec<(f32, f32)> = (0..n).map(|i| {
+                let a = i as f32 / n as f32 * TAU;
+                (5.0 + 2.6 * a.cos(), 8.0 + 4.8 * a.sin())
+            }).collect();
+            poly(&zero, true);
+            poly(&[(9.6, 5.0), (11.6, 3.2), (11.6, 12.8)], false);
+            line((9.6, 12.8), (13.6, 12.8));
+        }
+        Icon::Font => {
+            poly(&[(2.8, 14.0), (8.0, 2.0), (13.2, 14.0)], false);
+            line((4.9, 9.6), (11.1, 9.6));
+        }
+        Icon::Cube => {
+            poly(&[(8.0, 1.6), (14.0, 4.9), (14.0, 11.1), (8.0, 14.4), (2.0, 11.1), (2.0, 4.9)], true);
+            poly(&[(2.0, 4.9), (8.0, 8.2), (14.0, 4.9)], false);
+            line((8.0, 8.2), (8.0, 14.4));
         }
     }
 }

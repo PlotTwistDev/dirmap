@@ -232,6 +232,8 @@ pub struct Settings {
     pub show_labels: bool,
     /// Tiles big enough on screen show what's in the file (pictures, PDF pages, text).
     pub tile_previews: bool,
+    /// Tiles too small or far away for a preview show a small icon for the kind of file.
+    pub tile_kind_icons: bool,
     /// Which files Previous and Next (in previews and Quick Look) go through.
     pub browse_scope: BrowseScope,
     /// After the last file, Next goes back to the first.
@@ -340,6 +342,7 @@ impl Default for Settings {
             show_grid: false,
             show_labels: true,
             tile_previews: true,
+            tile_kind_icons: true,
             browse_scope: BrowseScope::Files,
             browse_wrap: false,
             follow_selection: true,
@@ -448,6 +451,7 @@ impl Settings {
                     show_grid: def.show_grid,
                     show_labels: def.show_labels,
                     tile_previews: def.tile_previews,
+                    tile_kind_icons: def.tile_kind_icons,
                     grid_color: def.grid_color,
                     selection_color: def.selection_color,
                     smooth_zoom: def.smooth_zoom,

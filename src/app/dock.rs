@@ -634,6 +634,11 @@ impl App {
             self.settings.tile_previews = previews;
             self.dialog.draft.tile_previews = previews;
         }
+        let mut kinds = self.settings.tile_kind_icons;
+        if ui.checkbox(&mut kinds, "Kind icons on tiles").on_hover_text("Small tiles show an icon for the kind of file").changed() {
+            self.settings.tile_kind_icons = kinds;
+            self.dialog.draft.tile_kind_icons = kinds;
+        }
     }
 
     /// Storage Analysis at the dock's folder, with the dock's view, colours and selection.
