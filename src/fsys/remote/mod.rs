@@ -3260,12 +3260,20 @@ mod upload_ownership {
     type Hook = Box<dyn FnOnce(&mut BTreeMap<String, Node>) + Send>;
 
     /// A server answered from memory, renaming as SFTP and WebDAV (Overwrite: F) do: never over
-    /// an item. `during` runs once, when the upload to its key (sent to that name's part) has
-    /// arrived; `fail` fails that upload instead.
+    /// an item. `during` runs once, when the upload to its key has arrived at a part (a hidden
+    /// `.dirmap-part` in the key's folder, so tests upload one file per folder); `fail` then
+    /// fails that upload before writing anything, and `cut` after writing that many bytes.
+    /// `put_at` continues a part from an offset, as SFTP does; `resumed` lists those offsets.
     struct Mem {
         files: Mutex<BTreeMap<String, Node>>,
         during: Mutex<Option<(String, Hook)>>,
         fail: Mutex<Option<(String, io::ErrorKind)>>,
+        cut: Mutex<Option<(String, usize, io::ErrorKind)>>,
+        resumed: Mutex<Vec<u64>>,
+    }
+
+    fn part_for(p: &str, k: &str) -> bool {
+        parent_of(p) == parent_of(k) && p.rsplit('/').next().is_some_and(|n| n.starts_with('.') && n.ends_with(".dirmap-part"))
     }
 
     fn parent_of(p: &str) -> &str {
@@ -3340,26 +3348,18 @@ mod upload_ownership {
             if !tick(b.len() as u64) {
                 return Err(stopped());
             }
-            {
-                let mut d = self.during.lock().unwrap();
-                if d.as_ref().is_some_and(|(k, _)| p == remote_part(k)) {
-                    let (_, h) = d.take().unwrap();
-                    h(&mut self.files.lock().unwrap());
-                }
+            self.arrive(p, Vec::new(), b)
+        }
+        fn put_at(&self, p: &str, offset: u64, input: &mut dyn Read, _: u64, tick: &mut dyn FnMut(u64) -> bool) -> io::Result<()> {
+            let mut b = Vec::new();
+            input.read_to_end(&mut b)?;
+            if !tick(b.len() as u64) {
+                return Err(stopped());
             }
-            {
-                let mut fl = self.fail.lock().unwrap();
-                if fl.as_ref().is_some_and(|(k, _)| p == remote_part(k)) {
-                    let (_, kind) = fl.take().unwrap();
-                    return Err(kind.into());
-                }
-            }
-            let mut f = self.files.lock().unwrap();
-            if f.get(parent_of(p)) != Some(&Node::Dir) {
-                return Err(io::ErrorKind::NotFound.into());
-            }
-            f.insert(p.into(), Node::File(b, 0));
-            Ok(())
+            let Some(Node::File(mut have, _)) = at(self, p) else { return Err(io::ErrorKind::NotFound.into()) };
+            have.truncate(offset as usize);
+            self.resumed.lock().unwrap().push(offset);
+            self.arrive(p, have, b)
         }
         fn touch(&self, p: &str, t: i64) -> io::Result<()> {
             if let Some(Node::File(_, m)) = self.files.lock().unwrap().get_mut(p) {
@@ -3375,6 +3375,39 @@ mod upload_ownership {
         }
     }
 
+    impl Mem {
+        /// `b` arriving at `p` after `head`, the part's bytes kept from before.
+        fn arrive(&self, p: &str, mut head: Vec<u8>, b: Vec<u8>) -> io::Result<()> {
+            {
+                let mut d = self.during.lock().unwrap();
+                if d.as_ref().is_some_and(|(k, _)| part_for(p, k)) {
+                    let (_, h) = d.take().unwrap();
+                    h(&mut self.files.lock().unwrap());
+                }
+            }
+            {
+                let mut fl = self.fail.lock().unwrap();
+                if fl.as_ref().is_some_and(|(k, _)| part_for(p, k)) {
+                    let (_, kind) = fl.take().unwrap();
+                    return Err(kind.into());
+                }
+            }
+            let mut f = self.files.lock().unwrap();
+            if f.get(parent_of(p)) != Some(&Node::Dir) {
+                return Err(io::ErrorKind::NotFound.into());
+            }
+            let cut = self.cut.lock().unwrap().take_if(|(k, _, _)| part_for(p, k));
+            if let Some((_, n, kind)) = cut {
+                head.extend_from_slice(&b[..n.min(b.len())]);
+                f.insert(p.into(), Node::File(head, 0));
+                return Err(kind.into());
+            }
+            head.extend_from_slice(&b);
+            f.insert(p.into(), Node::File(head, 0));
+            Ok(())
+        }
+    }
+
     const MINE: &[u8] = b"the only copy of these bytes";
     const THEIRS: &[u8] = b"someone else's file";
 
@@ -3387,6 +3420,8 @@ mod upload_ownership {
             files: Mutex::new(files),
             during: Mutex::new(during.map(|(k, h)| (k.to_string(), h))),
             fail: Mutex::new(fail.map(|(k, e)| (k.to_string(), e))),
+            cut: Mutex::new(None),
+            resumed: Mutex::new(Vec::new()),
         });
         let b: Arc<dyn Backend> = mem.clone();
         pool().lock().unwrap().insert((site.clone(), 0), Arc::new(Mutex::new(Some(b))));
@@ -3429,8 +3464,8 @@ mod upload_ownership {
     #[test]
     fn a_failed_folder_upload_removes_only_what_it_made() {
         // While `a` is sent another client puts a file into the folder the upload just made;
-        // then `b` fails. Its own `a` and empty folders go; the other file, and the folder
-        // holding it, stay.
+        // then `b` fails. Its own empty folder goes; the other file, and the folder holding it,
+        // stay. So does `a`, which the server can't show is still the upload's own (F-028).
         let (site, mem, d) = server("tidy", Some(("/up/tree/a", theirs_at("/up/tree/theirs"))), Some(("/up/tree/sub/b", io::ErrorKind::PermissionDenied)));
         let src = d.join("tree");
         fs::create_dir_all(src.join("sub")).unwrap();
@@ -3440,7 +3475,8 @@ mod upload_ownership {
         assert!(!out.errors.is_empty(), "{out:?}");
         assert_eq!(at(&mem, "/up/tree/theirs"), Some(Node::File(THEIRS.to_vec(), 7)), "ANOTHER CLIENT'S FILE MUST SURVIVE");
         assert_eq!(at(&mem, "/up/tree"), Some(Node::Dir), "the folder holding it stays");
-        assert_eq!(at(&mem, "/up/tree/a"), None, "the upload's own file is tidied");
+        assert!(matches!(at(&mem, "/up/tree/a"), Some(Node::File(b, _)) if b == MINE), "a copied file is kept, not removed by name");
+        assert!(out.errors.iter().any(|e| e.contains("/up/tree/a")), "and named in the error: {out:?}");
         assert_eq!(at(&mem, "/up/tree/sub"), None, "the upload's own empty folder is tidied");
         assert!(parts(&mem).is_empty(), "{:?}", parts(&mem));
         assert_eq!(fs::read(src.join("sub/b")).unwrap(), MINE, "the source stays");
@@ -3483,6 +3519,134 @@ mod upload_ownership {
         upload_file(&e, &site, "/up/f", &Ctl::default()).unwrap();
         assert!(matches!(at(&mem, "/up/f"), Some(Node::File(b, _)) if b == b"edited"));
         assert!(parts(&mem).is_empty(), "{:?}", parts(&mem));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// Puts the fake back whenever a retry drops the connection (`drop_conn`), as reconnecting
+    /// to a real server would; stops when the returned guard is dropped.
+    struct Redial(Arc<std::sync::atomic::AtomicBool>);
+    impl Drop for Redial {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+    fn redial(site: &Site, mem: &Arc<Mem>) -> Redial {
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let slot = pool().lock().unwrap().get(&(site.clone(), 0)).cloned().unwrap();
+        let (b, d): (Arc<dyn Backend>, _) = (mem.clone(), done.clone());
+        std::thread::spawn(move || {
+            while !d.load(Ordering::Relaxed) {
+                {
+                    let mut s = slot.lock().unwrap_or_else(|e| e.into_inner());
+                    if s.is_none() {
+                        *s = Some(b.clone());
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        Redial(done)
+    }
+
+    fn mtime(p: &Path) -> i64 {
+        fs::metadata(p).unwrap().modified().unwrap().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64
+    }
+
+    fn move_one(site: &Site, src: &Path) -> crate::transfer::Outcome {
+        crate::transfer::transfer(std::slice::from_ref(&src.to_path_buf()), &path_of(site, "/up"), false, &mut |_| crate::transfer::Choice::Stop)
+    }
+
+    #[test]
+    fn a_failed_upload_keeps_a_copied_file_replaced_with_one_of_the_same_size_and_time() {
+        // F-028: `a` is copied; another client then replaces it with different bytes of the same
+        // size and time; then `b` fails. Size and time don't show whose file it is, so it stays.
+        const SAME_SIZE: &[u8] = b"a different file, same size!";
+        assert_eq!(SAME_SIZE.len(), MINE.len());
+        let d0 = std::env::temp_dir().join(format!("dirmap-upown-samemeta-src-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d0);
+        fs::create_dir_all(d0.join("tree/sub")).unwrap();
+        fs::write(d0.join("tree/a"), MINE).unwrap();
+        fs::write(d0.join("tree/sub/b"), MINE).unwrap();
+        let t = mtime(&d0.join("tree/a"));
+        let swap: Hook = Box::new(move |f| {
+            f.insert("/up/tree/a".into(), Node::File(SAME_SIZE.to_vec(), t));
+        });
+        let (site, mem, d) = server("samemeta", Some(("/up/tree/sub/b", swap)), Some(("/up/tree/sub/b", io::ErrorKind::PermissionDenied)));
+        let out = move_one(&site, &d0.join("tree"));
+        assert!(!out.errors.is_empty(), "{out:?}");
+        assert_eq!(at(&mem, "/up/tree/a"), Some(Node::File(SAME_SIZE.to_vec(), t)), "THE REPLACEMENT MUST SURVIVE");
+        assert!(out.errors.iter().any(|e| e.contains("/up/tree/a")), "what was left is named: {out:?}");
+        assert_eq!(fs::read(d0.join("tree/a")).unwrap(), MINE, "the source stays");
+        let _ = fs::remove_dir_all(&d);
+        let _ = fs::remove_dir_all(&d0);
+    }
+
+    /// A part another upload of `/up/f` left at the part name uploads used to share, marked with
+    /// the source's time as a failed upload's was.
+    const STALE: &[u8] = b"XXXXXXXXXX";
+
+    fn stale_part(mem: &Mem, src: &Path) {
+        mem.files.lock().unwrap().insert("/up/.f.dirmap-part".into(), Node::File(STALE.to_vec(), mtime(src)));
+    }
+
+    #[test]
+    fn an_upload_never_continues_a_part_it_did_not_write() {
+        // F-027: a Move used to continue the stale part, publish its bytes and remove the source.
+        let (site, mem, d) = server("stale", None, None);
+        let src = d.join("f");
+        fs::write(&src, MINE).unwrap();
+        stale_part(&mem, &src);
+        let out = move_one(&site, &src);
+        assert!(out.errors.is_empty(), "{out:?}");
+        assert!(matches!(at(&mem, "/up/f"), Some(Node::File(b, _)) if b == MINE), "THE UPLOAD MUST HOLD THE SOURCE'S BYTES: {:?}", at(&mem, "/up/f"));
+        assert!(matches!(at(&mem, "/up/.f.dirmap-part"), Some(Node::File(b, _)) if b == STALE), "a part it didn't write is left alone");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_retry_after_a_failure_before_writing_never_continues_a_stale_part() {
+        // D-004: the first try times out before writing anything; the retry used to take the
+        // stale part as its own.
+        let (site, mem, d) = server("prewrite", None, Some(("/up/f", io::ErrorKind::TimedOut)));
+        let _r = redial(&site, &mem);
+        let src = d.join("f");
+        fs::write(&src, MINE).unwrap();
+        stale_part(&mem, &src);
+        let out = move_one(&site, &src);
+        assert!(out.errors.is_empty(), "{out:?}");
+        assert!(matches!(at(&mem, "/up/f"), Some(Node::File(b, _)) if b == MINE), "THE UPLOAD MUST HOLD THE SOURCE'S BYTES: {:?}", at(&mem, "/up/f"));
+        assert!(matches!(at(&mem, "/up/.f.dirmap-part"), Some(Node::File(b, _)) if b == STALE), "a part it didn't write is left alone");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_retry_continues_the_part_it_wrote() {
+        // The connection drops after 10 bytes; the retry continues from there.
+        let (site, mem, d) = server("ownretry", None, None);
+        *mem.cut.lock().unwrap() = Some(("/up/f".into(), 10, io::ErrorKind::TimedOut));
+        let _r = redial(&site, &mem);
+        let src = d.join("f");
+        fs::write(&src, MINE).unwrap();
+        let out = move_one(&site, &src);
+        assert!(out.errors.is_empty(), "{out:?}");
+        assert!(matches!(at(&mem, "/up/f"), Some(Node::File(b, _)) if b == MINE), "{:?}", at(&mem, "/up/f"));
+        assert_eq!(*mem.resumed.lock().unwrap(), vec![10], "continued from its own 10 bytes");
+        assert!(parts(&mem).is_empty(), "{:?}", parts(&mem));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_failed_upload_removes_its_own_part() {
+        // Nothing continues a part from another upload now, so a failed one leaves nothing.
+        let (site, mem, d) = server("ownpart", None, None);
+        *mem.cut.lock().unwrap() = Some(("/up/f".into(), 10, io::ErrorKind::PermissionDenied));
+        let src = d.join("f");
+        fs::write(&src, MINE).unwrap();
+        let out = move_one(&site, &src);
+        assert!(!out.errors.is_empty(), "{out:?}");
+        assert_eq!(at(&mem, "/up/f"), None);
+        assert!(parts(&mem).is_empty(), "{:?}", parts(&mem));
+        assert_eq!(fs::read(&src).unwrap(), MINE, "the source stays");
         let _ = fs::remove_dir_all(&d);
     }
 }
