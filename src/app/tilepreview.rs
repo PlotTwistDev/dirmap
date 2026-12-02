@@ -363,6 +363,10 @@ impl App {
                         p.rect_filled(Rect::from_min_max(pos2(x + bw * 0.15, mid - h), pos2(x + bw * 0.85, mid + h)), 1.0, ink);
                     }
                 }
+                Got::Text(text) if text.starts_with(thumbs::TABLE) => {
+                    let c = self.node_color(n, &abs);
+                    draw_table(&p, inner, &text, c, alpha);
+                }
                 Got::Text(text) => {
                     // A page of text, as much as fits; the type grows as the tile does.
                     p.rect_filled(inner, 2.0, Color32::from_rgb(20, 22, 26).gamma_multiply(alpha));
@@ -871,6 +875,114 @@ fn wave_run(n: usize, most: usize) -> usize {
 
 /// The first `rows` lines of `text` wrapped to `cols` characters, breaking at the last space
 /// that fits (mid-word when there's none).
+/// A database tile: its largest table drawn as a table. A bar with the table's name and how many
+/// rows it has, a row of column names on the tile's colour, then the rows, striped, with lines
+/// between the columns. Text from `thumbs::table_snippet`.
+fn draw_table(p: &egui::Painter, inner: Rect, text: &str, tint: Color32, alpha: f32) {
+    let mut lines = text.lines();
+    let title: Vec<&str> = lines.next().unwrap_or("").trim_start_matches(thumbs::TABLE).split(thumbs::CELL).collect();
+    let rows: Vec<Vec<&str>> = lines.map(|l| l.split(thumbs::CELL).collect()).collect();
+    let ink = Color32::from_rgb(214, 218, 224).gamma_multiply(alpha);
+    let faint = Color32::from_rgb(150, 156, 166).gamma_multiply(alpha);
+    p.rect_filled(inner, 2.0, Color32::from_rgb(17, 20, 27).gamma_multiply(alpha));
+    let size = (inner.width() / 46.0).clamp(7.0, 13.0);
+    let font = FontId::monospace(size);
+    let row_h = (size * 1.55).round();
+    let char_w = size * 0.6;
+    // The bar along the top: a database mark, the table's name, its rows.
+    let bar = Rect::from_min_size(inner.min, vec2(inner.width(), row_h + 4.0));
+    p.rect_filled(bar, 2.0, style::blend(Color32::from_rgb(17, 20, 27), tint, 0.18).gamma_multiply(alpha));
+    let mark = Rect::from_min_size(pos2(bar.left() + 5.0, bar.center().y - size * 0.55), vec2(size * 1.1, size * 1.1));
+    crate::kit::icons::paint(p, mark, Icon::Database, style::blend(tint, Color32::WHITE, 0.3).gamma_multiply(alpha));
+    let name = title.first().copied().unwrap_or("");
+    let count: usize = title.get(1).and_then(|n| n.parse().ok()).unwrap_or(0);
+    let tables: usize = title.get(2).and_then(|n| n.parse().ok()).unwrap_or(1);
+    let mut about = format!("{} rows", group_digits(count));
+    if tables > 1 {
+        about.push_str(&format!(" · {tables} tables"));
+    }
+    let text_left = mark.right() + 5.0;
+    let room = ((bar.right() - text_left - 6.0) / char_w).max(0.0) as usize;
+    let line = clip_chars(&format!("{name}  {about}"), room);
+    let name_len = name.chars().count().min(line.chars().count());
+    let (a, b) = line.split_at(line.char_indices().nth(name_len).map_or(line.len(), |(i, _)| i));
+    p.text(pos2(text_left, bar.center().y), Align2::LEFT_CENTER, a, font.clone(), ink);
+    p.text(pos2(text_left + name_len as f32 * char_w, bar.center().y), Align2::LEFT_CENTER, b, font.clone(), faint);
+    // Columns as wide as their longest cell shown (3 to 18 characters), as many as fit.
+    let area = Rect::from_min_max(pos2(inner.left(), bar.bottom()), inner.max);
+    let ncols = rows.iter().map(|r| r.len()).max().unwrap_or(0);
+    let mut widths: Vec<f32> = Vec::new();
+    let mut x = area.left();
+    for c in 0..ncols {
+        if x >= area.right() {
+            break;
+        }
+        let chars = rows.iter().take(40).filter_map(|r| r.get(c)).map(|s| s.chars().count()).max().unwrap_or(0).clamp(3, 18);
+        let w = chars as f32 * char_w + 10.0;
+        widths.push(w);
+        x += w;
+    }
+    let shown_rows = ((area.height() / row_h).floor() as usize).min(rows.len());
+    for (i, row) in rows.iter().take(shown_rows).enumerate() {
+        let top = area.top() + i as f32 * row_h;
+        let band = Rect::from_min_size(pos2(area.left(), top), vec2(area.width(), row_h));
+        if i == 0 {
+            // Column names on the tile's own colour.
+            p.rect_filled(band, 0.0, style::blend(Color32::from_rgb(17, 20, 27), tint, 0.42).gamma_multiply(alpha));
+        } else if i % 2 == 0 {
+            p.rect_filled(band, 0.0, Color32::from_white_alpha(9).gamma_multiply(alpha));
+        }
+        let mut x = area.left();
+        for (c, w) in widths.iter().enumerate() {
+            if let Some(cell) = row.get(c) {
+                let fits = ((w - 10.0) / char_w).max(1.0) as usize;
+                let colour = if i == 0 { Color32::WHITE.gamma_multiply(alpha) } else { ink };
+                p.text(pos2(x + 5.0, band.center().y), Align2::LEFT_CENTER, clip_chars(cell, fits), font.clone(), colour);
+            }
+            x += w;
+        }
+    }
+    // Lines between the columns, and under the names.
+    let rule = egui::Stroke::new(1.0, Color32::from_white_alpha(28).gamma_multiply(alpha));
+    let bottom = area.top() + shown_rows as f32 * row_h;
+    let mut x = area.left();
+    for w in &widths {
+        x += w;
+        if x < area.right() {
+            p.line_segment([pos2(x, area.top()), pos2(x, bottom)], rule);
+        }
+    }
+    if shown_rows > 1 {
+        p.line_segment([pos2(area.left(), area.top() + row_h), pos2(area.right(), area.top() + row_h)], egui::Stroke::new(1.0, Color32::from_white_alpha(60).gamma_multiply(alpha)));
+    }
+}
+
+/// `s` cut to `n` characters, ending in "…" when cut.
+fn clip_chars(s: &str, n: usize) -> String {
+    if s.chars().count() <= n {
+        return s.to_string();
+    }
+    if n == 0 {
+        return String::new();
+    }
+    let mut out: String = s.chars().take(n - 1).collect();
+    out.push('…');
+    out
+}
+
+/// 1234567 as "1,234,567".
+fn group_digits(n: usize) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
 fn wrap(text: &str, cols: usize, rows: usize) -> String {
     let cols = cols.max(1);
     let mut out: Vec<String> = Vec::new();
@@ -896,6 +1008,14 @@ fn wrap(text: &str, cols: usize, rows: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn table_text_helpers() {
+        assert_eq!(clip_chars("created_at", 6), "creat…");
+        assert_eq!(clip_chars("id", 6), "id");
+        assert_eq!(group_digits(1234567), "1,234,567");
+        assert_eq!(group_digits(999), "999");
+    }
 
     #[test]
     fn kind_icons_come_from_the_name() {
