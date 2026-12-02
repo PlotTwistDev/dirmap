@@ -74,7 +74,7 @@ pub fn open_copy(path: &Path) -> io::Result<PathBuf> {
     fs::create_dir_all(&dir)?;
     let name = local_name(p.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("file"))?.to_string();
     let local = dir.join(&name);
-    download_file(&site, &p, &local, m, &Ctl::default())?;
+    download_replacing(&site, &p, &local, m, &Ctl::default())?;
     let seen = local_state(&local).unwrap_or((0, None));
     let mut list = edits().lock().unwrap();
     list.retain(|e| e.info.remote != path);

@@ -468,8 +468,12 @@ fn copy_owned(src: &Path, to: &Path, ctl: &Ctl) -> io::Result<()> {
     if !ctl.go_on() {
         return Err(Ctl::stopped());
     }
+    if remote::is_remote(src) && !remote::is_remote(to) {
+        // From a server: it tidies only what it made itself (P-012), so nothing here.
+        return remote::download_new(src, to, ctl);
+    }
     if remote::is_remote(src) || remote::is_remote(to) || archive::inside(src) {
-        // Servers and archives can't be claimed this way here; as before.
+        // To servers, and out of archives, can't be claimed this way here; as before.
         return copy_tree(src, to, ctl).inspect_err(|_| {
             let _ = actions::delete(to);
         });

@@ -1073,6 +1073,51 @@ pub fn copy_tree(src: &Path, dest: &Path, ctl: &Ctl) -> io::Result<()> {
     copy_tree_in(src, dest, ctl, None)
 }
 
+/// Copy a server file or folder to `to` here, a name that was free when looked at (P-012). A file
+/// is put there only if nothing has taken the name meanwhile, and a failed one leaves nothing
+/// there, so there's nothing to tidy. A folder is made first, which fails if the name is taken;
+/// a failed copy removes it again only while it is still that same folder. (Items something
+/// else puts in it during the copy go with it, and a swap between that check and the removal
+/// isn't covered.)
+pub fn download_new(src: &Path, to: &Path, ctl: &Ctl) -> io::Result<()> {
+    if !ctl.go_on() {
+        return Err(stopped());
+    }
+    let (site, p) = site_path(src)?;
+    let m = with(&site, |c| c.stat(&p))?;
+    if !m.is_dir || m.is_link {
+        return download_file(&site, &p, to, m, ctl);
+    }
+    fs::create_dir(to)?;
+    let made = fs::symlink_metadata(to)?;
+    let r = listed_fresh(&site, &p).and_then(|items| {
+        for (n, _) in items {
+            if n != "." && n != ".." {
+                copy_tree(&path_of(&site, &join(&p, &n)), &to.join(local_name(&n)?), ctl)?;
+            }
+        }
+        Ok(())
+    });
+    if r.is_err() && fs::symlink_metadata(to).is_ok_and(|now| same_entry(&now, &made)) {
+        let _ = crate::actions::delete(to);
+    }
+    r
+}
+
+/// Two looks at a name found the same file system entry.
+fn same_entry(a: &fs::Metadata, b: &fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        a.dev() == b.dev() && a.ino() == b.ino()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (a, b);
+        false
+    }
+}
+
 /// `copy_tree`, with `root` the local folder being uploaded once inside one: a link in it is
 /// followed only when what it points to is inside that folder too, so a link to a private
 /// file elsewhere (`~/.ssh/id_ed25519`) left in a folder isn't sent to a server with it. A
@@ -1095,11 +1140,12 @@ fn copy_tree_in(src: &Path, dest: &Path, ctl: &Ctl, root: Option<&Path>) -> io::
             } else {
                 // Server to server, through a temporary file here.
                 let tmp = temp_file(src);
-                let r = download_file(&ss, &sp, &tmp, m, ctl).and_then(|_| {
-                    // The bytes are counted once.
-                    ctl.bytes_done.fetch_sub(m.len.min(ctl.bytes_done.load(Ordering::Relaxed)), Ordering::Relaxed);
-                    upload_file(&tmp, &ds, &dp, ctl)
-                });
+                // Only a download that succeeded put its file at `tmp`, so only then is it removed:
+                // after a failure, whatever has that name isn't this copy's (P-012).
+                download_file(&ss, &sp, &tmp, m, ctl)?;
+                // The bytes are counted once.
+                ctl.bytes_done.fetch_sub(m.len.min(ctl.bytes_done.load(Ordering::Relaxed)), Ordering::Relaxed);
+                let r = upload_file(&tmp, &ds, &dp, ctl);
                 let _ = fs::remove_file(&tmp);
                 r
             }
@@ -1278,7 +1324,8 @@ fn has_label(f: &fs::File, label: &[u8]) -> bool {
 fn open_part(part: &Path, label: &[u8]) -> io::Result<(fs::File, bool)> {
     let opts = |create: bool| {
         let mut o = fs::OpenOptions::new();
-        o.write(true).truncate(false).create_new(create);
+        // Readable too, so a drive without exclusive rename can be given a copy (P-012).
+        o.read(true).write(true).truncate(false).create_new(create);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
@@ -1342,7 +1389,20 @@ fn discard_part(part: &Path, f: &fs::File) {
 /// once all of it has arrived and its size matches the server's, so a cut-off download never
 /// looks like a finished file. A dropped connection is tried again (continuing where it got to,
 /// where the server allows); a part left by a failure is continued next time.
+///
+/// It's put in place only if nothing is at `dest` by then (P-012): something that appeared there
+/// while it downloaded is left alone and the download fails with `AlreadyExists`.
 fn download_file(site: &Site, p: &str, dest: &Path, m: Meta, ctl: &Ctl) -> io::Result<()> {
+    download_to(site, p, dest, m, ctl, false)
+}
+
+/// `download_file` into Filescape's own private temporary folder (a preview's copy, a copy to
+/// edit), where a copy left from before is replaced.
+fn download_replacing(site: &Site, p: &str, dest: &Path, m: Meta, ctl: &Ctl) -> io::Result<()> {
+    download_to(site, p, dest, m, ctl, true)
+}
+
+fn download_to(site: &Site, p: &str, dest: &Path, m: Meta, ctl: &Ctl, replace: bool) -> io::Result<()> {
     use std::io::{Seek, SeekFrom};
     set_current(ctl, p.rsplit('/').next().unwrap_or(p));
     let part = part_name(dest);
@@ -1437,9 +1497,69 @@ fn download_file(site: &Site, p: &str, dest: &Path, m: Meta, ctl: &Ctl) -> io::R
         let _ = f.set_modified(t);
     }
     // Only this download's own part is put in place, never whatever took its name meanwhile.
-    // (A swap in the instant between this check and the rename isn't covered.)
     still_ours(&part, &f)?;
-    fs::rename(&part, dest)
+    if replace {
+        return fs::rename(&part, dest);
+    }
+    let r = publish_new(&part, &f, dest);
+    // Left at the part's name only if the drive needed a copy, or it couldn't be put in place;
+    // removed only while it's still this download's own.
+    discard_part(&part, &f);
+    r
+}
+
+/// Something appeared where a download was going while it downloaded.
+fn appeared(dest: &Path) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        format!("{} appeared while it was downloading, so it was left alone and the download wasn't put there", dest.display()),
+    )
+}
+
+/// Put a complete part `f` (at `part`) at `dest`, never over anything (P-012). The rename itself
+/// refuses a taken name; then what arrived at `dest` is checked to be `f`, since a stranger could
+/// have taken the part's name after the last check: if so it's put back, never over anything.
+/// A drive that can't rename exclusively (exFAT, FAT) gets a new file made only if the name is
+/// free, with `f`'s bytes, and the part is then removed by the caller.
+fn publish_new(part: &Path, f: &fs::File, dest: &Path) -> io::Result<()> {
+    match crate::transfer::rename_no_replace(part, dest) {
+        Ok(()) => {
+            if fs::symlink_metadata(dest).is_ok_and(|now| f.metadata().is_ok_and(|mine| same_entry(&now, &mine))) {
+                return Ok(());
+            }
+            let _ = crate::transfer::rename_no_replace(dest, part);
+            Err(not_ours(part))
+        }
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(appeared(dest)),
+        Err(e) if e.kind() == io::ErrorKind::Unsupported => copy_new(f, dest),
+        Err(e) => Err(e),
+    }
+}
+
+/// `f`'s bytes into a new file at `dest`, made only if nothing is there.
+fn copy_new(f: &fs::File, dest: &Path) -> io::Result<()> {
+    use std::io::{Seek, SeekFrom};
+    let mut o = fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut out = o.open(dest).map_err(|e| if e.kind() == io::ErrorKind::AlreadyExists { appeared(dest) } else { e })?;
+    let mut from = f;
+    let r = from.seek(SeekFrom::Start(0)).and_then(|_| io::copy(&mut from, &mut out)).and_then(|_| out.flush());
+    if let Err(e) = r {
+        // Only the file made here is removed, not whatever has taken its name since.
+        if still_ours(dest, &out).is_ok() {
+            let _ = fs::remove_file(dest);
+        }
+        return Err(e);
+    }
+    if let Ok(t) = f.metadata().and_then(|d| d.modified()) {
+        let _ = out.set_modified(t);
+    }
+    Ok(())
 }
 
 /// Upload one file. It's written to `.name.dirmap-part` in the server folder and renamed over
@@ -1657,7 +1777,7 @@ pub fn fetch(path: &Path, max: u64) -> io::Result<PathBuf> {
         return Ok(dest);
     }
     fs::create_dir_all(&dir)?;
-    download_file(&site, &p, &dest, m, &Ctl::default())?;
+    download_replacing(&site, &p, &dest, m, &Ctl::default())?;
     Ok(dest)
 }
 
