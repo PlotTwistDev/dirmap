@@ -367,6 +367,14 @@ impl App {
                     let c = self.node_color(n, &abs);
                     draw_table(&p, inner, &text, c, alpha);
                 }
+                Got::Text(text) if is_markdown(&n.name) => {
+                    p.rect_filled(inner, 2.0, Color32::from_rgb(20, 22, 26).gamma_multiply(alpha));
+                    let body = (inner.width() / 40.0).clamp(7.5, 15.0);
+                    let mut job = markdown_job(&text, body, alpha);
+                    job.wrap.max_width = (inner.width() - 14.0).max(10.0);
+                    let galley = p.layout_job(job);
+                    p.galley(inner.min + vec2(7.0, 6.0), galley, Color32::WHITE);
+                }
                 Got::Text(text) => {
                     // A page of text, as much as fits; the type grows as the tile does.
                     p.rect_filled(inner, 2.0, Color32::from_rgb(20, 22, 26).gamma_multiply(alpha));
@@ -957,6 +965,179 @@ fn draw_table(p: &egui::Painter, inner: Rect, text: &str, tint: Color32, alpha: 
     }
 }
 
+fn is_markdown(name: &str) -> bool {
+    crate::formats::by_name(name).is_some_and(|f| f.id == "markdown")
+}
+
+/// Markdown laid out for a tile, formatted rather than raw: headings larger and brighter, bold
+/// bright, italics slanted, `code` and fenced blocks in monospace on a darker band, list items
+/// with bullets, quotes with a bar, links as their words. `body` is the body text's size.
+fn markdown_job(text: &str, body: f32, alpha: f32) -> egui::text::LayoutJob {
+    use egui::text::{LayoutJob, TextFormat};
+    let plain = Color32::from_rgb(200, 205, 212).gamma_multiply(alpha);
+    let bright = Color32::from_rgb(240, 242, 246).gamma_multiply(alpha);
+    let quiet = Color32::from_rgb(140, 147, 158).gamma_multiply(alpha);
+    let code_ink = Color32::from_rgb(170, 214, 160).gamma_multiply(alpha);
+    let code_bg = Color32::from_rgb(9, 10, 13).gamma_multiply(alpha);
+    let link = Color32::from_rgb(130, 180, 240).gamma_multiply(alpha);
+    let mut job = LayoutJob::default();
+    let fmt = |size: f32, color: Color32| TextFormat { font_id: FontId::proportional(size), color, ..Default::default() };
+    let mut in_code = false;
+    let mut blank = false;
+    for raw in text.lines() {
+        let line = raw.trim_end();
+        let t = line.trim_start();
+        if t.starts_with("```") || t.starts_with("~~~") {
+            in_code = !in_code;
+            continue;
+        }
+        if in_code {
+            let f = TextFormat { font_id: FontId::monospace(body * 0.9), color: code_ink, background: code_bg, ..Default::default() };
+            job.append(&format!("{line}\n"), 0.0, f);
+            blank = false;
+            continue;
+        }
+        if t.is_empty() {
+            // One small gap between blocks, however many blank lines.
+            if !blank && !job.text.is_empty() {
+                job.append("\n", 0.0, fmt(body * 0.45, plain));
+            }
+            blank = true;
+            continue;
+        }
+        blank = false;
+        // Headings: # to ######.
+        let hashes = t.chars().take_while(|c| *c == '#').count();
+        if (1..=6).contains(&hashes) && t[hashes..].starts_with(' ') {
+            let size = body * [1.55, 1.35, 1.2, 1.1, 1.0, 1.0][hashes - 1];
+            inline(&mut job, t[hashes..].trim().trim_end_matches('#').trim(), size, bright, link, code_ink, code_bg);
+            job.append("\n", 0.0, fmt(size, bright));
+            continue;
+        }
+        // A rule.
+        if t.len() >= 3 && (t.chars().all(|c| c == '-' || c == ' ') || t.chars().all(|c| c == '*' || c == ' ') || t.chars().all(|c| c == '_' || c == ' ')) && t.chars().filter(|c| !c.is_whitespace()).count() >= 3 {
+            job.append("────────────\n", 0.0, TextFormat { font_id: FontId::monospace(body), color: quiet, ..Default::default() });
+            continue;
+        }
+        let indent = (line.len() - t.len()) / 2;
+        let pad = "    ".repeat(indent.min(4));
+        // A quote.
+        if let Some(rest) = t.strip_prefix('>') {
+            job.append(&format!("{pad}│ "), 0.0, TextFormat { font_id: FontId::monospace(body), color: quiet, ..Default::default() });
+            let mut q = TextFormat { italics: true, ..fmt(body, quiet) };
+            q.color = quiet;
+            let start = job.sections.len();
+            inline(&mut job, rest.trim_start(), body, quiet, link, code_ink, code_bg);
+            for s in &mut job.sections[start..] {
+                s.format.italics = true;
+            }
+            job.append("\n", 0.0, q);
+            continue;
+        }
+        // List items: bullets and numbers, and task boxes.
+        let (lead, rest) = if let Some(r) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")).or_else(|| t.strip_prefix("+ ")) {
+            if let Some(r2) = r.strip_prefix("[ ] ") {
+                ("☐ ".to_string(), r2)
+            } else if let Some(r2) = r.strip_prefix("[x] ").or_else(|| r.strip_prefix("[X] ")) {
+                ("☑ ".to_string(), r2)
+            } else {
+                ("• ".to_string(), r)
+            }
+        } else if let Some(dot) = t.find(". ").filter(|&i| i > 0 && i <= 3 && t[..i].chars().all(|c| c.is_ascii_digit())) {
+            (format!("{} ", &t[..=dot]), &t[dot + 2..])
+        } else {
+            (String::new(), t)
+        };
+        if !lead.is_empty() || !pad.is_empty() {
+            job.append(&format!("{pad}{lead}"), 0.0, fmt(body, quiet));
+        }
+        inline(&mut job, rest, body, plain, link, code_ink, code_bg);
+        job.append("\n", 0.0, fmt(body, plain));
+    }
+    job
+}
+
+/// One line's text with its inline marks: **bold** (bright), *italic* or _italic_, `code`,
+/// ~~struck~~, [links](…) and ![pictures](…) as their words.
+fn inline(job: &mut egui::text::LayoutJob, s: &str, size: f32, color: Color32, link: Color32, code_ink: Color32, code_bg: Color32) {
+    use egui::text::TextFormat;
+    let bright = Color32::WHITE.gamma_multiply(color.a() as f32 / 255.0);
+    let (mut bold, mut italic, mut strike) = (false, false, false);
+    let mut word = String::new();
+    let flush = |job: &mut egui::text::LayoutJob, word: &mut String, bold: bool, italic: bool, strike: bool| {
+        if word.is_empty() {
+            return;
+        }
+        let mut f = TextFormat { font_id: FontId::proportional(size), color: if bold { bright } else { color }, italics: italic, ..Default::default() };
+        if strike {
+            f.strikethrough = egui::Stroke::new(1.0, color);
+        }
+        job.append(word, 0.0, f);
+        word.clear();
+    };
+    let chars: Vec<char> = s.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let next = chars.get(i + 1).copied();
+        if c == '\\' && next.is_some_and(|n| n.is_ascii_punctuation()) {
+            word.push(next.unwrap_or(c));
+            i += 2;
+            continue;
+        }
+        if c == '`' {
+            if let Some(end) = chars[i + 1..].iter().position(|&x| x == '`') {
+                flush(job, &mut word, bold, italic, strike);
+                let code: String = chars[i + 1..i + 1 + end].iter().collect();
+                job.append(&code, 0.0, TextFormat { font_id: FontId::monospace(size * 0.9), color: code_ink, background: code_bg, ..Default::default() });
+                i += end + 2;
+                continue;
+            }
+        }
+        if (c == '*' || c == '_') && next == Some(c) {
+            flush(job, &mut word, bold, italic, strike);
+            bold = !bold;
+            i += 2;
+            continue;
+        }
+        if c == '~' && next == Some('~') {
+            flush(job, &mut word, bold, italic, strike);
+            strike = !strike;
+            i += 2;
+            continue;
+        }
+        // A single * or _ starts or ends italics when it touches a word (not snake_case).
+        if c == '*' || (c == '_' && (i == 0 || !chars[i - 1].is_alphanumeric())) || (c == '_' && italic && !next.is_some_and(|n| n.is_alphanumeric())) {
+            let opens = !italic && next.is_some_and(|n| !n.is_whitespace());
+            if opens || italic {
+                flush(job, &mut word, bold, italic, strike);
+                italic = !italic;
+                i += 1;
+                continue;
+            }
+        }
+        // [words](target) and ![alt](target): just the words, links coloured.
+        if c == '[' || (c == '!' && next == Some('[')) {
+            let open = if c == '!' { i + 1 } else { i };
+            if let Some(close) = chars[open + 1..].iter().position(|&x| x == ']').map(|k| open + 1 + k) {
+                if chars.get(close + 1) == Some(&'(') {
+                    if let Some(end) = chars[close + 2..].iter().position(|&x| x == ')').map(|k| close + 2 + k) {
+                        flush(job, &mut word, bold, italic, strike);
+                        let words: String = chars[open + 1..close].iter().collect();
+                        let f = TextFormat { font_id: FontId::proportional(size), color: if c == '!' { color } else { link }, italics: c == '!', ..Default::default() };
+                        job.append(&if c == '!' { format!("[{words}]") } else { words }, 0.0, f);
+                        i = end + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        word.push(c);
+        i += 1;
+    }
+    flush(job, &mut word, bold, italic, strike);
+}
+
 /// `s` cut to `n` characters, ending in "…" when cut.
 fn clip_chars(s: &str, n: usize) -> String {
     if s.chars().count() <= n {
@@ -1008,6 +1189,15 @@ fn wrap(text: &str, cols: usize, rows: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn markdown_is_formatted_for_tiles() {
+        let job = markdown_job("# Title\n\nSome **bold** and `code`, [a link](http://x), snake_case.\n- one\n1. two\n```\nlet x = 1;\n```", 10.0, 1.0);
+        assert_eq!(job.text, "Title\n\nSome bold and code, a link, snake_case.\n• one\n1. two\nlet x = 1;\n");
+        assert!(job.sections.iter().any(|s| s.format.font_id.size > 14.0), "the heading is bigger");
+        assert!(job.sections.iter().any(|s| s.format.font_id.family == egui::FontFamily::Monospace), "code is monospace");
+        assert!(is_markdown("README.md") && !is_markdown("notes.txt"));
+    }
 
     #[test]
     fn table_text_helpers() {
