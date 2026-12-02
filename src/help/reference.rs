@@ -259,7 +259,7 @@ pub const MOUSE: &[Group] = &[
             b("Click a place or drive in the sidebar", "", "Go there. Right-click for Open in New Tab, Open in Other Pane, Add to Favourites, Copy Path and Analyse.", &[(FILES, "picks.go = Some(loc.clone());"), (FILES, "resp.context_menu(|ui| place_menu(ui, path, pinned, other.is_some(), picks));")]),
             b("Back / forward mouse buttons", "", "Back and Forward.", &[(FILES, "egui::PointerButton::Extra1"), (FILES, "egui::PointerButton::Extra2")]),
             b("Drag the sidebar's right edge", "", "Make the sidebar wider or narrower.", &[(FILES, "egui::Panel::left(\"places\")")]),
-            b("Drag a tab", "", "Move it along the tab strip. Right-click a tab for New Tab, Close Tab and Close Other Tabs.", &[(FILES, "picks.move_tab = Some((i, i - 1));"), (FILES, "picks.close_others = Some(i);")]),
+            b("Drag a tab", "", "Move it along the tab strip, or drop it on Favourites to bookmark its folder. Right-click a tab for New Tab, Close Tab and Close Other Tabs.", &[(FILES, "picks.move_tab = Some((i, j));"), (FILES, "picks.close_others = Some(i);"), (FAVS, "if add(&mut self.files.prefs.favourites, g, Some(at), [tab.clone()]) == 0 {")]),
             b("Drag a divider between column headings", "", "Resize the column to its right. Double-click the divider to reset it.", &[(FILES, "resized = Some((col, -g.drag_delta().x));"), (FILES, "resized = Some((col, f32::NAN));")]),
         ],
     },

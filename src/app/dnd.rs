@@ -18,6 +18,10 @@ pub(super) use super::browser::DragItems;
 #[derive(Clone, Copy, Debug)]
 pub(super) struct DragFav(pub usize, pub usize);
 
+/// A Files tab being dragged: its folder, which the Favourites take as a bookmark.
+#[derive(Clone, Debug)]
+pub(super) struct DragTab(pub PathBuf);
+
 /// What a drop will do.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum DropOp {
