@@ -2792,6 +2792,8 @@ impl App {
         // Modern: name and size written straight on the tile, as on the website.
         let density = self.files.prefs.map_density;
         let view_size = zroot.size.max(1);
+        // How far down each named tile its writing goes (the kind icon sits under it).
+        let mut named: HashMap<Vec<u32>, f32> = HashMap::new();
         if self.view().show_labels && modern {
             let (min_w, min_h) = density.name_min();
             let labels: Vec<(Rect, Vec<u32>, f32)> =
@@ -2809,7 +2811,9 @@ impl App {
                 let p = painter.with_clip_rect(name_clip(r, n, 2.0).intersect(painter.clip_rect()));
                 let at = r.min + vec2(6.0, 6.0);
                 p.text(at, Align2::LEFT_TOP, &*n.name, name_font.clone(), ink.gamma_multiply(0.86 * a));
-                if density.size_min().is_some_and(|h| r.height() >= h) {
+                let sized = density.size_min().is_some_and(|h| r.height() >= h);
+                named.insert(path.clone(), if sized { 36.0 } else { 21.0 });
+                if sized {
                     let mut size = scan::human(n.size);
                     if density.shares() {
                         size.push_str(&format!(" · {}", viz::share(n.size, view_size)));
@@ -2845,6 +2849,7 @@ impl App {
                 let w = name.size().x.max(size.as_ref().map_or(0.0, |g| g.size().x));
                 let h = name.size().y + size.as_ref().map_or(0.0, |g| g.size().y * sa);
                 let chip = Rect::from_min_size(at - vec2(2.0, 1.0), vec2(w + 4.0, h + 2.0));
+                named.insert(path.clone(), chip.bottom() - r.top());
                 p.rect_filled(chip, 3.0, Color32::from_black_alpha((120.0 * a) as u8));
                 p.galley_with_override_text_color(at, name.clone(), Color32::from_white_alpha(245).gamma_multiply(a));
                 if let Some(g) = size {
@@ -2852,6 +2857,9 @@ impl App {
                 }
             }
         }
+
+        // A small icon for the kind of file on tiles too far away to show what's in them.
+        self.draw_kind_icons(&painter, zroot, &root, bounds, &named);
 
         // A cloud in the top right corner of files that aren't (all) on this computer, as in the
         // lists: online only, or partly downloaded (half-filled cloud).

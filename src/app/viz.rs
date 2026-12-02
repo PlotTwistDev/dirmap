@@ -668,6 +668,11 @@ impl App {
             self.settings.tile_previews = previews;
             self.dialog.draft.tile_previews = previews;
         }
+        let mut kinds = self.settings.tile_kind_icons;
+        if ui.checkbox(&mut kinds, "Kind icons on tiles").on_hover_text("Small tiles show an icon for the kind of file: text, picture, video, sound, binary…").changed() {
+            self.settings.tile_kind_icons = kinds;
+            self.dialog.draft.tile_kind_icons = kinds;
+        }
         let has_cloud = self.tree.as_ref().is_some_and(|t| t.flags & (scan::store::CLOUD | scan::store::NOT_LOCAL) != 0);
         if has_cloud {
             let mut icons = self.settings.cloud_icons;
