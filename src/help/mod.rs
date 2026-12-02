@@ -277,7 +277,7 @@ impl Help {
             .default_pos(ctx.content_rect().center())
             .show(ctx, |ui| {
                 ui.set_max_width(420.0);
-                ui.heading(format!("Filescape {}", env!("CARGO_PKG_VERSION")));
+                ui.heading(format!("Filescape {} beta", env!("CARGO_PKG_VERSION")));
                 ui.label("A disk usage visualiser for Windows, Linux and macOS.");
                 ui.add_space(8.0);
                 egui::Grid::new("about").num_columns(2).spacing([14.0, 4.0]).show(ui, |ui| {
@@ -297,6 +297,13 @@ impl Help {
                     let dir = eframe::storage_dir(crate::APP_ID).map(|d| d.display().to_string()).unwrap_or_else(|| "(none)".into());
                     ui.add(egui::Label::new(RichText::new(dir).monospace().size(11.5)).wrap());
                     ui.end_row();
+                });
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(crate::BETA_NOTICE);
+                    if ui.link("Tell us what you find").clicked() {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(crate::licence::CONTACT_URL));
+                    }
                 });
                 ui.add_space(8.0);
                 ui.label(

@@ -14,12 +14,19 @@ Filescape's source code, including this help, is at
 <https://github.com/PlotTwistDev/dirmap>. The help pages are in the `docs` folder; every change to
 Filescape is checked against them automatically, so the help describes the version it ships with.
 
+## Beta
+
+Filescape is in beta testing. It's ready to use every day, but some things may still change and
+you may find bugs. The window title says **Filescape Beta**, and the reminder at start and **Help >
+About Filescape** say so too. Tell us what you find at <https://filescape.app/contact>, and see
+[What's new](whats-new.md) for what changed in each version.
+
 ## No warranty, and keep backups
 
 Filescape can delete, move, rename, copy, overwrite, transfer and sync files, and some of those
 can't be undone: **Delete Permanently**, anything deleted on a server, and a file replaced by
 another. Keep a current backup of anything you can't afford to lose, and check what's selected
-before you confirm. Filescape reminds you of this each time it starts, until you tick **Don't show
+before you confirm. Filescape reminds you of this, and that it's in beta, each time it starts, until you tick **Don't show
 this again** on the reminder (turn it back on under **Settings > General > Backup reminder at
 start**).
 

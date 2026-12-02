@@ -4,6 +4,10 @@
 
 Not released yet.
 
+### Beta
+
+- Filescape now says it's in beta: the window title reads **Filescape Beta**, and the reminder at start, **Help > About Filescape** and the version under Settings say so, with a link to tell us what you find. See [About Filescape](about.md#beta).
+
 ### How AI models are compressed
 
 - AI Models recognises GPTQ, AWQ, EXL2, EXL3, MLX, bitsandbytes, HQQ, FP8, BitNet and LittleBit

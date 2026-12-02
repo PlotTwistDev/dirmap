@@ -140,6 +140,12 @@ use std::sync::Arc;
 
 /// The product name. Also names the settings folder (see `templates::app_folder`).
 pub const APP_ID: &str = "Filescape";
+/// The window title. Says "Beta" while Filescape is in beta testing (APP_ID stays as it is, since it
+/// names the settings folder).
+pub const WINDOW_TITLE: &str = "Filescape Beta";
+/// The beta notice shown in the launch reminder and Help > About, in the website's words.
+pub const BETA_NOTICE: &str = "Filescape is in beta testing. It's ready to use every day, but some things may still \
+     change and you may find bugs.";
 
 fn main() -> eframe::Result {
     // A copy started only to convert one DWG drawing (see cadview): does that and nothing else.
@@ -282,7 +288,7 @@ fn main() -> eframe::Result {
     let run = |renderer, path: Option<PathBuf>| {
         let native = eframe::NativeOptions {
             viewport: eframe::egui::ViewportBuilder::default()
-                .with_title(APP_ID)
+                .with_title(WINDOW_TITLE)
                 .with_inner_size([1280.0, 820.0])
                 .with_min_inner_size([640.0, 420.0])
                 .with_icon(app_icon()),
