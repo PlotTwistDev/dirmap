@@ -1220,18 +1220,82 @@ fn not_ours(part: &Path) -> io::Error {
     )
 }
 
-/// Open the download's part file as its own regular file: never through a symbolic link, and
-/// never a file that also has another name (a hard link), which writing would change too.
-fn open_part(part: &Path) -> io::Result<fs::File> {
-    let mut o = fs::OpenOptions::new();
-    o.create(true).write(true).truncate(false);
-    #[cfg(unix)]
+/// What a part file Filescape makes is labelled with (an extended attribute), so a later try
+/// can tell it's this download's own and not a stranger's file that happens to have its name
+/// (F-018): which file on which server it holds. Its size, time and type can't show that.
+fn part_label(site: &Site, p: &str) -> Vec<u8> {
+    format!("filescape-part/1\n{}\n{p}", site.url()).into_bytes()
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+const LABEL: &std::ffi::CStr = c"user.filescape.part";
+
+/// Label a part file this download has just made.
+fn set_label(f: &fs::File, label: &[u8]) -> io::Result<()> {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
-        use std::os::unix::fs::OpenOptionsExt;
-        // Not blocking matters only for a pipe, which is refused below anyway.
-        o.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        use std::os::fd::AsRawFd;
+        // SAFETY: a valid descriptor, a NUL-terminated name and a buffer of the given length.
+        #[cfg(target_os = "macos")]
+        let r = unsafe { libc::fsetxattr(f.as_raw_fd(), LABEL.as_ptr(), label.as_ptr().cast(), label.len(), 0, libc::XATTR_CREATE) };
+        #[cfg(target_os = "linux")]
+        let r = unsafe { libc::fsetxattr(f.as_raw_fd(), LABEL.as_ptr(), label.as_ptr().cast(), label.len(), libc::XATTR_CREATE) };
+        if r == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
     }
-    let f = o.open(part).map_err(|e| {
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (f, label);
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+/// Whether an open file carries exactly this label.
+fn has_label(f: &fs::File, label: &[u8]) -> bool {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        use std::os::fd::AsRawFd;
+        let mut buf = vec![0u8; label.len() + 1];
+        // SAFETY: a valid descriptor, a NUL-terminated name and a buffer of the given length.
+        #[cfg(target_os = "macos")]
+        let n = unsafe { libc::fgetxattr(f.as_raw_fd(), LABEL.as_ptr(), buf.as_mut_ptr().cast(), buf.len(), 0, 0) };
+        #[cfg(target_os = "linux")]
+        let n = unsafe { libc::fgetxattr(f.as_raw_fd(), LABEL.as_ptr(), buf.as_mut_ptr().cast(), buf.len()) };
+        n >= 0 && buf[..n as usize] == *label
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (f, label);
+        false
+    }
+}
+
+/// Open the download's part file as its own regular file: never through a symbolic link, never
+/// a file that also has another name (a hard link), which writing would change too, and never a
+/// file someone else put there (F-018). A new part is made and labelled as this download's; one
+/// already there is continued only if it carries this download's label. The second value says
+/// whether the label stuck: if it didn't (a drive that can't hold one), a later try couldn't
+/// tell the part was Filescape's, so it isn't kept after a failure.
+fn open_part(part: &Path, label: &[u8]) -> io::Result<(fs::File, bool)> {
+    let opts = |create: bool| {
+        let mut o = fs::OpenOptions::new();
+        o.write(true).truncate(false).create_new(create);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            // Not blocking matters only for a pipe, which is refused below anyway.
+            o.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        o
+    };
+    match opts(true).open(part) {
+        Ok(f) => {
+            let kept = set_label(&f, label).is_ok();
+            return Ok((f, kept));
+        }
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e),
+    }
+    let f = opts(false).open(part).map_err(|e| {
         #[cfg(unix)]
         if e.raw_os_error() == Some(libc::ELOOP) {
             return not_ours(part);
@@ -1246,10 +1310,10 @@ fn open_part(part: &Path) -> io::Result<fs::File> {
     };
     #[cfg(not(unix))]
     let linked = false;
-    if !d.is_file() || linked {
+    if !d.is_file() || linked || !has_label(&f, label) {
         return Err(not_ours(part));
     }
-    Ok(f)
+    Ok((f, true))
 }
 
 /// The part name still holds the file `f` was opened as (and nothing else links to it).
@@ -1285,11 +1349,15 @@ fn download_file(site: &Site, p: &str, dest: &Path, m: Meta, ctl: &Ctl) -> io::R
     // Bytes of this file counted in the progress so far.
     let counted = std::cell::Cell::new(0u64);
     let mut attempt = 0;
+    // The part is only ever this download's own file (F-014, F-018), and every try writes to
+    // that same open file: a try again never picks up whatever has the part's name by then.
+    let (mut f, kept) = open_part(&part, &part_label(site, p))?;
     let f = loop {
-        // The part is only ever this download's own file (F-014). It's only continued if it's
-        // from the same version of the file (its modified time is set to the server's after
-        // each try) and isn't longer than it.
-        let mut f = open_part(&part)?;
+        if attempt > 0 {
+            still_ours(&part, &f)?;
+        }
+        // It's only continued if it's from the same version of the file (its modified time is
+        // set to the server's after each try) and isn't longer than it.
         let have = f
             .metadata()
             .ok()
@@ -1346,9 +1414,12 @@ fn download_file(site: &Site, p: &str, dest: &Path, m: Meta, ctl: &Ctl) -> io::R
                         discard_part(&part, &f);
                         return Err(stopped());
                     }
-                    drop(f);
                     attempt += 1;
                     continue;
+                }
+                // A part without the label couldn't be continued later, so it isn't left behind.
+                if !kept {
+                    discard_part(&part, &f);
                 }
                 return Err(e);
             }
@@ -1845,8 +1916,11 @@ mod live {
             let rm = meta(&dir.join("copy/sub/big.bin")).unwrap();
             let dest = local.join("resumed.bin");
             let part = part_name(&dest);
+            // (Made by hand here, so labelled as this download's own, as Filescape does.)
             fs::write(&part, &big[..1_000_000]).unwrap();
-            fs::OpenOptions::new().write(true).open(&part).unwrap().set_modified(rm.modified_time().unwrap()).unwrap();
+            let f = fs::OpenOptions::new().write(true).open(&part).unwrap();
+            set_label(&f, &part_label(&site, &rp)).unwrap();
+            f.set_modified(rm.modified_time().unwrap()).unwrap();
             let c2 = Ctl::default();
             download_file(&site, &rp, &dest, rm, &c2).unwrap();
             assert_eq!(fs::read(&dest).unwrap(), big);
@@ -1854,6 +1928,7 @@ mod live {
             assert_eq!(c2.bytes_done.load(Ordering::Relaxed), 3_000_000);
             assert!(log_of(&site.url()).iter().any(|l| l.text.contains("Continuing")), "no resume on {url}");
             fs::write(&part, vec![9u8; 1_000_000]).unwrap();
+            set_label(&fs::OpenOptions::new().write(true).open(&part).unwrap(), &part_label(&site, &rp)).unwrap();
             fs::remove_file(&dest).unwrap();
             download_file(&site, &rp, &dest, rm, &Ctl::default()).unwrap();
             assert_eq!(fs::read(&dest).unwrap(), big, "a stale part was continued on {url}");
