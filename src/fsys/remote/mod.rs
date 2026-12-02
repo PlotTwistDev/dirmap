@@ -3073,8 +3073,14 @@ mod part_ownership {
         // nested, in ASCII and in multi-byte Unicode (240 x U+754C is 720 UTF-8 bytes, which
         // APFS takes since it counts characters). The long name is tried at one level at a time:
         // two 720-byte names in one path pass the system's own path length limit.
+        // Codex's F-024: whether the drive takes a name is the drive's business, not this
+        // test's. A case whose control the drive itself refuses for the name (too long, or not
+        // a name it can store) is skipped and listed; anything else the control hits still
+        // fails. On macOS every case must run, so the APFS proof above can't quietly vanish.
         let cases = [("longa", "a".repeat(240)), ("longu", "\u{754C}".repeat(240))];
         let mut refused = vec![];
+        let mut skipped = vec![];
+        let mut ran = 0;
         for (tag, long) in cases {
             for (at, (top, inner)) in [("top", (long.clone(), "inner".to_string())), ("nested", ("dir".to_string(), long.clone()))] {
                 let tag = format!("{tag}-{at}");
@@ -3086,8 +3092,16 @@ mod part_ownership {
                 fs::create_dir_all(&d).unwrap();
                 let to = d.join(&top);
                 // Control: the drive takes these names itself.
-                fs::create_dir_all(to.join(&inner)).expect("this drive takes the names");
+                if let Err(e) = fs::create_dir_all(to.join(&inner)) {
+                    let name_refused = e.kind() == io::ErrorKind::InvalidFilename
+                        || matches!(e.raw_os_error(), Some(libc::ENAMETOOLONG | libc::EILSEQ));
+                    assert!(name_refused, "{tag}: the control failed for a reason other than the name: {e}");
+                    skipped.push(format!("{tag}: {e}"));
+                    let _ = fs::remove_dir_all(&d);
+                    continue;
+                }
                 fs::remove_dir_all(&to).unwrap();
+                ran += 1;
                 if let Err(e) = download_new(&path_of(&site, "/dir"), &to, &Ctl::default()) {
                     refused.push(format!("{tag}: {e}"));
                     let _ = fs::remove_dir_all(&d);
@@ -3101,7 +3115,13 @@ mod part_ownership {
                 let _ = fs::remove_dir_all(&d);
             }
         }
+        if !skipped.is_empty() {
+            eprintln!("names this drive itself refuses, not tried: {skipped:#?}");
+        }
         assert!(refused.is_empty(), "LONG FOLDER NAMES MUST DOWNLOAD: {refused:#?}");
+        assert!(ran > 0, "the drive took none of the names, so nothing was tested: {skipped:#?}");
+        #[cfg(target_os = "macos")]
+        assert!(skipped.is_empty(), "APFS takes all of these names: {skipped:#?}");
     }
 
     #[test]
