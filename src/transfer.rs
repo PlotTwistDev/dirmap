@@ -707,6 +707,48 @@ mod tests {
     }
 
     #[test]
+    fn copy_merge_keeps_source_folders() {
+        // F-003: merging a copied folder into one of the same name must leave the source alone,
+        // including folders that are (or end up) empty.
+        let d = tmp("copy-merge");
+        let (from, to) = (d.join("from"), d.join("to"));
+        fs::create_dir_all(from.join("empty")).unwrap();
+        fs::create_dir_all(to.join("empty")).unwrap();
+        let out = transfer(&[from.join("empty")], &to, true, &mut |_| Choice::Merge);
+        assert!(out.errors.is_empty(), "{:?}", out.errors);
+        assert!(from.join("empty").is_dir(), "an empty source folder survives a copy: {out:?}");
+        assert!(!out.steps.iter().any(|s| matches!(s, Step::RemovedDir(_))), "{out:?}");
+
+        fs::create_dir_all(from.join("album/inner")).unwrap();
+        fs::write(from.join("album/keep.txt"), "keep").unwrap();
+        fs::create_dir_all(to.join("album/inner")).unwrap();
+        let out = transfer(&[from.join("album")], &to, true, &mut |_| Choice::Merge);
+        assert!(out.errors.is_empty(), "{:?}", out.errors);
+        assert!(from.join("album/inner").is_dir(), "an empty source subfolder survives a copy: {out:?}");
+        assert_eq!(fs::read_to_string(from.join("album/keep.txt")).unwrap(), "keep");
+        assert_eq!(fs::read_to_string(to.join("album/keep.txt")).unwrap(), "keep");
+        fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn move_merge_removes_emptied_source_and_undoes() {
+        let d = tmp("move-merge");
+        let (from, to) = (d.join("from"), d.join("to"));
+        fs::create_dir_all(from.join("album")).unwrap();
+        fs::write(from.join("album/one.txt"), "1").unwrap();
+        fs::create_dir_all(to.join("album")).unwrap();
+        let out = transfer(&[from.join("album")], &to, false, &mut |_| Choice::Merge);
+        assert!(out.errors.is_empty(), "{:?}", out.errors);
+        assert!(!from.join("album").exists());
+        assert_eq!(fs::read_to_string(to.join("album/one.txt")).unwrap(), "1");
+        assert!(out.steps.iter().any(|s| matches!(s, Step::RemovedDir(p) if *p == from.join("album"))), "{out:?}");
+        let (errs, _, _) = undo(&out.steps);
+        assert!(errs.is_empty(), "{errs:?}");
+        assert_eq!(fs::read_to_string(from.join("album/one.txt")).unwrap(), "1");
+        fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
     fn moves_skip_stop_and_undo() {
         let d = tmp("move");
         let (a, b) = (d.join("a"), d.join("b"));
