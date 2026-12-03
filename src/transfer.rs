@@ -893,8 +893,9 @@ fn remove_noted(
 /// verified; it is never treated as a move between drives. Windows asks MoveFileExW without
 /// MOVEFILE_REPLACE_EXISTING, which refuses an occupied target in the same call (AlreadyExists),
 /// and without MOVEFILE_COPY_ALLOWED, so another drive answers ERROR_NOT_SAME_DEVICE and the
-/// caller copies across (T-0002 Windows: std's rename replaced files there). Elsewhere, a plain
-/// rename.
+/// caller copies across (T-0002 Windows: std's rename replaced files there). Linux asks the
+/// same as macOS with `renameat2(RENAME_NOREPLACE)`; a file system or kernel that can't
+/// (`EINVAL`, `ENOSYS`, `ENOTSUP`) is refused the same way. Elsewhere, a plain rename.
 pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     #[cfg(windows)]
     {
@@ -910,7 +911,7 @@ pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
         // ERROR_FILE_EXISTS and ERROR_ALREADY_EXISTS read as AlreadyExists; 17 is another drive.
         return Err(io::Error::last_os_error());
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         use std::ffi::CString;
         use std::os::unix::ffi::OsStrExt;
@@ -922,15 +923,23 @@ pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
         let e = match injected {
             Some(errno) => io::Error::from_raw_os_error(errno),
             // SAFETY: both are valid NUL-terminated paths that outlive the call.
+            #[cfg(target_os = "macos")]
             None if unsafe { libc::renamex_np(f.as_ptr(), t.as_ptr(), libc::RENAME_EXCL) } == 0 => return Ok(()),
+            // SAFETY: as above; AT_FDCWD resolves both relative to the working folder, like rename.
+            #[cfg(target_os = "linux")]
+            None if unsafe { libc::renameat2(libc::AT_FDCWD, f.as_ptr(), libc::AT_FDCWD, t.as_ptr(), libc::RENAME_NOREPLACE) } == 0 => return Ok(()),
             None => io::Error::last_os_error(),
         };
+        #[cfg(target_os = "linux")]
+        if e.raw_os_error() == Some(libc::ENOSYS) {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, UNSAFE_RENAME));
+        }
         if matches!(e.raw_os_error(), Some(libc::ENOTSUP | libc::EINVAL)) {
             return Err(io::Error::new(io::ErrorKind::Unsupported, UNSAFE_RENAME));
         }
         Err(e)
     }
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     fs::rename(from, to)
 }
 
