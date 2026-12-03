@@ -1240,13 +1240,13 @@ fn make_dir(to: &Path) -> io::Result<Option<Ident>> {
 
 /// What a file or folder was when this copy made it: device and inode (Unix only; elsewhere
 /// nothing is known, so nothing is ever removed as this copy's).
-type Ident = (u64, u64);
+type Ident = (u64, u64, u64);
 
 fn ident(m: &fs::Metadata) -> Option<Ident> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        Some((m.dev(), m.ino()))
+        Some((m.dev(), m.ino(), crate::transfer::born(m)))
     }
     #[cfg(not(unix))]
     {
@@ -1285,7 +1285,7 @@ fn same_entry(a: &fs::Metadata, b: &fs::Metadata) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        a.dev() == b.dev() && a.ino() == b.ino()
+        a.dev() == b.dev() && a.ino() == b.ino() && crate::transfer::born(a) == crate::transfer::born(b)
     }
     #[cfg(not(unix))]
     {
