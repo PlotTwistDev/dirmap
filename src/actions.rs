@@ -197,15 +197,18 @@ pub fn shell_properties(path: &Path) -> bool {
 
 /// Move to the Recycle Bin or Trash, then find where it went so Undo can put it back. `None`
 /// when it's gone but can't be found there (a bin dirmap can't read, or none: on a network
-/// share Windows deletes for good).
+/// share Windows deletes for good). The receipt records the binned item's identity only if the
+/// item found in the bin is that same item (F-035).
 pub fn trash_keep(path: &Path) -> Result<Option<crate::transfer::Receipt>, String> {
     let original = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     let since = std::time::SystemTime::now() - std::time::Duration::from_secs(5);
-    let told = trash_inner(path)?;
-    if let Some(p) = told {
-        return Ok(Some(crate::transfer::Receipt { in_bin: p, info: None, id: None }));
-    }
-    Ok(bin::find(&original, since))
+    // Which item is being binned, so Undo puts back only that one (F-035).
+    let before = crate::transfer::ident(path);
+    let found = match trash_inner(path)? {
+        Some(p) => Some(crate::transfer::Receipt { in_bin: p, info: None, id: None }),
+        None => bin::find(&original, since),
+    };
+    Ok(found.map(|r| r.bound(before)))
 }
 
 /// Trash, returning where it went when the system says (Finder does).

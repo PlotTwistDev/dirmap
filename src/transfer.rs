@@ -144,6 +144,16 @@ pub struct Receipt {
     pub id: Option<Ident>,
 }
 
+impl Receipt {
+    /// This receipt, recording `before` (the identity of the item read before it was binned)
+    /// only if what is at `in_bin` now is that item (F-035). A bin that copied it, or found
+    /// some other item, leaves it `None`, and Undo then refuses to put it back.
+    pub(crate) fn bound(self, before: Option<Ident>) -> Receipt {
+        let id = still(&self.in_bin, before);
+        Receipt { id, ..self }
+    }
+}
+
 /// Which item a step made or moved: its device and file number, read without following a link
 /// (F-015). Renames keep it; a copy has its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -921,6 +931,24 @@ pub fn restore(r: &Receipt, original: &Path) -> Result<Option<Ident>, String> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(format!("{} isn't in the {} any more.", original.display(), actions::BIN)),
         Err(e) => return Err(format!("Couldn't check the {} for {} ({e}), so it was left on Undo.", actions::BIN, original.display())),
         Ok(_) => {}
+    }
+    // Only the item that was binned comes back (F-035, Q-009): checked by identity, never by the
+    // bin's path or name. Where identity can't be told (Windows for now), nothing is put back
+    // automatically and the step stays. (Something could still replace it between this check
+    // and the move.)
+    let name = original.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    match r.id {
+        Some(id) if identifiable(&r.in_bin) && ident(&r.in_bin) == Some(id) => {}
+        Some(_) if identifiable(&r.in_bin) => {
+            return Err(format!("The item in the {} where {name} went has been replaced by another since, so it was left there.", actions::BIN));
+        }
+        _ => {
+            return Err(format!(
+                "Filescape couldn't tell whether the item in the {} is still {name} (it may have been replaced), so it was left there. Put it back from the {} yourself.",
+                actions::BIN,
+                actions::BIN
+            ));
+        }
     }
     if let Some(parent) = original.parent() {
         let _ = fs::create_dir_all(parent);
