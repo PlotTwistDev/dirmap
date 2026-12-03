@@ -156,7 +156,7 @@ impl Receipt {
 
 /// Which item a step made or moved: its device and file number, read without following a link
 /// (F-015). Renames keep it; a copy has its own.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Ident(u64, u64);
 
 #[cfg(unix)]
@@ -695,7 +695,7 @@ fn move_with(from: &Path, to: &Path, ctl: &Ctl) -> Result<Option<Ident>, String>
             if !local {
                 return actions::delete(from).map(|()| id).map_err(|e| format!("Moved {name}, but couldn't remove the original: {}", why(&e)));
             }
-            match remove_copied(from, to, &noted) {
+            match remove_copied(from, to, noted) {
                 Ok(0) => Ok(id),
                 Ok(n) => Err(format!(
                     "Copied {name} to {}, but {} in the original changed or weren't in the copy, so {} left at {}.",
@@ -764,7 +764,30 @@ fn note(p: &Path, ctl: &Ctl) -> std::collections::HashMap<PathBuf, Noted> {
 /// empty, never with what is in them. Returns how many items were kept. (Something could still
 /// change in the moment between an item's look and its removal; a copy changed without its size
 /// changing isn't noticed.)
-fn remove_copied(from: &Path, to: &Path, noted: &std::collections::HashMap<PathBuf, Noted>) -> io::Result<u64> {
+///
+/// One file can have several names (hard links) in the original. Removing one of them changes
+/// the file's change time, so after each removal the other names still to be looked at have
+/// the change time this removal gave them noted instead, provided they are still that file with
+/// its noted size and modified time (F-041). A change before the removal has already kept the
+/// name being removed and so all its names; one in the moment between a removal and that look
+/// is not caught.
+fn remove_copied(from: &Path, to: &Path, mut noted: std::collections::HashMap<PathBuf, Noted>) -> io::Result<u64> {
+    let mut names: std::collections::HashMap<Ident, Vec<PathBuf>> = std::collections::HashMap::new();
+    for (p, n) in &noted {
+        if let (false, false, Some(id)) = (n.dir, n.link, n.id) {
+            names.entry(id).or_default().push(p.clone());
+        }
+    }
+    names.retain(|_, v| v.len() > 1);
+    remove_noted(from, to, &mut noted, &names)
+}
+
+fn remove_noted(
+    from: &Path,
+    to: &Path,
+    noted: &mut std::collections::HashMap<PathBuf, Noted>,
+    names: &std::collections::HashMap<Ident, Vec<PathBuf>>,
+) -> io::Result<u64> {
     let md = match fs::symlink_metadata(from) {
         Ok(md) => md,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
@@ -788,12 +811,23 @@ fn remove_copied(from: &Path, to: &Path, noted: &std::collections::HashMap<PathB
         return Ok(1);
     }
     if !now.dir {
-        return actions::delete(from).map(|()| 0);
+        actions::delete(from)?;
+        // F-041: this removal moved the change time of the file's other names.
+        if let Some(others) = now.id.and_then(|id| names.get(&id)) {
+            for p in others.iter().filter(|p| p.as_path() != from) {
+                let (Ok(m), Some(was)) = (fs::symlink_metadata(p), noted.get_mut(p)) else { continue };
+                let n = noted_of(&m);
+                if n.id == was.id && !n.dir && !n.link && n.len == was.len && n.modified == was.modified {
+                    was.changed = n.changed;
+                }
+            }
+        }
+        return Ok(0);
     }
-    let names: Vec<_> = fs::read_dir(from)?.filter_map(|e| e.ok().map(|e| e.file_name())).collect();
+    let entries: Vec<_> = fs::read_dir(from)?.filter_map(|e| e.ok().map(|e| e.file_name())).collect();
     let mut kept = 0;
-    for n in names {
-        kept += remove_copied(&from.join(&n), &to.join(&n), noted)?;
+    for n in entries {
+        kept += remove_noted(&from.join(&n), &to.join(&n), noted, names)?;
     }
     if kept > 0 {
         return Ok(kept);
