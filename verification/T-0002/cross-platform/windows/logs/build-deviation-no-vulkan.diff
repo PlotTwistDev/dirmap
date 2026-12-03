@@ -1,0 +1,10 @@
+﻿diff --git a/Cargo.toml b/Cargo.toml
+index 90fab10..81a31f3 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -131,4 +131,4 @@ winresource = "0.1"
+ # without Vulkan drivers (or without AVX2) still runs models, on the processor. On a Mac the
+ # engine is built in, with Metal.
+ [target.'cfg(not(target_os = "macos"))'.dependencies]
+-llama-cpp-2 = { version = "=0.1.161", default-features = false, features = ["dynamic-backends", "vulkan", "mtmd"] }
++llama-cpp-2 = { version = "=0.1.161", default-features = false, features = ["dynamic-backends", "mtmd"] }

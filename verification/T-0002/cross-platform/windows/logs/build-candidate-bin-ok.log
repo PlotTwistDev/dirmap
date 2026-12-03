@@ -1,0 +1,117 @@
+﻿cargo :    Compiling filescape v0.4.0 (C:\Users\rsean\Projects\filescape-xplat-T0002-cand)
+At line:1 char:408
++ ... T0002-cand; cargo build *> C:\Users\rsean\filescape-t0002-logs\build- ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (   Compiling fi...lat-T0002-cand):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+warning: function `holders` is never used
+   --> src\eject.rs:137:8
+    |
+137 | pub fn holders(root: &Path) -> Vec<Holder> {
+    |        ^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `says_busy` is never used
+   --> src\eject.rs:151:4
+    |
+151 | fn says_busy(s: &str) -> bool {
+    |    ^^^^^^^^^
+
+warning: function `holders` is never used
+   --> src\eject.rs:592:12
+    |
+592 |     pub fn holders(_root: &Path) -> Vec<Holder> {
+    |            ^^^^^^^
+
+warning: method `about` is never used
+   --> src\formats.rs:102:12
+    |
+100 | impl Format {
+    | ----------- method in this implementation
+101 |     /// What its preview shows, and what reads it: for the Supported formats page.
+102 |     pub fn about(&self) -> (&'static str, &'static str) {
+    |            ^^^^^
+
+warning: function `markdown` is never used
+   --> src\formats.rs:244:8
+    |
+244 | pub fn markdown() -> String {
+    |        ^^^^^^^^
+
+warning: field `path` is never read
+   --> src\shaderrun.rs:684:9
+    |
+683 | pub struct Ready {
+    |            ----- field in this struct
+684 |     pub path: PathBuf,
+    |         ^^^^
+
+warning: function `seven_zip_reads` is never used
+   --> src\fsys\archive.rs:105:8
+    |
+105 | pub fn seven_zip_reads(format: &str) -> bool {
+    |        ^^^^^^^^^^^^^^^
+
+warning: method `is_empty` is never used
+   --> src\lineage.rs:202:12
+    |
+201 | impl Lineage {
+    | ------------ method in this implementation
+202 |     pub fn is_empty(&self) -> bool {
+    |            ^^^^^^^^
+
+warning: field `about` is never read
+  --> src\evals.rs:24:9
+   |
+19 | pub struct Set {
+   |            --- field in this struct
+...
+24 |     pub about: String,
+   |         ^^^^^
+   |
+   = note: `Set` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead 
+code analysis
+
+warning: function `entries` is never used
+   --> src\catalogue.rs:149:8
+    |
+149 | pub fn entries() -> impl Iterator<Item = &'static Entry> {
+    |        ^^^^^^^
+
+warning: fields `width` and `height` are never read
+  --> src\video.rs:22:9
+   |
+20 | pub struct Info {
+   |            ---- fields in this struct
+21 |     /// Shown size (after rotation), before scaling down.
+22 |     pub width: u32,
+   |         ^^^^^
+23 |     pub height: u32,
+   |         ^^^^^^
+   |
+   = note: `Info` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during 
+dead code analysis
+
+warning: constant `UNSAFE_RENAME` is never used
+   --> src\transfer.rs:920:18
+    |
+920 | pub(crate) const UNSAFE_RENAME: &str = "this drive's format can't rename without risking replacing another item, 
+so Filescape refus...
+    |                  ^^^^^^^^^^^^^
+
+warning: function `undo` is never used
+   --> src\transfer.rs:978:8
+    |
+978 | pub fn undo(steps: &[Step]) -> (Vec<String>, Vec<PathBuf>, Vec<Step>) {
+    |        ^^^^
+
+warning: function `undo_since` is never used
+    --> src\transfer.rs:1026:8
+     |
+1026 | pub fn undo_since(steps: &[Step], since: Option<SystemTime>) -> (Vec<String>, Vec<PathBuf>, Vec<Step>) {
+     |        ^^^^^^^^^^
+
+warning: `filescape` (bin "filescape") generated 14 warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1m 05s

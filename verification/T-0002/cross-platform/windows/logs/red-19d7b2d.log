@@ -1,0 +1,20 @@
+﻿# commit 19d7b2d0cf84b4051c63fe1b9014c35e7a585cf4 dirty=1 exe_sha256=7695c45c4d6b8e91c3a1dc158e96b3e71358ca8ce136106e4f808759f4f3e7fc exe=C:\Users\rsean\filescape-t0002-bins\filescape-tests-19d7b2d.exe args=deleting_a_junction TEMP=C:\Users\rsean\filescape-scratch\t0002-20261203T092624Z\run-red-19d7b2d\tmp started=2026-12-03T09:43:45.7079013Z
+
+running 1 test
+test actions::tests::deleting_a_junction_removes_only_the_link ... FAILED
+
+failures:
+
+---- actions::tests::deleting_a_junction_removes_only_the_link stdout ----
+
+thread 'actions::tests::deleting_a_junction_removes_only_the_link' (24992) panicked at src\actions.rs:878:32:
+called `Result::unwrap()` on an `Err` value: Custom { kind: PermissionDenied, error: "C:\\Users\\rsean\\filescape-scratch\\t0002-20261203T092624Z\\run-red-19d7b2d\\tmp\\dirmap-actions-junction-21720\\jn2: Access is denied." }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    actions::tests::deleting_a_junction_removes_only_the_link
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 723 filtered out; finished in 0.33s
+
+# exit 101 finished=2026-12-03T09:43:46.5828440Z

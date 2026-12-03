@@ -1,0 +1,33 @@
+﻿app::files::tests::bench_listing: test
+app::review_harness::review_input_gate: test
+diskimage::tests::disk_sample_folder: test
+fsys::remote::live::live_servers: test
+fsys::remote::live_big::live_big_listing: test
+fsys::remote::live_edit::live_edit_sends_saves: test
+fsys::remote::live_flaky::live_retry_and_resume: test
+fsys::remote::live_keys::live_key_sign_in: test
+llm::tests::looks_inside: test
+llm::tests::predicts_with_probabilities: test
+llm::tests::runs_a_model: test
+llm::tests::speed_test_runs: test
+mapview::bench::benchmark: test
+probe::tests::reads_every_layer: test
+probe::tests::steering_changes_the_text: test
+quantize::tests::shrinks_a_model: test
+sciimage::read_sample_folder: test
+shader::tests::real_shaders: test
+shaderhelper::tests::draw_file: test
+shaderhelper::tests::draw_shapes: test
+shaderhelper::tests::helper_draws: test
+shaderrun::tests::check_real: test
+splat::tests::measure_real_scenes: test
+splat::tests::real_scenes: test
+splat::tests::s10_demo_scenes: test
+splat::tests::s3_real_scenes_look_the_same: test
+splat::tests::s9_demo_scenes: test
+subset::bench::three_and_a_half_million_files: test
+thumbcache::tests::round_trip: test
+wave::tests::bench: test
+weights::dequant_matches_reference: test
+
+31 tests, 0 benchmarks

@@ -1,0 +1,27 @@
+﻿# commit c13941ed7bade7ee50b1817e06db82be24d30ced dirty=2 exe_sha256=4add8729de8647d3fb105a68730cb78c4e07ca513a9ebe55856631a2e0e92327 exe=C:\Users\rsean\filescape-t0002-bins\filescape-tests-c13941e.exe args=a_move_never_replaces_what_appeared_at_its_target a_shortcut_never_overwrites_what_appeared_at_its_name TEMP=C:\Users\rsean\filescape-scratch\t0002-20261203T092624Z\run-red-c13941e\tmp started=2026-12-03T09:38:00.9239065Z
+
+running 2 tests
+test transfer::link_tests::a_shortcut_never_overwrites_what_appeared_at_its_name ... FAILED
+test transfer::tests::a_move_never_replaces_what_appeared_at_its_target ... FAILED
+
+failures:
+
+---- transfer::link_tests::a_shortcut_never_overwrites_what_appeared_at_its_name stdout ----
+
+thread 'transfer::link_tests::a_shortcut_never_overwrites_what_appeared_at_its_name' (30192) panicked at src\transfer.rs:3074:54:
+called `Result::unwrap_err()` on an `Ok` value: ()
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- transfer::tests::a_move_never_replaces_what_appeared_at_its_target stdout ----
+
+thread 'transfer::tests::a_move_never_replaces_what_appeared_at_its_target' (46552) panicked at src\transfer.rs:1339:71:
+called `Result::unwrap_err()` on an `Ok` value: ()
+
+
+failures:
+    transfer::link_tests::a_shortcut_never_overwrites_what_appeared_at_its_name
+    transfer::tests::a_move_never_replaces_what_appeared_at_its_target
+
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 721 filtered out; finished in 0.06s
+
+# exit 101 finished=2026-12-03T09:38:01.5424098Z
