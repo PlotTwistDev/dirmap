@@ -166,7 +166,8 @@ fn id_of(m: &fs::Metadata) -> Option<Ident> {
 }
 
 /// When an item was made, in nanoseconds, where Linux can say (statx birth time), else 0.
-/// ext4, XFS and tmpfs give a new file the inode number of one just removed, so device and
+/// ext4 gives a new file the inode number of one just removed (seen on Linux 6.18; XFS, btrfs
+/// and tmpfs did not in the same probe, but nothing promises it), so device and
 /// inode alone can take a replacement for the item that was there (L-003). A rename keeps the
 /// birth time; a new file has its own. File systems without one (FUSE exFAT, older kernels)
 /// fall back to device and inode only.
@@ -1620,7 +1621,7 @@ pub(crate) mod tests {
 
     /// F-040: a move across drives (EXDEV) removes the original only while the copy it made is
     /// still at the target and the original is still the item it copied.
-    /// Linux (L-003): ext4, XFS and tmpfs give a new file the inode number of one just
+    /// Linux (L-003): ext4 gives a new file the inode number of one just
     /// removed, so device and inode alone can take a replacement for the copy. A copy replaced
     /// by a file of the same size and modified time must still keep the original.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
