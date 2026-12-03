@@ -890,8 +890,26 @@ fn remove_noted(
 /// (exFAT and FAT32 answer `ENOTSUP` even for a free name, checked on macOS 27.2.1) is refused
 /// too, with `Unsupported`: a plain rename there could replace something named so after the
 /// check (P-010). This stops renames and same-drive moves on such drives until a safe way is
-/// verified; it is never treated as a move between drives. Elsewhere, a plain rename.
+/// verified; it is never treated as a move between drives. Windows asks MoveFileExW without
+/// MOVEFILE_REPLACE_EXISTING, which refuses an occupied target in the same call (AlreadyExists),
+/// and without MOVEFILE_COPY_ALLOWED, so another drive answers ERROR_NOT_SAME_DEVICE and the
+/// caller copies across (T-0002 Windows: std's rename replaced files there). Elsewhere, a plain
+/// rename.
 pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+        let (f, t) = (win_path(from)?, win_path(to)?);
+        let (f, t): (Vec<u16>, Vec<u16>) = (f.as_os_str().encode_wide().chain(Some(0)).collect(), t.as_os_str().encode_wide().chain(Some(0)).collect());
+        // SAFETY: both are NUL-terminated wide paths that outlive the call. Flags 0: never
+        // replace, never copy.
+        if unsafe { MoveFileExW(f.as_ptr(), t.as_ptr(), 0) } != 0 {
+            return Ok(());
+        }
+        // ERROR_FILE_EXISTS and ERROR_ALREADY_EXISTS read as AlreadyExists; 17 is another drive.
+        return Err(io::Error::last_os_error());
+    }
     #[cfg(target_os = "macos")]
     {
         use std::ffi::CString;
@@ -912,8 +930,32 @@ pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
         }
         Err(e)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     fs::rename(from, to)
+}
+
+/// A full path Windows APIs take at any length: `\\?\C:\…` or `\\?\UNC\server\share\…`, as
+/// std does for its own calls (no MAX_PATH limit; the path is made absolute and normalized
+/// first, because the `\\?\` form is taken literally).
+#[cfg(windows)]
+fn win_path(p: &Path) -> io::Result<std::ffi::OsString> {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    let w = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+    let starts = |v: &[u16], s: &str| v.starts_with(&w(s));
+    let raw: Vec<u16> = p.as_os_str().encode_wide().collect();
+    // Already in a device form (`\\?\…` or `\\.\…`): taken as given.
+    if starts(&raw, r"\\?\") || starts(&raw, r"\\.\") {
+        return Ok(p.as_os_str().to_owned());
+    }
+    let abs: Vec<u16> = std::path::absolute(p)?.as_os_str().encode_wide().collect();
+    let mut out = w(r"\\?\");
+    if starts(&abs, r"\\") {
+        out.extend(w(r"UNC\"));
+        out.extend_from_slice(&abs[2..]);
+    } else {
+        out.extend_from_slice(&abs);
+    }
+    Ok(std::ffi::OsString::from_wide(&out))
 }
 
 /// Shown when a drive can't rename without the risk of replacing something (P-010).
