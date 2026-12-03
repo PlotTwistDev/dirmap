@@ -1132,9 +1132,10 @@ impl App {
             self.ops.then_select = Some(dest.clone());
             let rec = self.ops.record();
             self.run_op(format!("Renaming {}", path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()), move || {
+                let before = crate::transfer::ident(&path);
                 match actions::rename(&path, &text) {
                     Ok(new) => {
-                        rec.lock().unwrap().push(Step::Moved { from: path.clone(), to: new.clone() });
+                        rec.lock().unwrap().push(Step::moved(&path, &new, before));
                         (Ok(None), vec![path, new])
                     }
                     Err(e) => (Err(e), vec![]),
@@ -1566,8 +1567,8 @@ mod tests {
         // did can be redone.
         let at = std::time::UNIX_EPOCH + Duration::from_secs(1000);
         let (a, b, c) = (PathBuf::from("/x/a"), PathBuf::from("/x/b"), PathBuf::from("/x/c"));
-        let stuck = Step::Moved { from: a.clone(), to: b.clone() };
-        let back = Step::Moved { from: c.clone(), to: a.clone() };
+        let stuck = Step::Moved { from: a.clone(), to: b.clone(), id: None };
+        let back = Step::Moved { from: c.clone(), to: a.clone(), id: None };
         let mut ops = Ops::default();
         let u = Undoing { to_redo: true, label: "Move of 2 items".into(), at, left: Arc::new(Mutex::new(vec![stuck.clone()])) };
         ops.finish_undo(u, vec![back.clone()]);

@@ -141,13 +141,49 @@ pub struct Receipt {
     pub info: Option<PathBuf>,
 }
 
+/// Which item a step made or moved: its device and file number, read without following a link
+/// (F-015). Renames keep it; a copy has its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ident(u64, u64);
+
+#[cfg(unix)]
+fn id_of(m: &fs::Metadata) -> Option<Ident> {
+    use std::os::unix::fs::MetadataExt;
+    Some(Ident(m.dev(), m.ino()))
+}
+#[cfg(not(unix))]
+fn id_of(_: &fs::Metadata) -> Option<Ident> {
+    None
+}
+
+/// The identity of what is at `p` now, without following a link. `None` on a server, where
+/// the system gives none, or when it can't be read.
+pub fn ident(p: &Path) -> Option<Ident> {
+    if remote::is_remote(p) {
+        return None;
+    }
+    fs::symlink_metadata(p).ok().as_ref().and_then(id_of)
+}
+
+/// `id`, if what is at `p` now is still that item.
+fn still(p: &Path, id: Option<Ident>) -> Option<Ident> {
+    id.filter(|i| ident(p) == Some(*i))
+}
+
+/// Whether items at `p` can be told apart by identity: on this computer, on Unix. Elsewhere
+/// (servers, Windows) Undo goes by name and time as before; that is a stated limit (F-015).
+fn identifiable(p: &Path) -> bool {
+    cfg!(unix) && !remote::is_remote(p)
+}
+
 /// One change to the disk, recorded so it can be undone.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Step {
-    /// A new item (a copy, a new folder or file). Undo sends it to the bin.
-    Created(PathBuf),
-    /// Moved or renamed. Undo moves it back.
-    Moved { from: PathBuf, to: PathBuf },
+    /// A new item (a copy, a new folder or file), and which item it was. Undo sends it to the
+    /// bin, if it's still that item.
+    Created(PathBuf, Option<Ident>),
+    /// Moved or renamed, and which item was moved. Undo moves it back, if it's still that item.
+    Moved { from: PathBuf, to: PathBuf, id: Option<Ident> },
     /// Sent to the bin. Undo puts it back, if the bin could be searched.
     Trashed { original: PathBuf, receipt: Option<Receipt> },
     /// An empty folder removed after its contents were moved into another (Merge). Undo makes
@@ -155,6 +191,34 @@ pub enum Step {
     RemovedDir(PathBuf),
     /// Deleted for good (replaced on a server, which has no bin). Can't be undone.
     Deleted(PathBuf),
+}
+
+impl Step {
+    /// A new item at `p`. Call straight after making it: its identity is read from `p` now.
+    pub fn made(p: &Path) -> Step {
+        Step::Created(p.to_path_buf(), ident(p))
+    }
+
+    /// An item moved from `from` to `to`, where `before` is its identity read at `from` before
+    /// the move. It's recorded only if what is at `to` now is that same item.
+    pub fn moved(from: &Path, to: &Path, before: Option<Ident>) -> Step {
+        Step::Moved { from: from.to_path_buf(), to: to.to_path_buf(), id: still(to, before) }
+    }
+}
+
+/// Undo takes away or moves back only the item its step made or moved (F-015). Where items can
+/// be told apart, an item whose identity wasn't recorded, or that isn't the one there now, is
+/// left where it is. (Something could still replace it between this check and the move.)
+fn ours(p: &Path, id: Option<Ident>) -> Result<(), String> {
+    if !identifiable(p) {
+        return Ok(());
+    }
+    let shown = crate::fsys::PathShow::shown(p);
+    match id {
+        Some(id) if ident(p) == Some(id) => Ok(()),
+        Some(_) => Err(format!("{shown} has been replaced by another item since, so that item was left where it is.")),
+        None => Err(format!("Filescape couldn't tell whether {shown} is still the item it put there (it may have been replaced), so it was left where it is.")),
+    }
 }
 
 /// What's at a path, on disk or on a server: (folder, bytes, modified). Links aren't followed.
@@ -479,27 +543,32 @@ fn place(src: &Path, dest_dir: &Path, copy: bool, ask: &mut dyn FnMut(&Clash) ->
 /// Copy to a path that was free when looked at, taking the path first so that something put
 /// there since (by another job, say) is never overwritten, nor deleted as if half-made by this
 /// copy. A stopped or failed copy removes only what it made itself.
-fn copy_owned(src: &Path, to: &Path, ctl: &Ctl) -> io::Result<()> {
+/// Returns the identity of the copy, where it could be told (F-015): taken from the file it
+/// opened or the folder it made, and still the item at `to` when it finished.
+fn copy_owned(src: &Path, to: &Path, ctl: &Ctl) -> io::Result<Option<Ident>> {
     if !ctl.go_on() {
         return Err(Ctl::stopped());
     }
     if remote::is_remote(src) && !remote::is_remote(to) {
         // From a server: it tidies only what it made itself (P-012), so nothing here.
-        return remote::download_new(src, to, ctl);
+        return remote::download_new(src, to, ctl).map(|()| ident(to));
     }
     if remote::is_remote(to) {
         // To a server: never over something that appears at a name meanwhile, and a failed
         // copy removes only what it made there.
-        return remote::send_new(src, to, ctl);
+        return remote::send_new(src, to, ctl).map(|()| None);
     }
     if archive::inside(src) {
         // Out of an archive: extraction claims `to` itself and tidies only what it made (F-029).
-        return copy_tree(src, to, ctl);
+        // Its identity is read from `to` when it finishes.
+        return copy_tree(src, to, ctl).map(|()| ident(to));
     }
     let md = fs::symlink_metadata(src)?;
+    let made;
     let r = if md.is_dir() && !md.file_type().is_symlink() {
         // Fails if anything is there now: nothing of this copy's to tidy.
         fs::create_dir(to)?;
+        made = ident(to);
         fs::read_dir(src).and_then(|rd| {
             for e in rd {
                 let e = e?;
@@ -508,16 +577,18 @@ fn copy_owned(src: &Path, to: &Path, ctl: &Ctl) -> io::Result<()> {
             Ok(())
         })
     } else if md.is_file() {
-        fs::OpenOptions::new().write(true).create_new(true).open(to)?;
+        let f = fs::OpenOptions::new().write(true).create_new(true).open(to)?;
+        made = f.metadata().ok().as_ref().and_then(id_of);
+        drop(f);
         copy_tree(src, to, ctl)
     } else {
         // A link or the like is made in one step, and fails if the name is taken.
-        return copy_tree(src, to, ctl);
+        return copy_tree(src, to, ctl).map(|()| ident(to));
     };
     if r.is_err() {
         let _ = actions::delete(to);
     }
-    r
+    r.map(|()| still(to, made))
 }
 
 /// Copy or move to a path that's free.
@@ -535,8 +606,8 @@ fn put(src: &Path, to: &Path, copy: bool, out: &mut Outcome, ctl: &Ctl) -> Optio
         return None;
     }
     match r {
-        Ok(()) => {
-            out.steps.push(if copy { Step::Created(to.to_path_buf()) } else { Step::Moved { from: src.to_path_buf(), to: to.to_path_buf() } });
+        Ok(id) => {
+            out.steps.push(if copy { Step::Created(to.to_path_buf(), id) } else { Step::Moved { from: src.to_path_buf(), to: to.to_path_buf(), id } });
             if !copy {
                 out.touched.push(src.to_path_buf());
             }
@@ -551,16 +622,20 @@ fn put(src: &Path, to: &Path, copy: bool, out: &mut Outcome, ctl: &Ctl) -> Optio
 }
 
 /// Move a file or folder to a free path, copying then removing the original across drives.
+#[cfg(test)]
 pub fn move_path(from: &Path, to: &Path) -> Result<(), String> {
-    move_with(from, to, &Ctl::default())
+    move_with(from, to, &Ctl::default()).map(|_| ())
 }
 
 /// `move_path` with pause and stop (an empty error means it was stopped; nothing moved).
-fn move_with(from: &Path, to: &Path, ctl: &Ctl) -> Result<(), String> {
+/// Returns the identity of the item now at `to`, where it could be told (F-015): a rename
+/// keeps the one read at `from` before it; a copy across drives has the copy's own.
+fn move_with(from: &Path, to: &Path, ctl: &Ctl) -> Result<Option<Ident>, String> {
     let name = from.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     if exists(to) {
         return Err(format!("There's already something at {}.", crate::fsys::PathShow::shown(to)));
     }
+    let before = ident(from);
     let renamed = if remote::same_site(from, to) {
         remote::rename(from, to)
     } else if remote::is_remote(from) || remote::is_remote(to) {
@@ -570,14 +645,15 @@ fn move_with(from: &Path, to: &Path, ctl: &Ctl) -> Result<(), String> {
         rename_no_replace(from, to)
     };
     match renamed {
-        Ok(()) => Ok(()),
+        Ok(()) => Ok(still(to, before)),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(format!("There's already something at {}.", crate::fsys::PathShow::shown(to))),
         Err(e) if actions::is_cross_device(&e) => {
             ctl.bytes_total.fetch_add(bytes_in(from, ctl), Ordering::Relaxed);
-            if let Err(e) = copy_owned(from, to, ctl) {
-                return Err(if e.kind() == io::ErrorKind::Interrupted { String::new() } else { format!("Couldn't move {name}: {}", why(&e)) });
-            }
-            actions::delete(from).map_err(|e| format!("Moved {name}, but couldn't remove the original: {}", why(&e)))
+            let id = match copy_owned(from, to, ctl) {
+                Ok(id) => id,
+                Err(e) => return Err(if e.kind() == io::ErrorKind::Interrupted { String::new() } else { format!("Couldn't move {name}: {}", why(&e)) }),
+            };
+            actions::delete(from).map(|()| id).map_err(|e| format!("Moved {name}, but couldn't remove the original: {}", why(&e)))
         }
         Err(e) => Err(format!("Couldn't move {name}: {}", why(&e))),
     }
@@ -725,7 +801,7 @@ pub fn undo_kept(steps: &[Step], since: Option<SystemTime>) -> Undone {
     // A name a later step's item should have gone back to, but didn't: whether it may yet.
     let mut blocked: std::collections::HashMap<PathBuf, bool> = std::collections::HashMap::new();
     for s in steps.iter().rev() {
-        if let Step::Moved { from, to } = s
+        if let Step::Moved { from, to, .. } = s
             && let Some(&again) = blocked.get(to)
         {
             touched.push(from.clone());
@@ -739,13 +815,15 @@ pub fn undo_kept(steps: &[Step], since: Option<SystemTime>) -> Undone {
         // stays on Undo.
         let mut again = true;
         let r = match s {
-            Step::Created(p) => {
+            Step::Created(p, id) => {
                 touched.push(p.clone());
                 let there = presence(p);
                 if let Err(e) = there {
                     Err(e)
                 } else if there == Ok(false) {
                     Ok(())
+                } else if let Err(e) = ours(p, *id) {
+                    Err(e)
                 } else if since.is_some_and(|t| changed_since(p, t)) {
                     again = false;
                     Err(format!(
@@ -765,7 +843,7 @@ pub fn undo_kept(steps: &[Step], since: Option<SystemTime>) -> Undone {
                     }
                 }
             }
-            Step::Moved { from, to } => {
+            Step::Moved { from, to, id } => {
                 touched.push(from.clone());
                 touched.push(to.clone());
                 let there = presence(to);
@@ -774,14 +852,16 @@ pub fn undo_kept(steps: &[Step], since: Option<SystemTime>) -> Undone {
                 } else if there == Ok(false) {
                     again = false;
                     Err(format!("{} isn't there any more.", crate::fsys::PathShow::shown(to.as_path())))
+                } else if let Err(e) = ours(to, *id) {
+                    Err(e)
                 } else {
-                    move_path(to, from).inspect(|_| redo.push(Step::Moved { from: to.clone(), to: from.clone() }))
+                    move_with(to, from, &Ctl::default()).map(|id| redo.push(Step::Moved { from: to.clone(), to: from.clone(), id }))
                 }
             }
             Step::Trashed { original, receipt } => {
                 touched.push(original.clone());
                 match receipt {
-                    Some(r) => restore(r, original).inspect(|_| redo.push(Step::Created(original.clone()))).inspect_err(|_| {
+                    Some(r) => restore(r, original).map(|id| redo.push(Step::Created(original.clone(), id))).inspect_err(|_| {
                         // Only an item the bin really doesn't have can never go back.
                         again = fs::symlink_metadata(&r.in_bin).err().is_none_or(|e| e.kind() != io::ErrorKind::NotFound);
                     }),
@@ -801,14 +881,15 @@ pub fn undo_kept(steps: &[Step], since: Option<SystemTime>) -> Undone {
                 if let Err(e) = there {
                     Err(e)
                 } else if there == Ok(true) {
-                    Ok(())
+                    // Someone else's folder is there now: not this Undo's, so redo won't remove it.
+                    Ok(None)
                 } else if remote::is_remote(p) {
-                    remote::create_dir_all(p).map_err(|e| format!("Couldn't make {} again: {e}", crate::fsys::PathShow::shown(p.as_path())))
+                    remote::create_dir_all(p).map(|()| None).map_err(|e| format!("Couldn't make {} again: {e}", crate::fsys::PathShow::shown(p.as_path())))
                 } else {
-                    fs::create_dir_all(p).map_err(|e| format!("Couldn't make {} again: {e}", p.display()))
+                    fs::create_dir_all(p).map(|()| ident(p)).map_err(|e| format!("Couldn't make {} again: {e}", p.display()))
                 }
             }
-            .inspect(|_| redo.push(Step::Created(p.clone()))),
+            .map(|id| redo.push(Step::Created(p.clone(), id))),
             Step::Deleted(p) => {
                 touched.push(p.clone());
                 again = false;
@@ -831,8 +912,8 @@ pub fn undo_kept(steps: &[Step], since: Option<SystemTime>) -> Undone {
     Undone { errors, touched, redo, left }
 }
 
-/// Put an item back from the bin.
-pub fn restore(r: &Receipt, original: &Path) -> Result<(), String> {
+/// Put an item back from the bin. Returns its identity, where it could be told.
+pub fn restore(r: &Receipt, original: &Path) -> Result<Option<Ident>, String> {
     match fs::symlink_metadata(&r.in_bin) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(format!("{} isn't in the {} any more.", original.display(), actions::BIN)),
         Err(e) => return Err(format!("Couldn't check the {} for {} ({e}), so it was left on Undo.", actions::BIN, original.display())),
@@ -841,21 +922,21 @@ pub fn restore(r: &Receipt, original: &Path) -> Result<(), String> {
     if let Some(parent) = original.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    move_path(&r.in_bin, original)?;
+    let id = move_with(&r.in_bin, original, &Ctl::default())?;
     if let Some(info) = &r.info {
         let _ = fs::remove_file(info);
     }
-    Ok(())
+    Ok(id)
 }
 
 /// Describe the steps for a menu: "Undo Move of 3 items".
 pub fn describe(steps: &[Step]) -> String {
     let n = |k: &dyn Fn(&Step) -> bool| steps.iter().filter(|s| k(s)).count();
     let moved = n(&|s| matches!(s, Step::Moved { .. }));
-    let made = n(&|s| matches!(s, Step::Created(_)));
+    let made = n(&|s| matches!(s, Step::Created(..)));
     let binned = n(&|s| matches!(s, Step::Trashed { .. }));
     let items = |c: usize| if c == 1 { "1 item".to_string() } else { format!("{c} items") };
-    if moved > 0 && steps.iter().all(|s| matches!(s, Step::Moved { from, to } if from.parent() == to.parent())) {
+    if moved > 0 && steps.iter().all(|s| matches!(s, Step::Moved { from, to, .. } if from.parent() == to.parent())) {
         "Rename".into()
     } else if moved > 0 {
         format!("Move of {}", items(moved))
@@ -988,7 +1069,8 @@ pub(crate) mod tests {
         let d = tmp("chain");
         fs::write(d.join("b"), b"mine").unwrap();
         fs::write(d.join("t"), b"theirs").unwrap();
-        let steps = [Step::Moved { from: d.join("a"), to: d.join("t") }, Step::Moved { from: d.join("t"), to: d.join("b") }];
+        let id = ident(&d.join("b"));
+        let steps = [Step::Moved { from: d.join("a"), to: d.join("t"), id }, Step::Moved { from: d.join("t"), to: d.join("b"), id }];
         let (errs, _, redo) = undo(&steps);
         assert!(!errs.is_empty());
         assert!(redo.is_empty(), "{redo:?}");
@@ -1007,18 +1089,20 @@ pub(crate) mod tests {
         fs::write(d.join("b"), b"mine").unwrap();
         fs::write(d.join("t"), b"theirs").unwrap();
         fs::write(d.join("y"), b"y").unwrap();
-        let chain = [Step::Moved { from: d.join("a"), to: d.join("t") }, Step::Moved { from: d.join("t"), to: d.join("b") }];
+        let id = ident(&d.join("b"));
+        let chain = [Step::Moved { from: d.join("a"), to: d.join("t"), id }, Step::Moved { from: d.join("t"), to: d.join("b"), id }];
         let never = [
             Step::Trashed { original: d.join("binned"), receipt: None },
-            Step::Moved { from: d.join("p"), to: d.join("gone") },
+            Step::Moved { from: d.join("p"), to: d.join("gone"), id: None },
             Step::Deleted(d.join("on-server")),
         ];
-        let fine = Step::Moved { from: d.join("x"), to: d.join("y") };
+        let y = ident(&d.join("y"));
+        let fine = Step::Moved { from: d.join("x"), to: d.join("y"), id: y };
         let steps: Vec<Step> = chain.iter().cloned().chain(never.iter().cloned()).chain([fine.clone()]).collect();
         let u = undo_kept(&steps, None);
         assert_eq!(u.errors.len(), 4, "{:?}", u.errors);
         assert_eq!(u.left, chain);
-        assert_eq!(u.redo, [Step::Moved { from: d.join("y"), to: d.join("x") }]);
+        assert_eq!(u.redo, [Step::Moved { from: d.join("y"), to: d.join("x"), id: y }]);
         assert_eq!(fs::read(d.join("x")).unwrap(), b"y");
         assert_eq!(fs::read(d.join("t")).unwrap(), b"theirs");
         assert_eq!(fs::read(d.join("b")).unwrap(), b"mine");
@@ -1045,8 +1129,9 @@ pub(crate) mod tests {
         fs::write(shut.join("moved"), b"thirty-five bytes of original data!").unwrap();
         fs::write(shut.join("made"), b"made").unwrap();
         fs::write(shut.join("bin/old"), b"old").unwrap();
-        let chain = [Step::Moved { from: d.join("a"), to: d.join("b") }, Step::Moved { from: d.join("b"), to: shut.join("moved") }];
-        let made = Step::Created(shut.join("made"));
+        let id = ident(&shut.join("moved"));
+        let chain = [Step::Moved { from: d.join("a"), to: d.join("b"), id }, Step::Moved { from: d.join("b"), to: shut.join("moved"), id }];
+        let made = Step::made(&shut.join("made"));
         let binned = Step::Trashed { original: d.join("old"), receipt: Some(Receipt { in_bin: shut.join("bin/old"), info: None }) };
         let steps: Vec<Step> = chain.iter().cloned().chain([made.clone(), binned.clone()]).collect();
         fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).unwrap();
@@ -1081,9 +1166,9 @@ pub(crate) mod tests {
         // F-017 control: NotFound (and a missing bin item) are still permanent.
         let d = tmp("reallygone");
         let steps = [
-            Step::Moved { from: d.join("p"), to: d.join("gone") },
+            Step::Moved { from: d.join("p"), to: d.join("gone"), id: None },
             Step::Trashed { original: d.join("o"), receipt: Some(Receipt { in_bin: d.join("bin/missing"), info: None }) },
-            Step::Created(d.join("never")),
+            Step::Created(d.join("never"), None),
         ];
         let u = undo_kept(&steps, None);
         assert_eq!(u.errors.len(), 2, "{:?}", u.errors);
@@ -1180,7 +1265,7 @@ pub(crate) mod tests {
         fs::write(d.join("binned.info"), b"info").unwrap();
         let receipt = Receipt { in_bin: d.join("binned"), info: Some(d.join("binned.info")) };
         let steps = vec![
-            Step::Moved { from: d.join("orig.txt"), to: d.join("moved.txt") },
+            Step::Moved { from: d.join("orig.txt"), to: d.join("moved.txt"), id: ident(&d.join("moved.txt")) },
             Step::Trashed { original: d.join("restored"), receipt: Some(receipt.clone()) },
         ];
         let _h = excl_fails(libc::ENOTSUP);
@@ -1241,22 +1326,22 @@ pub(crate) mod tests {
         assert!(names().iter().any(|n| n == spelled), "{:?}", names());
         assert_eq!(fs::read(d.join(spelled)).unwrap(), b"source");
         // Same-drive moves of a file and a folder.
-        check(move_with(&d.join(spelled), &d.join("moved.txt"), &Ctl::default()));
-        check(move_with(&d.join("src"), &d.join("dst"), &Ctl::default()));
+        check(move_with(&d.join(spelled), &d.join("moved.txt"), &Ctl::default()).map(|_| ()));
+        check(move_with(&d.join("src"), &d.join("dst"), &Ctl::default()).map(|_| ()));
         let (file, dir) = if refused { (spelled, "src") } else { ("moved.txt", "dst") };
         assert_eq!(fs::read(d.join(file)).unwrap(), b"source");
         assert_eq!(fs::read(d.join(dir).join("x")).unwrap(), b"x");
         // Undo of a recorded move, and Restore from the bin keeping its receipt on refusal.
         if !refused {
-            let (errors, _, _) = undo(&[Step::Moved { from: d.join("again.txt"), to: d.join(file) }]);
+            let (errors, _, _) = undo(&[Step::Moved { from: d.join("again.txt"), to: d.join(file), id: ident(&d.join(file)) }]);
             assert!(errors.is_empty(), "{errors:?}");
             fs::rename(d.join("again.txt"), d.join(file)).unwrap();
         } else {
-            let (errors, _, redo) = undo(&[Step::Moved { from: d.join("again.txt"), to: d.join(file) }]);
+            let (errors, _, redo) = undo(&[Step::Moved { from: d.join("again.txt"), to: d.join(file), id: ident(&d.join(file)) }]);
             assert!(errors.len() == 1 && errors[0].contains(UNSAFE_RENAME) && redo.is_empty(), "{errors:?}");
         }
         let receipt = Receipt { in_bin: d.join("binned"), info: Some(d.join("binned.info")) };
-        check(restore(&receipt, &d.join("restored")));
+        check(restore(&receipt, &d.join("restored")).map(|_| ()));
         if refused {
             assert_eq!(fs::read(d.join("binned")).unwrap(), b"binned");
             assert_eq!(fs::read(d.join("binned.info")).unwrap(), b"info");
@@ -1448,6 +1533,97 @@ pub(crate) mod tests {
         assert_eq!(u.errors.len(), 1, "{:?}", u.errors);
         assert!(u.errors[0].contains("replaced"), "{:?}", u.errors);
         assert_eq!(u.left, out.steps);
+        fs::remove_dir_all(&d).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn undo_never_takes_an_item_it_cannot_identify() {
+        // F-015 (D-007): where items can be told apart, a step with no recorded identity is
+        // refused, not decided by name and time; the item stays and the step stays on Undo.
+        let d = tmp("f015none");
+        fs::write(d.join("made"), "theirs?").unwrap();
+        fs::write(d.join("moved"), "theirs?").unwrap();
+        let steps = [Step::Created(d.join("made"), None), Step::Moved { from: d.join("back"), to: d.join("moved"), id: None }];
+        let _bin = actions::test_bin::set(&d.join("bin"));
+        let u = undo_kept(&steps, Some(SystemTime::now()));
+        assert_eq!(u.errors.len(), 2, "{:?}", u.errors);
+        assert!(u.errors.iter().all(|e| e.contains("couldn't tell")), "{:?}", u.errors);
+        assert_eq!(u.left, steps);
+        assert!(u.redo.is_empty());
+        assert_eq!(listed(&d), ["bin", "made", "moved"]);
+        assert!(listed(&d.join("bin")).is_empty());
+        fs::remove_dir_all(&d).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn undo_and_redo_keep_track_of_the_item() {
+        // F-015: a copy undone (to the bin) and redone (put back) is still recognised, so it can
+        // be undone again; a move undone and redone likewise. The recorded identities are the
+        // items' own.
+        let d = tmp("f015round");
+        fs::create_dir_all(d.join("a")).unwrap();
+        fs::create_dir_all(d.join("b")).unwrap();
+        fs::write(d.join("a/c.txt"), "copy me").unwrap();
+        fs::write(d.join("a/m.txt"), "move me").unwrap();
+        let _bin = actions::test_bin::set(&d.join("bin"));
+        let copied = transfer(&[d.join("a/c.txt")], &d.join("b"), true, &mut |_| Choice::Stop);
+        let moved = transfer(&[d.join("a/m.txt")], &d.join("b"), false, &mut |_| Choice::Stop);
+        assert!(copied.errors.is_empty() && moved.errors.is_empty());
+        assert_eq!(copied.steps, [Step::Created(d.join("b/c.txt"), ident(&d.join("b/c.txt")))]);
+        assert!(ident(&d.join("b/c.txt")).is_some() && ident(&d.join("b/c.txt")) != ident(&d.join("a/c.txt")));
+        assert_eq!(moved.steps, [Step::Moved { from: d.join("a/m.txt"), to: d.join("b/m.txt"), id: ident(&d.join("b/m.txt")) }]);
+        let steps: Vec<Step> = copied.steps.iter().chain(&moved.steps).cloned().collect();
+        let u = undo_kept(&steps, None);
+        assert!(u.errors.is_empty(), "{:?}", u.errors);
+        assert_eq!(listed(&d.join("b")), Vec::<String>::new());
+        assert_eq!(listed(&d.join("bin")), ["c.txt"]);
+        assert_eq!(fs::read_to_string(d.join("a/m.txt")).unwrap(), "move me");
+        let r = undo_kept(&u.redo, None);
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+        assert_eq!(fs::read_to_string(d.join("b/c.txt")).unwrap(), "copy me");
+        assert_eq!(fs::read_to_string(d.join("b/m.txt")).unwrap(), "move me");
+        assert!(r.redo.iter().all(|s| matches!(s, Step::Created(_, Some(_)) | Step::Moved { id: Some(_), .. })), "{:?}", r.redo);
+        let again = undo_kept(&r.redo, None);
+        assert!(again.errors.is_empty(), "{:?}", again.errors);
+        assert_eq!(listed(&d.join("b")), Vec::<String>::new());
+        fs::remove_dir_all(&d).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn undo_keeps_a_chain_whose_item_was_replaced() {
+        // F-015 with F-016: a -> t -> b (a batch rename), then a stranger replaces the item at
+        // b. Neither move is undone, so nothing reaches t or a; both steps stay on Undo.
+        let d = tmp("f015chain");
+        fs::write(d.join("b"), "ours").unwrap();
+        let id = ident(&d.join("b"));
+        let steps = [Step::Moved { from: d.join("a"), to: d.join("t"), id }, Step::Moved { from: d.join("t"), to: d.join("b"), id }];
+        replace_with_stranger(&d.join("b"), "stranger");
+        let u = undo_kept(&steps, None);
+        assert_eq!(u.left, steps, "{:?}", u.errors);
+        assert_eq!(u.errors.len(), 1, "{:?}", u.errors);
+        assert_eq!(listed(&d), ["b"]);
+        assert_eq!(fs::read_to_string(d.join("b")).unwrap(), "stranger");
+        fs::remove_dir_all(&d).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn redo_of_a_merge_never_removes_a_folder_someone_else_made() {
+        // F-015: undoing a Merge makes its emptied folder again; if a folder of that name is
+        // already there it isn't Undo's, so Redo refuses to bin it.
+        let d = tmp("f015merge");
+        fs::create_dir_all(d.join("theirs")).unwrap();
+        let u = undo_kept(&[Step::RemovedDir(d.join("theirs")), Step::RemovedDir(d.join("gone"))], None);
+        assert!(u.errors.is_empty(), "{:?}", u.errors);
+        assert_eq!(u.redo, [Step::Created(d.join("gone"), ident(&d.join("gone"))), Step::Created(d.join("theirs"), None)]);
+        let _bin = actions::test_bin::set(&d.join("bin"));
+        let r = undo_kept(&u.redo, None);
+        assert_eq!(r.errors.len(), 1, "{:?}", r.errors);
+        assert_eq!(listed(&d), ["bin", "theirs"]);
+        assert_eq!(listed(&d.join("bin")), ["gone"]);
         fs::remove_dir_all(&d).ok();
     }
 
@@ -1714,11 +1890,11 @@ pub(crate) mod tests {
     #[test]
     fn rename_undo_and_descriptions() {
         let d = tmp("ren");
-        let steps = vec![Step::Moved { from: d.join("a"), to: d.join("b") }];
-        assert_eq!(describe(&steps), "Rename");
-        assert_eq!(describe(&[Step::Moved { from: d.join("a/x"), to: d.join("b/x") }, Step::Moved { from: d.join("a/y"), to: d.join("b/y") }]), "Move of 2 items");
-        assert_eq!(describe(&[Step::Created(d.join("n"))]), "New Item");
         fs::write(d.join("b"), "b").unwrap();
+        let steps = vec![Step::Moved { from: d.join("a"), to: d.join("b"), id: ident(&d.join("b")) }];
+        assert_eq!(describe(&steps), "Rename");
+        assert_eq!(describe(&[Step::Moved { from: d.join("a/x"), to: d.join("b/x"), id: None }, Step::Moved { from: d.join("a/y"), to: d.join("b/y"), id: None }]), "Move of 2 items");
+        assert_eq!(describe(&[Step::Created(d.join("n"), None)]), "New Item");
         let (errs, _, redo) = undo(&steps);
         assert!(errs.is_empty());
         assert!(d.join("a").exists() && !d.join("b").exists());
@@ -1728,8 +1904,9 @@ pub(crate) mod tests {
         assert_eq!(format!("{again:?}"), format!("{steps:?}"));
         undo(&again);
         // Steps that depend on each other (a rename through a temporary name) redo in order.
-        let chain = vec![Step::Moved { from: d.join("a"), to: d.join("t") }, Step::Moved { from: d.join("t"), to: d.join("c") }];
         fs::rename(d.join("a"), d.join("c")).unwrap();
+        let id = ident(&d.join("c"));
+        let chain = vec![Step::Moved { from: d.join("a"), to: d.join("t"), id }, Step::Moved { from: d.join("t"), to: d.join("c"), id }];
         let (errs, _, redo) = undo(&chain);
         assert!(errs.is_empty() && d.join("a").exists(), "{errs:?}");
         let (errs, _, again) = undo(&redo);
@@ -1837,7 +2014,7 @@ mod changed_tests {
         assert!(changed_since(&d.join("file.txt"), before));
         assert!(changed_since(&d.join("folder"), before));
         assert!(!changed_since(&d.join("folder"), SystemTime::now()));
-        let steps = vec![Step::Created(d.join("file.txt")), Step::Created(d.join("folder"))];
+        let steps = vec![Step::made(&d.join("file.txt")), Step::made(&d.join("folder"))];
         let (errs, _, redo) = undo_since(&steps, Some(before));
         assert_eq!(errs.len(), 2, "{errs:?}");
         assert!(errs[0].contains("has changed since"), "{errs:?}");
@@ -1949,5 +2126,5 @@ mod link_tests {
 /// `copy_owned`, for the server tests.
 #[cfg(test)]
 pub(crate) fn copy_owned_for_test(src: &Path, to: &Path, ctl: &Ctl) -> io::Result<()> {
-    copy_owned(src, to, ctl)
+    copy_owned(src, to, ctl).map(|_| ())
 }

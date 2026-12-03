@@ -248,7 +248,7 @@ pub(super) fn apply(
         // Each item's moves, in order (its name, then the temporary name, then the new one).
         let mut chains: Vec<Vec<(&PathBuf, &PathBuf)>> = Vec::new();
         for s in steps {
-            if let Step::Moved { from, to } = s {
+            if let Step::Moved { from, to, .. } = s {
                 match chains.iter_mut().find(|c| c.last().is_some_and(|l| l.1 == from)) {
                     Some(c) => c.push((from, to)),
                     None => chains.push(vec![(from, to)]),
@@ -260,7 +260,7 @@ pub(super) fn apply(
         let undone = |(from, to): &(&PathBuf, &PathBuf)| {
             u.redo
                 .iter()
-                .any(|r| matches!(r, Step::Moved { from: f, to: t } if f == *to && t == *from))
+                .any(|r| matches!(r, Step::Moved { from: f, to: t, .. } if f == *to && t == *from))
         };
         let mut where_now: Vec<String> = Vec::new();
         for c in &chains {
@@ -279,7 +279,7 @@ pub(super) fn apply(
         }
         let mut touched = u.touched;
         for s in &u.left {
-            if let Step::Moved { from, to } = s {
+            if let Step::Moved { from, to, .. } = s {
                 touched.push(from.clone());
                 touched.push(to.clone());
             }
@@ -288,12 +288,10 @@ pub(super) fn apply(
     };
     for (i, (path, _)) in pairs.iter().enumerate() {
         let tmp = format!("{tag}{i}");
+        let before = crate::transfer::ident(path);
         match crate::actions::rename(path, &tmp) {
             Ok(t) => {
-                steps.push(Step::Moved {
-                    from: path.clone(),
-                    to: t.clone(),
-                });
+                steps.push(Step::moved(path, &t, before));
                 temps.push(t);
             }
             Err(e) => {
@@ -302,12 +300,10 @@ pub(super) fn apply(
         }
     }
     for (t, (path, new)) in temps.iter().zip(&pairs) {
+        let before = crate::transfer::ident(t);
         match crate::actions::rename(t, new) {
             Ok(d) => {
-                steps.push(Step::Moved {
-                    from: t.clone(),
-                    to: d.clone(),
-                });
+                steps.push(Step::moved(t, &d, before));
                 touched.push(path.clone());
                 touched.push(d);
             }
@@ -728,7 +724,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(d.join(&tmp)).unwrap(), "A");
         assert_eq!(std::fs::read_to_string(d.join("b")).unwrap(), "B");
         assert_eq!(crate::transfer::tests::listed(&d), [tmp.as_str(), "a", "b"]);
-        assert_eq!(steps, [Step::Moved { from: d.join("a"), to: d.join(&tmp) }]);
+        assert_eq!(steps, [Step::Moved { from: d.join("a"), to: d.join(&tmp), id: crate::transfer::ident(&d.join(&tmp)) }]);
         assert!(touched.contains(&d.join(&tmp)), "{touched:?}");
         // Undo puts it back once the name is free again.
         std::fs::rename(d.join("a"), d.join("theirs")).unwrap();
@@ -766,7 +762,7 @@ mod tests {
         assert!(err.contains(&tmp0), "{err}");
         assert_eq!(std::fs::read_to_string(d.join("a")).unwrap(), "theirs");
         assert_eq!(std::fs::read_to_string(d.join(&tmp0)).unwrap(), "A");
-        assert_eq!(steps, [Step::Moved { from: d.join("a"), to: d.join(&tmp0) }]);
+        assert_eq!(steps, [Step::Moved { from: d.join("a"), to: d.join(&tmp0), id: crate::transfer::ident(&d.join(&tmp0)) }]);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

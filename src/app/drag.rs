@@ -444,7 +444,7 @@ impl App {
             for p in &items {
                 match crate::transfer::make_link(p, &dest) {
                     Ok(at) => {
-                        rec.lock().unwrap().push(crate::transfer::Step::Created(at.clone()));
+                        rec.lock().unwrap().push(crate::transfer::Step::made(&at));
                         made.push(at);
                     }
                     Err(e) => errors.push(e),

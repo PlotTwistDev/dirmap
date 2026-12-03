@@ -250,7 +250,7 @@ impl App {
             return;
         }
         for s in steps {
-            if let crate::transfer::Step::Moved { from, to } = s {
+            if let crate::transfer::Step::Moved { from, to, .. } = s {
                 self.files.marks.moved(from, to);
             }
         }

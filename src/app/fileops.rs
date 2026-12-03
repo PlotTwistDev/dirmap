@@ -132,7 +132,7 @@ impl App {
         let rec = self.ops.record();
         self.run_op_select(label, move || match make() {
             Ok(p) => {
-                rec.lock().unwrap().push(crate::transfer::Step::Created(p.clone()));
+                rec.lock().unwrap().push(crate::transfer::Step::made(&p));
                 (Ok(None), vec![p.clone()], vec![p])
             }
             Err(e) => (Err(e), vec![], vec![]),

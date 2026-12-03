@@ -3948,7 +3948,7 @@ impl App {
                 let to = actions::free_name(&dir, &name, "");
                 match archive::extract_new(a, &to, &ctl) {
                     Ok(()) => {
-                        steps.push(crate::transfer::Step::Created(to.clone()));
+                        steps.push(crate::transfer::Step::made(&to));
                         touched.push(to.clone());
                         made.push(to);
                     }
