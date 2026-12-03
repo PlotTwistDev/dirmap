@@ -591,7 +591,7 @@ pub fn rename(path: &Path, new_name: &str) -> Result<PathBuf, String> {
 #[cfg(unix)]
 fn same_entry(a: &Path, b: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
-    matches!((fs::symlink_metadata(a), fs::symlink_metadata(b)), (Ok(x), Ok(y)) if x.dev() == y.dev() && x.ino() == y.ino())
+    matches!((fs::symlink_metadata(a), fs::symlink_metadata(b)), (Ok(x), Ok(y)) if x.dev() == y.dev() && x.ino() == y.ino() && crate::transfer::born(&x) == crate::transfer::born(&y))
 }
 
 /// Not verified on Windows: compares where both lead, like before F-012.

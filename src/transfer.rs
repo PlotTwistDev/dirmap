@@ -155,14 +155,32 @@ impl Receipt {
 }
 
 /// Which item a step made or moved: its device and file number, read without following a link
-/// (F-015). Renames keep it; a copy has its own.
+/// (F-015). Renames keep it; a copy has its own. On Linux also its birth time (`born`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Ident(u64, u64);
+pub struct Ident(u64, u64, u64);
 
 #[cfg(unix)]
 fn id_of(m: &fs::Metadata) -> Option<Ident> {
     use std::os::unix::fs::MetadataExt;
-    Some(Ident(m.dev(), m.ino()))
+    Some(Ident(m.dev(), m.ino(), born(m)))
+}
+
+/// When an item was made, in nanoseconds, where Linux can say (statx birth time), else 0.
+/// ext4, XFS and tmpfs give a new file the inode number of one just removed, so device and
+/// inode alone can take a replacement for the item that was there (L-003). A rename keeps the
+/// birth time; a new file has its own. File systems without one (FUSE exFAT, older kernels)
+/// fall back to device and inode only.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(crate) fn born(m: &fs::Metadata) -> u64 {
+    #[cfg(target_os = "linux")]
+    {
+        m.created().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as u64)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = m;
+        0
+    }
 }
 #[cfg(not(unix))]
 fn id_of(_: &fs::Metadata) -> Option<Ident> {
@@ -2272,7 +2290,7 @@ pub(crate) mod tests {
         // moves back what is at the name; it says why. No server is contacted by this check.
         let p = Path::new("sftp://example.invalid/home/me/copy.txt");
         assert!(remote::is_remote(p) && !identifiable(p));
-        for id in [None, Some(Ident(1, 2))] {
+        for id in [None, Some(Ident(1, 2, 0))] {
             let e = ours(p, id).unwrap_err();
             assert!(e.contains("couldn't tell") && e.contains("on a server"), "{e}");
         }

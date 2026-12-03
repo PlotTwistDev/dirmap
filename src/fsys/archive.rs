@@ -443,16 +443,16 @@ fn target(item: &str, inner: &str, dest: &Path) -> Option<io::Result<PathBuf>> {
 /// What an extraction made (files and folders, with their identities where the system gives
 /// one), so that a failed or stopped one removes that and nothing else (F-029).
 #[derive(Default)]
-struct Made(Vec<(PathBuf, Option<(u64, u64)>)>);
+struct Made(Vec<(PathBuf, Option<(u64, u64, u64)>)>);
 
 impl Made {
     #[cfg(unix)]
-    fn id(m: &fs::Metadata) -> Option<(u64, u64)> {
+    fn id(m: &fs::Metadata) -> Option<(u64, u64, u64)> {
         use std::os::unix::fs::MetadataExt;
-        Some((m.dev(), m.ino()))
+        Some((m.dev(), m.ino(), crate::transfer::born(m)))
     }
     #[cfg(not(unix))]
-    fn id(_: &fs::Metadata) -> Option<(u64, u64)> {
+    fn id(_: &fs::Metadata) -> Option<(u64, u64, u64)> {
         None
     }
 
