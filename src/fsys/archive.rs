@@ -460,11 +460,12 @@ impl Made {
         self.0.push((p.to_path_buf(), m.as_ref().and_then(Self::id)));
     }
 
-    /// Whether `p` is still the file or folder this extraction made there (not a link, and the
-    /// same one where identities can be told).
+    /// Whether `p` is still the file or folder this extraction made there: not a link, and the
+    /// same one by identity. Where the identity wasn't known (the system gives none, or reading
+    /// it failed) it can't be told from someone else's, so it isn't treated as ours (F-030).
     fn owns(&self, p: &Path) -> bool {
-        let Some((_, want)) = self.0.iter().rev().find(|(q, _)| q == p) else { return false };
-        fs::symlink_metadata(p).is_ok_and(|m| !m.file_type().is_symlink() && (want.is_none() || Self::id(&m) == *want))
+        let Some((_, Some(want))) = self.0.iter().rev().find(|(q, _)| q == p) else { return false };
+        fs::symlink_metadata(p).is_ok_and(|m| !m.file_type().is_symlink() && Self::id(&m) == Some(*want))
     }
 
     /// Remove what this extraction made, newest first, leaving anything that isn't its own any
@@ -477,13 +478,16 @@ impl Made {
             if self.0[i + 1..].iter().any(|(q, _)| q == p) {
                 continue;
             }
+            // Only NotFound is gone: a look that fails otherwise (denied, say) may hide partial
+            // output, so it's counted as left (F-031).
+            let absent = |p: &Path| matches!(fs::symlink_metadata(p), Err(x) if x.kind() == io::ErrorKind::NotFound);
             let gone = match fs::symlink_metadata(p) {
-                Err(_) => true,
+                Err(x) => x.kind() == io::ErrorKind::NotFound,
                 Ok(_) if !self.owns(p) => false,
                 Ok(m) if m.is_dir() => fs::remove_dir(p).is_ok(),
                 Ok(_) => fs::remove_file(p).is_ok(),
             };
-            if !gone && fs::symlink_metadata(p).is_ok() {
+            if !gone && !absent(p) {
                 left += 1;
             }
         }
