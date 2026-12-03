@@ -673,6 +673,21 @@ fn move_with(from: &Path, to: &Path, ctl: &Ctl) -> Result<Option<Ident>, String>
             };
             #[cfg(all(test, target_os = "macos"))]
             after_copy::run(from, to);
+            // F-040: the original goes only while its copy is still the item this move made at
+            // `to`, and what is at `from` is still the item that was copied. Checked where items
+            // can be told apart (on this computer, on Unix); a change in the moment between this
+            // look and the removal is not caught.
+            let shown = crate::fsys::PathShow::shown;
+            if identifiable(to) && still(to, id).is_none() {
+                return Err(format!("Copied {name} to {}, but the copy changed or went before the original was removed, so the original was kept.", shown(to)));
+            }
+            if before.is_some() && ident(from) != before {
+                return Err(format!(
+                    "Copied {name} to {}, but the original was replaced while it was copied, so what is at {} now was left.",
+                    shown(to),
+                    shown(from)
+                ));
+            }
             actions::delete(from).map(|()| id).map_err(|e| format!("Moved {name}, but couldn't remove the original: {}", why(&e)))
         }
         Err(e) => Err(format!("Couldn't move {name}: {}", why(&e))),
