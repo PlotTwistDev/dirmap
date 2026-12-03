@@ -1824,6 +1824,68 @@ pub(crate) mod tests {
         fs::remove_dir_all(&d).ok();
     }
 
+    /// A merge move of `from/album/one.txt` into `to/album`, undone: the steps that redo it.
+    #[cfg(unix)]
+    fn undone_merge(d: &Path) -> Vec<Step> {
+        fs::create_dir_all(d.join("from/album")).unwrap();
+        fs::write(d.join("from/album/one.txt"), "1").unwrap();
+        fs::create_dir_all(d.join("to/album")).unwrap();
+        let out = transfer(&[d.join("from/album")], &d.join("to"), false, &mut |_| Choice::Merge);
+        assert!(out.errors.is_empty(), "{:?}", out.errors);
+        let u = undo_kept(&out.steps, None);
+        assert!(u.errors.is_empty(), "{:?}", u.errors);
+        assert_eq!(fs::read_to_string(d.join("from/album/one.txt")).unwrap(), "1");
+        assert!(matches!(u.redo.as_slice(), [Step::Created(..), Step::Moved { .. }]), "{:?}", u.redo);
+        u.redo
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn redo_of_an_undone_merge_is_not_changed_by_its_own_moves() {
+        // Ordered playback: redoing an undone merge moves the file out of the remade folder,
+        // then bins the folder. Moving the file out changes the folder's time, but that is this
+        // Redo's own doing, not a later change, so the emptied folder still goes. (Redone a
+        // while after the Undo: the folder's and the file's times are set back to before `since`.)
+        let d = tmp("redo-merge-late");
+        let redo = undone_merge(&d);
+        let old = SystemTime::now() - Duration::from_secs(60);
+        fs::File::open(d.join("from/album/one.txt")).unwrap().set_modified(old).unwrap();
+        fs::File::open(d.join("from/album")).unwrap().set_modified(old).unwrap();
+        let _bin = actions::test_bin::set(&d.join("bin"));
+        let r = undo_kept(&redo, Some(SystemTime::now() - Duration::from_secs(30)));
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+        assert_eq!(fs::read_to_string(d.join("to/album/one.txt")).unwrap(), "1");
+        assert_eq!(listed(&d.join("from")), Vec::<String>::new());
+        assert_eq!(listed(&d.join("bin")), ["album"]);
+        fs::remove_dir_all(&d).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn undo_never_bins_a_folder_still_holding_what_it_could_not_move_out() {
+        // Ordered playback: redoing an undone merge must move the file out before it bins the
+        // remade folder. When that move can't happen (its name in the other folder is taken),
+        // the folder still holds the file, so it isn't binned with it: both steps stay, in order.
+        let d = tmp("redo-merge-held");
+        let redo = undone_merge(&d);
+        fs::write(d.join("to/album/one.txt"), "theirs").unwrap();
+        let _bin = actions::test_bin::set(&d.join("bin"));
+        let r = undo_kept(&redo, None);
+        assert_eq!(r.errors.len(), 2, "{:?}", r.errors);
+        assert_eq!(r.left, redo, "{:?}", r.errors);
+        assert!(r.redo.is_empty(), "{:?}", r.redo);
+        assert_eq!(fs::read_to_string(d.join("from/album/one.txt")).unwrap(), "1");
+        assert_eq!(fs::read_to_string(d.join("to/album/one.txt")).unwrap(), "theirs");
+        assert!(fs::symlink_metadata(d.join("bin")).map_or(true, |_| listed(&d.join("bin")).is_empty()));
+        // Once the name is free again, trying again finishes it.
+        fs::remove_file(d.join("to/album/one.txt")).unwrap();
+        let again = undo_kept(&r.left, None);
+        assert!(again.errors.is_empty(), "{:?}", again.errors);
+        assert_eq!(fs::read_to_string(d.join("to/album/one.txt")).unwrap(), "1");
+        assert_eq!(listed(&d.join("bin")), ["album"]);
+        fs::remove_dir_all(&d).ok();
+    }
+
     #[test]
     fn copy_merge_keeps_source_folders() {
         // F-003: merging a copied folder into one of the same name must leave the source alone,
