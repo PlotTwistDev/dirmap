@@ -1672,6 +1672,63 @@ pub(crate) mod tests {
     /// removes from the original only what its copy holds unchanged. A child whose copy went,
     /// one added or changed while it was copied, and the folders holding them, are kept.
     #[cfg(target_os = "macos")]
+    /// F-040 and F-041 on a real second volume, with no injected error: run by hand with
+    /// `DIRMAP_XVOL` set to a folder on a disposable disk image (Q-011, Rich 3 Dec), and the
+    /// test's own temporary folder on another volume. Checks the rename really crosses volumes.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore]
+    fn moves_to_a_real_second_volume_remove_only_what_was_copied_unchanged() {
+        use std::os::unix::fs::MetadataExt;
+        let other = PathBuf::from(std::env::var("DIRMAP_XVOL").expect("DIRMAP_XVOL: a folder on another volume"));
+        let d = tmp("xvol");
+        assert_ne!(fs::metadata(&d).unwrap().dev(), fs::metadata(&other).unwrap().dev(), "the image must be another volume");
+        let mk = |name: &str| {
+            let s = d.join(name);
+            fs::create_dir_all(s.join("a")).unwrap();
+            fs::create_dir_all(s.join("sub")).unwrap();
+            fs::write(s.join("x"), b"ONLY DATA").unwrap();
+            fs::write(s.join("sub/z"), b"z").unwrap();
+            fs::write(s.join("a/h"), b"HARDLINK DATA").unwrap();
+            fs::hard_link(s.join("a/h"), s.join("sub/h2")).unwrap();
+            s
+        };
+        let to = |n: &str| other.join(format!("{n}-{}", std::process::id()));
+        let renamed = rename_no_replace(&mk("probe"), &to("probe"));
+        assert_eq!(renamed.unwrap_err().raw_os_error(), Some(libc::EXDEV), "a real move across volumes");
+        {
+            // Undisturbed, with hard links: the whole original goes, the copy holds it all.
+            let src = mk("u");
+            let id = move_with(&src, &to("u"), &Ctl::default()).unwrap();
+            assert!(id.is_some() && !src.exists());
+            assert_eq!(fs::read(to("u").join("sub/h2")).unwrap(), b"HARDLINK DATA");
+            assert_eq!(fs::read(to("u").join("x")).unwrap(), b"ONLY DATA");
+        }
+        {
+            // A child's copy goes: the original child stays, the rest goes.
+            let src = mk("g");
+            let _a = after_copy::set(|_, to| fs::remove_file(to.join("x")).unwrap());
+            assert!(move_with(&src, &to("g"), &Ctl::default()).unwrap_err().contains("left"));
+            assert_eq!(fs::read(src.join("x")).unwrap(), b"ONLY DATA", "THE ONLY COPY MUST STAY");
+            assert!(!src.join("sub").exists() && !src.join("a").exists());
+        }
+        {
+            // A child added, and a hard-linked file edited, after the copy: both stay, with all names.
+            let src = mk("e");
+            let _a = after_copy::set(|from, _| {
+                use std::io::Write;
+                fs::write(from.join("sub/new"), b"NEVER COPIED").unwrap();
+                fs::OpenOptions::new().append(true).open(from.join("a/h")).unwrap().write_all(b" + EDIT").unwrap();
+            });
+            assert!(move_with(&src, &to("e"), &Ctl::default()).unwrap_err().contains("left"));
+            assert_eq!(fs::read(src.join("sub/new")).unwrap(), b"NEVER COPIED");
+            assert_eq!(fs::read(src.join("a/h")).unwrap(), b"HARDLINK DATA + EDIT");
+            assert_eq!(fs::read(src.join("sub/h2")).unwrap(), b"HARDLINK DATA + EDIT");
+            assert!(!src.join("x").exists() && !src.join("sub/z").exists());
+        }
+        let _ = fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn a_folder_moved_across_drives_keeps_children_not_in_its_copy() {
         let d = tmp("xdev-children");
