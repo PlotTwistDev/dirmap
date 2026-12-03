@@ -1659,6 +1659,75 @@ pub(crate) mod tests {
         fs::remove_dir_all(&d).ok();
     }
 
+    /// F-041 (Codex turn 77): a folder holding several names of one file (hard links), in
+    /// separate subfolders, moved across drives undisturbed goes whole: removing one name
+    /// changes the file's link count and change time, and that is this move's own doing, not an
+    /// edit. A real edit to the shared file after it was copied still keeps every name of it,
+    /// also one that keeps its size and modified time. A name outside the folder is untouched.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_folder_with_hard_links_moved_across_drives_goes_whole_unless_edited() {
+        let d = tmp("xdev-hardlinks");
+        let mk = |name: &str| {
+            let s = d.join(name);
+            fs::create_dir_all(s.join("a")).unwrap();
+            fs::create_dir_all(s.join("b/c")).unwrap();
+            fs::write(s.join("a/x"), b"HARDLINK DATA").unwrap();
+            fs::hard_link(s.join("a/x"), s.join("b/c/y")).unwrap();
+            fs::hard_link(s.join("a/x"), s.join("z")).unwrap();
+            fs::write(s.join("plain"), b"plain").unwrap();
+            s
+        };
+        let _h = excl_fails(libc::EXDEV);
+        {
+            // Undisturbed: every name goes, each copy holds the data.
+            let src = mk("u");
+            let id = move_with(&src, &d.join("u2"), &Ctl::default()).unwrap();
+            assert!(id.is_some() && !src.exists());
+            for n in ["a/x", "b/c/y", "z"] {
+                assert_eq!(fs::read(d.join("u2").join(n)).unwrap(), b"HARDLINK DATA", "{n}");
+            }
+        }
+        {
+            // Another name of the file outside the folder: the folder goes, that name stays.
+            let src = mk("o");
+            fs::hard_link(src.join("a/x"), d.join("outside")).unwrap();
+            move_with(&src, &d.join("o2"), &Ctl::default()).unwrap();
+            assert!(!src.exists());
+            assert_eq!(fs::read(d.join("outside")).unwrap(), b"HARDLINK DATA");
+        }
+        {
+            // The shared file is changed after it was copied: none of its names go.
+            let src = mk("e");
+            let _a = after_copy::set(|from, _| {
+                use std::io::Write;
+                fs::OpenOptions::new().append(true).open(from.join("b/c/y")).unwrap().write_all(b" + EDIT").unwrap();
+            });
+            let err = move_with(&src, &d.join("e2"), &Ctl::default()).unwrap_err();
+            assert!(err.contains("left"), "{err}");
+            for n in ["a/x", "b/c/y", "z"] {
+                assert_eq!(fs::read(src.join(n)).unwrap(), b"HARDLINK DATA + EDIT", "{n}");
+            }
+            assert!(!src.join("plain").exists(), "unchanged items still go");
+        }
+        {
+            // Changed with its size and modified time put back: still kept (its change time moved).
+            let src = mk("s");
+            let _a = after_copy::set(|from, _| {
+                let p = from.join("z");
+                let when = fs::metadata(&p).unwrap().modified().unwrap();
+                fs::write(&p, b"SAME-SIZE-EDT").unwrap();
+                fs::File::options().write(true).open(&p).unwrap().set_modified(when).unwrap();
+            });
+            let err = move_with(&src, &d.join("s2"), &Ctl::default()).unwrap_err();
+            assert!(err.contains("left"), "{err}");
+            for n in ["a/x", "b/c/y", "z"] {
+                assert_eq!(fs::read(src.join(n)).unwrap(), b"SAME-SIZE-EDT", "{n}");
+            }
+        }
+        fs::remove_dir_all(&d).ok();
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn undo_and_restore_on_an_unsupported_drive_keep_everything() {
