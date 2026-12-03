@@ -1,0 +1,8 @@
+create vdisk file="C:\Users\rsean\filescape-scratch\t0002-vhd-20261203T113742Z\t0002-xvol.vhdx" maximum=2048 type=expandable
+select vdisk file="C:\Users\rsean\filescape-scratch\t0002-vhd-20261203T113742Z\t0002-xvol.vhdx"
+attach vdisk
+create partition primary
+format fs=ntfs label=T0002XVOL quick
+assign letter=T
+detail vdisk
+list volume

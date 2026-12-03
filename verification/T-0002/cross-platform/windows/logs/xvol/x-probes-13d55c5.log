@@ -1,0 +1,71 @@
+﻿# commit 13d55c5c7f9f67bd13ed7e2ff07909d61782d36e dirty=6 exe_sha256=41ba197425d31a99ff90fdca72a612de89d4a342be479f32c26020ced95a7e7c exe=C:\Users\rsean\filescape-t0002-bins\filescape-xvol-13d55c5.exe args=win_probes_xvol --nocapture TEMP=C:\Users\rsean\filescape-scratch\t0002-20261203T092624Z\run-x-probes-13d55c5\tmp started=2026-12-03T11:42:45.7067166Z
+
+running 1 test
+test transfer::win_probes_xvol::x01_real_cross_volume_move ... CHECK x01 PASS source and target on different volumes (Some(d280445480444169) vs Some(4dada04dad1b0))
+EVIDENCE x01 rename_no_replace across volumes: Err(Os { code: 17, kind: CrossesDevices, message: "The system cannot move the file to a different disk drive." })
+CHECK x01 PASS a real move across volumes: ERROR_NOT_SAME_DEVICE (17), seen as cross-device
+EVIDENCE x01 u: source before
+EVIDENCE x01   /|dir|-|-|d280445480444169:0000000000000000002c00000007a244
+EVIDENCE x01   a/|dir|-|-|d280445480444169:0000000000000000002800000007a296
+EVIDENCE x01   a/h|file|13|77a7e917efe5da2daa31cc4cbaa3da10d0e95f04a82affbd5896170c621d379d|d280445480444169:0000000000000000001c00000007a987
+EVIDENCE x01   sub/|dir|-|-|d280445480444169:0000000000000000002200000007a747
+EVIDENCE x01   sub/h2|file|13|77a7e917efe5da2daa31cc4cbaa3da10d0e95f04a82affbd5896170c621d379d|d280445480444169:0000000000000000001c00000007a987
+EVIDENCE x01   sub/z|file|1|594e519ae499312b29433b7dd8a97ff068defcba9755b6d5d00e84c524d67b06|d280445480444169:0000000000000000001700000007a972
+EVIDENCE x01   x|file|9|a586f3ba100e5e2259b116d0ad39d7f391bca93802e1a94353a7df9bf5d693a0|d280445480444169:0000000000000000001b00000007a970
+EVIDENCE x01 u: move_with Ok(None); target after
+EVIDENCE x01   /|dir|-|-|0004dada04dad1b0:00000000000000000001000000000047
+EVIDENCE x01   a/|dir|-|-|0004dada04dad1b0:00000000000000000001000000000048
+EVIDENCE x01   a/h|file|13|77a7e917efe5da2daa31cc4cbaa3da10d0e95f04a82affbd5896170c621d379d|0004dada04dad1b0:00000000000000000001000000000049
+EVIDENCE x01   sub/|dir|-|-|0004dada04dad1b0:0000000000000000000100000000004a
+EVIDENCE x01   sub/h2|file|13|77a7e917efe5da2daa31cc4cbaa3da10d0e95f04a82affbd5896170c621d379d|0004dada04dad1b0:0000000000000000000100000000004b
+EVIDENCE x01   sub/z|file|1|594e519ae499312b29433b7dd8a97ff068defcba9755b6d5d00e84c524d67b06|0004dada04dad1b0:0000000000000000000100000000004c
+EVIDENCE x01   x|file|9|a586f3ba100e5e2259b116d0ad39d7f391bca93802e1a94353a7df9bf5d693a0|0004dada04dad1b0:0000000000000000000100000000004d
+CHECK x01 PASS undisturbed: moved, original gone
+CHECK x01 PASS undisturbed: copies hold the data (both hard-link names)
+CHECK x01 PASS Windows: the move records no identity (Q-009)
+EVIDENCE x01 g: Err("Copied g to T:\\t0002-xvol\\g-24112, but 1 item in the original changed or weren't in the copy, so it was left at C:\\Users\\rsean\\filescape-scratch\\t0002-20261203T092624Z\\probes\\x01\\g."); source after
+EVIDENCE x01   /|dir|-|-|d280445480444169:0000000000000000002d00000007a244
+EVIDENCE x01   x|file|9|a586f3ba100e5e2259b116d0ad39d7f391bca93802e1a94353a7df9bf5d693a0|d280445480444169:0000000000000000001c00000007a970
+CHECK x01 PASS child's copy gone: move reports what was left
+CHECK x01 PASS child's copy gone: THE ONLY COPY STAYS
+CHECK x01 PASS child's copy gone: copied children removed
+EVIDENCE x01 e: Err("Copied e to T:\\t0002-xvol\\e-24112, but 3 items in the original changed or weren't in the copy, so they were left at C:\\Users\\rsean\\filescape-scratch\\t0002-20261203T092624Z\\probes\\x01\\e."); source after
+EVIDENCE x01   /|dir|-|-|d280445480444169:0000000000000000002a00000007a296
+EVIDENCE x01   a/|dir|-|-|d280445480444169:0000000000000000002400000007a747
+EVIDENCE x01   a/h|file|20|b9267a02c92ef1f4eb51253687ca30e21e14952bbc93c76cd876963c7c1ebfb3|d280445480444169:0000000000000000001b00000007ac9c
+EVIDENCE x01   sub/|dir|-|-|d280445480444169:0000000000000000001900000007a972
+EVIDENCE x01   sub/h2|file|20|b9267a02c92ef1f4eb51253687ca30e21e14952bbc93c76cd876963c7c1ebfb3|d280445480444169:0000000000000000001b00000007ac9c
+EVIDENCE x01   sub/new|file|12|132d27eac90870cfcc45ba5ee16f2c18600cb5f6730d30675c6eb8412a598b83|d280445480444169:0000000000000000001600000007acd4
+CHECK x01 PASS added/edited: move reports what was left
+CHECK x01 PASS added child kept
+CHECK x01 PASS edited hard-linked file kept under both names
+CHECK x01 PASS unchanged copied children removed
+EVIDENCE x01 w3: Ok(None); source after
+EVIDENCE x01 w3: target after
+EVIDENCE x01   /|dir|-|-|0004dada04dad1b0:0000000000000000000100000000005b
+EVIDENCE x01   a/|dir|-|-|0004dada04dad1b0:0000000000000000000100000000005c
+EVIDENCE x01   a/h|file|13|77a7e917efe5da2daa31cc4cbaa3da10d0e95f04a82affbd5896170c621d379d|0004dada04dad1b0:0000000000000000000100000000005d
+EVIDENCE x01   sub/|dir|-|-|0004dada04dad1b0:0000000000000000000100000000005e
+EVIDENCE x01   sub/h2|file|13|77a7e917efe5da2daa31cc4cbaa3da10d0e95f04a82affbd5896170c621d379d|0004dada04dad1b0:0000000000000000000100000000005f
+EVIDENCE x01   sub/z|file|1|594e519ae499312b29433b7dd8a97ff068defcba9755b6d5d00e84c524d67b06|0004dada04dad1b0:00000000000000000001000000000060
+EVIDENCE x01   x|file|9|a586f3ba100e5e2259b116d0ad39d7f391bca93802e1a94353a7df9bf5d693a0|0004dada04dad1b0:00000000000000000001000000000061
+EVIDENCE x01 w3: x before the edit sha/id ("a586f3ba100e5e2259b116d0ad39d7f391bca93802e1a94353a7df9bf5d693a0", "d280445480444169:0000000000000000001700000007afb8"); copy now Some("ONLY DATA")
+CHECK x01 FAIL W-3: the edited original (EDIT DATA) is kept
+EVIDENCE x01 single file edited: Err("Copied f.txt to T:\\t0002-xvol\\f.txt-24112, but 1 item in the original changed or weren't in the copy, so it was left at C:\\Users\\rsean\\filescape-scratch\\t0002-20261203T092624Z\\probes\\x01\\f.txt.")
+CHECK x01 PASS single file edited after the copy: original kept
+System.Management.Automation.RemoteException
+thread 'transfer::win_probes_xvol::x01_real_cross_volume_move' (47328) panicked at src\win_probes.rs:103:9:
+x01: failed checks: [
+    "W-3: the edited original (EDIT DATA) is kept",
+]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+
+failures:
+
+failures:
+    transfer::win_probes_xvol::x01_real_cross_volume_move
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 738 filtered out; finished in 0.03s
+
+# exit 101 finished=2026-12-03T11:42:46.4318201Z

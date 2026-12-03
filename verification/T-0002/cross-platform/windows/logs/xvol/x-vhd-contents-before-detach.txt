@@ -1,0 +1,79 @@
+﻿
+FullName                                                                  Length
+--------                                                                  ------
+T:\$RECYCLE.BIN                                                                 
+T:\System Volume Information                                                    
+T:\t0002-xvol                                                                   
+T:\README.txt                                                             123   
+T:\$RECYCLE.BIN\S-1-5-21-602036532-2440303292-1251813514-1001                   
+T:\$RECYCLE.BIN\S-1-5-21-602036532-2440303292-1251813514-1001\desktop.ini 129   
+T:\t0002-xvol\e-24112                                                           
+T:\t0002-xvol\e-8428                                                            
+T:\t0002-xvol\g-24112                                                           
+T:\t0002-xvol\g-8428                                                            
+T:\t0002-xvol\u-24112                                                           
+T:\t0002-xvol\u-8428                                                            
+T:\t0002-xvol\w3-24112                                                          
+T:\t0002-xvol\w3-8428                                                           
+T:\t0002-xvol\f.txt-24112                                                 6     
+T:\t0002-xvol\f.txt-8428                                                  6     
+T:\t0002-xvol\e-24112\a                                                         
+T:\t0002-xvol\e-24112\sub                                                       
+T:\t0002-xvol\e-24112\x                                                   9     
+T:\t0002-xvol\e-24112\a\h                                                 13    
+T:\t0002-xvol\e-24112\sub\h2                                              13    
+T:\t0002-xvol\e-24112\sub\z                                               1     
+T:\t0002-xvol\e-8428\a                                                          
+T:\t0002-xvol\e-8428\sub                                                        
+T:\t0002-xvol\e-8428\x                                                    9     
+T:\t0002-xvol\e-8428\a\h                                                  13    
+T:\t0002-xvol\e-8428\sub\h2                                               13    
+T:\t0002-xvol\e-8428\sub\z                                                1     
+T:\t0002-xvol\g-24112\a                                                         
+T:\t0002-xvol\g-24112\sub                                                       
+T:\t0002-xvol\g-24112\a\h                                                 13    
+T:\t0002-xvol\g-24112\sub\h2                                              13    
+T:\t0002-xvol\g-24112\sub\z                                               1     
+T:\t0002-xvol\g-8428\a                                                          
+T:\t0002-xvol\g-8428\sub                                                        
+T:\t0002-xvol\g-8428\a\h                                                  13    
+T:\t0002-xvol\g-8428\sub\h2                                               13    
+T:\t0002-xvol\g-8428\sub\z                                                1     
+T:\t0002-xvol\u-24112\a                                                         
+T:\t0002-xvol\u-24112\sub                                                       
+T:\t0002-xvol\u-24112\x                                                   9     
+T:\t0002-xvol\u-24112\a\h                                                 13    
+T:\t0002-xvol\u-24112\sub\h2                                              13    
+T:\t0002-xvol\u-24112\sub\z                                               1     
+T:\t0002-xvol\u-8428\a                                                          
+T:\t0002-xvol\u-8428\sub                                                        
+T:\t0002-xvol\u-8428\x                                                    9     
+T:\t0002-xvol\u-8428\a\h                                                  13    
+T:\t0002-xvol\u-8428\sub\h2                                               13    
+T:\t0002-xvol\u-8428\sub\z                                                1     
+T:\t0002-xvol\w3-24112\a                                                        
+T:\t0002-xvol\w3-24112\sub                                                      
+T:\t0002-xvol\w3-24112\x                                                  9     
+T:\t0002-xvol\w3-24112\a\h                                                13    
+T:\t0002-xvol\w3-24112\sub\h2                                             13    
+T:\t0002-xvol\w3-24112\sub\z                                              1     
+T:\t0002-xvol\w3-8428\a                                                         
+T:\t0002-xvol\w3-8428\sub                                                       
+T:\t0002-xvol\w3-8428\x                                                   9     
+T:\t0002-xvol\w3-8428\a\h                                                 13    
+T:\t0002-xvol\w3-8428\sub\h2                                              13    
+T:\t0002-xvol\w3-8428\sub\z                                               1     
+
+
+
+
+
+DriveLetter     : T
+FileSystemLabel : T0002XVOL
+FileSystem      : NTFS
+Size            : 2146365440
+SizeRemaining   : 2129674240
+
+
+
+
