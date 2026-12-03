@@ -3032,8 +3032,8 @@ fn write_link(src: &Path, at: &Path) -> io::Result<()> {
 #[cfg(windows)]
 fn write_link(src: &Path, at: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
-    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, IPersistFile};
-    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, IPersistStream, STGC_DEFAULT, STGM_FAILIFTHERE, STGM_SHARE_EXCLUSIVE, STGM_WRITE};
+    use windows::Win32::UI::Shell::{IShellLinkW, SHCreateStreamOnFileEx, ShellLink};
     use windows::core::{Interface, PCWSTR};
     let wide = |p: &Path| -> Vec<u16> { p.as_os_str().encode_wide().chain(Some(0)).collect() };
     let (target, file) = (wide(src), wide(at));
@@ -3046,8 +3046,23 @@ fn write_link(src: &Path, at: &Path) -> io::Result<()> {
         if let Some(d) = &dir {
             let _ = link.SetWorkingDirectory(PCWSTR(d.as_ptr()));
         }
-        let file_ = link.cast::<IPersistFile>().map_err(io::Error::other)?;
-        file_.Save(PCWSTR(file.as_ptr()), true).map_err(io::Error::other)?;
+        // F-042: the .lnk is written into a file this call creates itself, never over one that
+        // appeared at the name after make_link's check (IPersistFile::Save would overwrite it).
+        // STGM_FAILIFTHERE with fCreate: the file is made new or the call fails.
+        let stream = match SHCreateStreamOnFileEx(PCWSTR(file.as_ptr()), (STGM_WRITE | STGM_SHARE_EXCLUSIVE | STGM_FAILIFTHERE).0, 0x80, true, None) {
+            Ok(s) => s,
+            Err(e) if at.symlink_metadata().is_ok() => return Err(io::Error::new(io::ErrorKind::AlreadyExists, e)),
+            Err(e) => return Err(io::Error::other(e)),
+        };
+        let saved = link.cast::<IPersistStream>().and_then(|p| p.Save(&stream, true)).and_then(|()| stream.Commit(STGC_DEFAULT));
+        drop(stream);
+        if let Err(e) = saved {
+            // Only the file this call made, which nothing else has had a chance to use: the
+            // stream held it exclusively until just now. (An item swapped in between that
+            // release and this removal would be removed: the same instant window as elsewhere.)
+            let _ = fs::remove_file(at);
+            return Err(io::Error::other(e));
+        }
     }
     Ok(())
 }
