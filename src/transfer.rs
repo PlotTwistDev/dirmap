@@ -1507,12 +1507,29 @@ pub(crate) mod tests {
         assert!(b.join("y.txt").exists() && b.join("sub/z.txt").exists() && b.join("sub/keep.txt").exists());
         // Undo removes the copies only (into the test's own bin, never the real one: F-032).
         let _bin = actions::test_bin::set(&d.join("bin"));
-        let (errs, _, _) = undo(&out.steps);
-        assert!(errs.is_empty(), "{errs:?}");
+        let u = undo_kept(&out.steps, None);
+        if !cfg!(unix) {
+            // Q-009/F-036: where items can't be told apart, nothing is binned and every step stays.
+            refused_everywhere(&u, &out.steps);
+            assert!(b.join("x 2.txt").exists() && b.join("y.txt").exists() && b.join("sub/z.txt").exists());
+            assert!(listed(&d.join("bin")).is_empty());
+            fs::remove_dir_all(&d).ok();
+            return;
+        }
+        assert!(u.errors.is_empty(), "{:?}", u.errors);
         assert!(!b.join("x 2.txt").exists() && !b.join("y.txt").exists() && !b.join("sub/z.txt").exists());
         assert!(b.join("x.txt").exists() && b.join("sub/keep.txt").exists());
         assert_eq!(listed(&d.join("bin")), ["x 2.txt", "y.txt", "z.txt"]);
         fs::remove_dir_all(&d).ok();
+    }
+
+    /// Q-009/F-036: where items can't be told apart (Windows for now), every step of `steps` was
+    /// refused with the reason, none went back, and all stay for a later Undo.
+    fn refused_everywhere(u: &Undone, steps: &[Step]) {
+        assert_eq!(u.errors.len(), steps.len(), "{u:?}");
+        assert!(u.errors.iter().all(|e| e.contains("couldn't tell") && e.contains("on this system")), "{u:?}");
+        assert!(u.redo.is_empty(), "{u:?}");
+        assert_eq!(u.left, steps);
     }
 
     /// Puts a new item (made while `p`'s item still exists, so it can't reuse its identity) at
@@ -1991,8 +2008,21 @@ pub(crate) mod tests {
         assert!(!from.join("album").exists());
         assert_eq!(fs::read_to_string(to.join("album/one.txt")).unwrap(), "1");
         assert!(out.steps.iter().any(|s| matches!(s, Step::RemovedDir(p) if *p == from.join("album"))), "{out:?}");
-        let (errs, _, _) = undo(&out.steps);
-        assert!(errs.is_empty(), "{errs:?}");
+        let u = undo_kept(&out.steps, None);
+        if !cfg!(unix) {
+            // Q-009/F-036: the emptied folder is made again (nothing is at its name), but the
+            // moved file isn't moved back, and its move stays for a later Undo.
+            let moves: Vec<Step> = out.steps.iter().filter(|s| matches!(s, Step::Moved { .. })).cloned().collect();
+            assert!(!moves.is_empty());
+            assert_eq!(u.errors.len(), moves.len(), "{u:?}");
+            assert!(u.errors.iter().all(|e| e.contains("couldn't tell")), "{u:?}");
+            assert_eq!(u.left, moves);
+            assert_eq!(fs::read_to_string(to.join("album/one.txt")).unwrap(), "1");
+            assert!(!from.join("album/one.txt").exists());
+            fs::remove_dir_all(&d).ok();
+            return;
+        }
+        assert!(u.errors.is_empty(), "{:?}", u.errors);
         assert_eq!(fs::read_to_string(from.join("album/one.txt")).unwrap(), "1");
         fs::remove_dir_all(&d).ok();
     }
@@ -2019,8 +2049,15 @@ pub(crate) mod tests {
         assert!(a.join("2.txt").exists() && a.join("3.txt").exists());
         assert_eq!(fs::read_to_string(b.join("2.txt")).unwrap(), "there");
         // Undo moves 1.txt back.
-        let (errs, _, _) = undo(&out.steps);
-        assert!(errs.is_empty(), "{errs:?}");
+        let u = undo_kept(&out.steps, None);
+        if cfg!(unix) {
+            assert!(u.errors.is_empty(), "{:?}", u.errors);
+        } else {
+            // Q-009/F-036: not where items can't be told apart; it stays where it is, and on Undo.
+            refused_everywhere(&u, &out.steps);
+            assert!(b.join("1.txt").exists() && !a.join("1.txt").exists());
+            fs::rename(b.join("1.txt"), a.join("1.txt")).unwrap();
+        }
         assert!(a.join("1.txt").exists() && !b.join("1.txt").exists());
         // Moving to where it is does nothing; into itself is refused.
         let out = transfer(&[a.join("1.txt")], &a, false, &mut |_| Choice::Replace);
@@ -2047,6 +2084,13 @@ pub(crate) mod tests {
         assert_eq!(describe(&steps), "Rename");
         assert_eq!(describe(&[Step::Moved { from: d.join("a/x"), to: d.join("b/x"), id: None }, Step::Moved { from: d.join("a/y"), to: d.join("b/y"), id: None }]), "Move of 2 items");
         assert_eq!(describe(&[Step::Created(d.join("n"), None)]), "New Item");
+        if !cfg!(unix) {
+            // Q-009/F-036: where items can't be told apart, the rename isn't undone.
+            refused_everywhere(&undo_kept(&steps, None), &steps);
+            assert!(d.join("b").exists() && !d.join("a").exists());
+            fs::remove_dir_all(&d).ok();
+            return;
+        }
         let (errs, _, redo) = undo(&steps);
         assert!(errs.is_empty());
         assert!(d.join("a").exists() && !d.join("b").exists());
@@ -2079,6 +2123,14 @@ pub(crate) mod tests {
         fs::write(bin.join("f.txt"), "f").unwrap();
         fs::write(bin.join("f.txt.info"), "x").unwrap();
         let r = Receipt { in_bin: bin.join("f.txt"), info: Some(bin.join("f.txt.info")), id: ident(&bin.join("f.txt")) };
+        if !cfg!(unix) {
+            // Q-009/F-036: where the item in the bin can't be identified, it and its note stay.
+            let e = restore(&r, &d.join("back/f.txt")).unwrap_err();
+            assert!(e.contains("couldn't tell"), "{e}");
+            assert!(bin.join("f.txt").exists() && bin.join("f.txt.info").exists() && !d.join("back/f.txt").exists());
+            fs::remove_dir_all(&d).ok();
+            return;
+        }
         restore(&r, &d.join("back/f.txt")).unwrap();
         assert!(d.join("back/f.txt").exists() && !bin.join("f.txt.info").exists());
         assert!(restore(&r, &d.join("back/f.txt")).is_err());
@@ -2169,7 +2221,9 @@ mod changed_tests {
         let steps = vec![Step::made(&d.join("file.txt")), Step::made(&d.join("folder"))];
         let (errs, _, redo) = undo_since(&steps, Some(before));
         assert_eq!(errs.len(), 2, "{errs:?}");
-        assert!(errs[0].contains("has changed since"), "{errs:?}");
+        // Where items can't be told apart (Q-009, F-036) Undo refuses before it looks at times.
+        let why = if cfg!(unix) { "has changed since" } else { "couldn't tell" };
+        assert!(errs.iter().all(|e| e.contains(why)), "{errs:?}");
         assert!(redo.is_empty());
         assert!(d.join("file.txt").exists() && d.join("folder/deep/new.txt").exists());
         fs::remove_dir_all(&d).ok();

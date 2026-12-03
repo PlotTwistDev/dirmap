@@ -2344,9 +2344,12 @@ mod live {
             let m = crate::transfer::transfer_with(&[dir.join("tree 2")], &dir.join("copy"), false, &mut |_| crate::transfer::Choice::Stop, &ctl);
             assert!(m.errors.is_empty(), "{:?}", m.errors);
             assert!(meta(&dir.join("copy/tree 2/sub/big.bin")).is_ok());
-            let (errs, _, _) = crate::transfer::undo(&m.steps);
-            assert!(errs.is_empty(), "{errs:?}");
-            assert!(meta(&dir.join("tree 2")).unwrap().is_dir);
+            // Q-009/F-036: a server gives no identity, so Undo never moves back what is at the
+            // name; it says why, changes nothing and keeps the step.
+            let u = crate::transfer::undo_kept(&m.steps, None);
+            assert!(!u.errors.is_empty() && u.errors.iter().all(|e| e.contains("on a server")), "{u:?}");
+            assert_eq!(u.left, m.steps);
+            assert!(meta(&dir.join("copy/tree 2")).unwrap().is_dir && meta(&dir.join("tree 2")).is_err());
             crate::transfer::transfer_with(&[local.join("tree/one.txt")], &dir.join("tree"), true, &mut |_| crate::transfer::Choice::Stop, &ctl);
             let r = crate::transfer::transfer_with(&[local.join("tree/one.txt")], &dir.join("tree"), true, &mut |_| crate::transfer::Choice::Replace, &ctl);
             assert!(r.errors.is_empty(), "{:?}", r.errors);

@@ -658,8 +658,25 @@ mod tests {
         assert!(r.is_ok(), "{r:?}");
         assert_eq!(std::fs::read_to_string(d.join("a")).unwrap(), "B");
         assert_eq!(std::fs::read_to_string(d.join("b")).unwrap(), "A");
-        let (errs, _, _) = crate::transfer::undo(&steps);
-        assert!(errs.is_empty(), "{errs:?}");
+        let u = crate::transfer::undo_kept(&steps, None);
+        if !cfg!(unix) {
+            // Q-009/F-036: where items can't be told apart, Undo (and so a rollback) refuses
+            // and changes nothing; the steps stay for a later Undo.
+            assert_eq!(u.errors.len(), steps.len(), "{u:?}");
+            assert!(u.errors.iter().all(|e| e.contains("couldn't tell")), "{u:?}");
+            assert_eq!(u.left, steps);
+            assert_eq!(std::fs::read_to_string(d.join("a")).unwrap(), "B");
+            // A clash part-way is reported with where the first item was left (F-037).
+            let (r, left, _) = apply(vec![(d.join("a"), "c".into()), (d.join("missing"), "d".into())]);
+            let err = r.unwrap_err();
+            let tmp0 = format!(".dirmap-rename-{}-0", std::process::id());
+            assert!(err.contains("Not everything could be put back") && err.contains(&tmp0), "{err}");
+            assert_eq!(std::fs::read_to_string(d.join(&tmp0)).unwrap(), "B");
+            assert!(!d.join("a").exists() && !d.join("c").exists() && left.len() == 1, "{left:?}");
+            let _ = std::fs::remove_dir_all(&d);
+            return;
+        }
+        assert!(u.errors.is_empty(), "{:?}", u.errors);
         assert_eq!(std::fs::read_to_string(d.join("a")).unwrap(), "A");
         assert_eq!(std::fs::read_dir(&d).unwrap().count(), 2);
         // A clash part-way leaves everything as it was.
