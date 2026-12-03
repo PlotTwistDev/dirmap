@@ -661,8 +661,9 @@ mod tests {
         let u = crate::transfer::undo_kept(&steps, None);
         if !cfg!(unix) {
             // Q-009/F-036: where items can't be told apart, Undo (and so a rollback) refuses
-            // and changes nothing; the steps stay for a later Undo.
-            assert_eq!(u.errors.len(), steps.len(), "{u:?}");
+            // and changes nothing; the steps stay for a later Undo. One reason per item: each
+            // item's earlier move waits behind its last one (F-016).
+            assert_eq!(u.errors.len(), 2, "{u:?}");
             assert!(u.errors.iter().all(|e| e.contains("couldn't tell")), "{u:?}");
             assert_eq!(u.left, steps);
             assert_eq!(std::fs::read_to_string(d.join("a")).unwrap(), "B");
