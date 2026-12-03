@@ -427,11 +427,27 @@ fn delete_local(path: &Path, known: Option<fs::FileType>, ctl: Option<&crate::tr
             delete_local(&e, t, ctl)?;
         }
         done(gone(remove(path, |p| fs::remove_dir(p))).map_err(at))
-    } else if md.is_dir() {
+    } else if md.is_dir() || dir_link(&md) {
         // A directory symlink or junction: remove the link only.
         done(gone(remove(path, |p| fs::remove_dir(p)).or_else(|_| remove(path, |p| fs::remove_file(p)))).map_err(at))
     } else {
         done(gone(remove(path, |p| fs::remove_file(p))).map_err(at))
+    }
+}
+
+/// A link to a folder on Windows (a junction or directory symlink): std says it is neither a
+/// folder nor a file, and Windows removes it with RemoveDirectory, which takes the link only.
+fn dir_link(md: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const DIRECTORY: u32 = 0x10;
+        return is_link(md) && md.file_attributes() & DIRECTORY != 0;
+    }
+    #[allow(unreachable_code)]
+    {
+        let _ = md;
+        false
     }
 }
 
