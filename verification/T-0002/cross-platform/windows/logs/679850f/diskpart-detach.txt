@@ -1,0 +1,2 @@
+select vdisk file="C:\Users\rsean\filescape-scratch\t0002-vhd-20261203T125455Z\t0002-xvol.vhdx"
+detach vdisk
