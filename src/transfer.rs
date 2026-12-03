@@ -810,7 +810,9 @@ pub struct Undone {
 
 /// `undo_since`, also saying which steps are still in effect. When a move can't be put back,
 /// the item is still at its `to`, so an earlier move whose `to` is this one's `from` is not
-/// undone either: what is at that name now is someone else's (F-016).
+/// undone either: what is at that name now is someone else's (F-016). Likewise a folder it
+/// made isn't taken away while it still holds an item a later step couldn't move out or take
+/// away.
 pub fn undo_kept(steps: &[Step], since: Option<SystemTime>) -> Undone {
     let mut errors = Vec::new();
     let mut touched = Vec::new();
@@ -818,7 +820,12 @@ pub fn undo_kept(steps: &[Step], since: Option<SystemTime>) -> Undone {
     let mut left = Vec::new();
     // A name a later step's item should have gone back to, but didn't: whether it may yet.
     let mut blocked: std::collections::HashMap<PathBuf, bool> = std::collections::HashMap::new();
-    for s in steps.iter().rev() {
+    // Whether what a step made was changed after `since`, judged before anything is put back:
+    // what this Undo itself moves out of a folder it then takes away isn't a later change.
+    let changed: Vec<bool> = steps.iter().map(|s| matches!(s, Step::Created(p, _) if since.is_some_and(|t| changed_since(p, t)))).collect();
+    // Where items are that a step couldn't move back or take away, and whether it may yet.
+    let mut held: Vec<(PathBuf, bool)> = Vec::new();
+    for (i, s) in steps.iter().enumerate().rev() {
         if let Step::Moved { from, to, .. } = s
             && let Some(&again) = blocked.get(to)
         {
@@ -842,7 +849,14 @@ pub fn undo_kept(steps: &[Step], since: Option<SystemTime>) -> Undone {
                     Ok(())
                 } else if let Err(e) = ours(p, *id) {
                     Err(e)
-                } else if since.is_some_and(|t| changed_since(p, t)) {
+                } else if let Some((inner, may)) = held.iter().find(|(h, _)| h != p && h.starts_with(p)).cloned() {
+                    again = may;
+                    Err(format!(
+                        "{} still holds {}, which couldn't be put back, so it was left where it is.",
+                        crate::fsys::PathShow::shown(p.as_path()),
+                        crate::fsys::PathShow::shown(inner.as_path())
+                    ))
+                } else if changed[i] {
                     again = false;
                     Err(format!(
                         "{} has changed since, so it was left where it is (move it to the {} yourself if you don't want it).",
@@ -916,8 +930,16 @@ pub fn undo_kept(steps: &[Step], since: Option<SystemTime>) -> Undone {
         };
         if let Err(e) = r {
             errors.push(e);
-            if let Step::Moved { from, .. } = s {
-                blocked.insert(from.clone(), again);
+            match s {
+                Step::Moved { from, to, .. } => {
+                    blocked.insert(from.clone(), again);
+                    // Unless it's gone, the item is still at `to`.
+                    if again {
+                        held.push((to.clone(), true));
+                    }
+                }
+                Step::Created(p, _) => held.push((p.clone(), again)),
+                _ => {}
             }
             if again {
                 left.push(s.clone());
