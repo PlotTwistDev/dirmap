@@ -676,7 +676,7 @@ fn move_with(from: &Path, to: &Path, ctl: &Ctl) -> Result<Option<Ident>, String>
                 Ok(id) => id,
                 Err(e) => return Err(if e.kind() == io::ErrorKind::Interrupted { String::new() } else { format!("Couldn't move {name}: {}", why(&e)) }),
             };
-            #[cfg(all(test, target_os = "macos"))]
+            #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
             after_copy::run(from, to);
             // F-040: the original goes only while its copy is still the item this move made at
             // `to`, and what is at `from` is still the item that was copied. Checked where items
@@ -921,7 +921,7 @@ pub(crate) const UNSAFE_RENAME: &str = "this drive's format can't rename without
 
 /// Tests make the next exclusive rename fail with a chosen error, optionally after running
 /// something first (to put a file at the target after the check).
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 pub(crate) mod excl_hook {
     use std::cell::RefCell;
     use std::path::Path;
@@ -946,7 +946,7 @@ pub(crate) mod excl_hook {
 
 /// Tests run something after a move across drives has copied, before it removes the original
 /// (to change the copy or the original in between).
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 pub(crate) mod after_copy {
     use std::cell::RefCell;
     use std::path::Path;
@@ -1327,7 +1327,7 @@ pub(crate) mod tests {
         fs::remove_dir_all(&d).ok();
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn a_move_never_replaces_what_appeared_at_its_target() {
         // F-010: something made at the target after move_with's check (here, the check is
@@ -1362,7 +1362,7 @@ pub(crate) mod tests {
     }
 
     /// Every exclusive rename on this thread fails with `errno` (as exFAT/FAT answer ENOTSUP).
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     fn excl_fails(errno: i32) -> excl_hook::Set {
         excl_hook::set(move |_, _| Some(errno))
     }
@@ -1511,7 +1511,7 @@ pub(crate) mod tests {
         fs::remove_dir_all(&d).ok();
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn a_drive_that_cant_rename_exclusively_is_refused_not_replaced() {
         // P-010: ENOTSUP and EINVAL from RENAME_EXCL refuse; no plain rename, copy or delete.
@@ -1543,7 +1543,7 @@ pub(crate) mod tests {
         }
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn an_unsupported_drive_never_replaces_what_appeared_after_the_check() {
         // P-010: a file or folder named so after move_with's check, then ENOTSUP: both kept.
@@ -1570,7 +1570,7 @@ pub(crate) mod tests {
         fs::remove_dir_all(&d).ok();
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn exists_and_cross_drive_stay_distinct_from_unsupported() {
         let d = tmp("unsup-distinct");
@@ -1592,7 +1592,7 @@ pub(crate) mod tests {
 
     /// F-040: a move across drives (EXDEV) removes the original only while the copy it made is
     /// still at the target and the original is still the item it copied.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn a_move_across_drives_keeps_its_source_if_its_copy_is_replaced_or_removed() {
         let d = tmp("xdev-copy-gone");
@@ -1634,7 +1634,7 @@ pub(crate) mod tests {
         fs::remove_dir_all(&d).ok();
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn a_move_across_drives_never_removes_what_replaced_its_source() {
         // F-040: the original is swapped for another item while it is copied.
@@ -1671,11 +1671,11 @@ pub(crate) mod tests {
     /// F-040 (Codex turn 75): with both folders still the same items, a move across drives
     /// removes from the original only what its copy holds unchanged. A child whose copy went,
     /// one added or changed while it was copied, and the folders holding them, are kept.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     /// F-040 and F-041 on a real second volume, with no injected error: run by hand with
     /// `DIRMAP_XVOL` set to a folder on a disposable disk image (Q-011, Rich 3 Dec), and the
     /// test's own temporary folder on another volume. Checks the rename really crosses volumes.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     #[ignore]
     fn moves_to_a_real_second_volume_remove_only_what_was_copied_unchanged() {
@@ -1798,7 +1798,7 @@ pub(crate) mod tests {
     /// changes the file's link count and change time, and that is this move's own doing, not an
     /// edit. A real edit to the shared file after it was copied still keeps every name of it,
     /// also one that keeps its size and modified time. A name outside the folder is untouched.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn a_folder_with_hard_links_moved_across_drives_goes_whole_unless_edited() {
         let d = tmp("xdev-hardlinks");
@@ -1862,7 +1862,7 @@ pub(crate) mod tests {
         fs::remove_dir_all(&d).ok();
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn undo_and_restore_on_an_unsupported_drive_keep_everything() {
         let d = tmp("unsup-undo");
@@ -1889,7 +1889,7 @@ pub(crate) mod tests {
         fs::remove_dir_all(&d).ok();
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn real_drive_renames_exclusively_or_refuses_without_change() {
         // P-010 on whatever drive holds the temp folder (no injection): every rename either
