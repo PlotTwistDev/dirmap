@@ -806,6 +806,9 @@ pub struct Undone {
     /// (a server deleted the item, the bin lost it, the item is gone, or it was changed since
     /// and is left on purpose) are reported in `errors` only.
     pub left: Vec<Step>,
+    /// What `left` is judged against when tried again: a later change to a folder it made is
+    /// one after this time.
+    pub left_since: Option<SystemTime>,
 }
 
 /// `undo_since`, also saying which steps are still in effect. When a move can't be put back,
@@ -949,7 +952,8 @@ pub fn undo_kept(steps: &[Step], since: Option<SystemTime>) -> Undone {
     left.reverse();
     // `redo` is in the order they were undone: undoing it goes through it backwards, which is
     // the order of the original steps.
-    Undone { errors, touched, redo, left }
+    let left_since = since;
+    Undone { errors, touched, redo, left, left_since }
 }
 
 /// Put an item back from the bin. Returns its identity, where it could be told.
@@ -1905,6 +1909,96 @@ pub(crate) mod tests {
         assert!(again.errors.is_empty(), "{:?}", again.errors);
         assert_eq!(fs::read_to_string(d.join("to/album/one.txt")).unwrap(), "1");
         assert_eq!(listed(&d.join("bin")), ["album"]);
+        fs::remove_dir_all(&d).ok();
+    }
+
+    /// `undone_merge` with two files, `one.txt` and `two.txt`, all times set back a minute (the
+    /// Redo comes a while after the Undo), and a bin.
+    #[cfg(unix)]
+    fn undone_merge_of_two(d: &Path) -> (Vec<Step>, actions::test_bin::Set) {
+        fs::create_dir_all(d.join("from/album")).unwrap();
+        fs::write(d.join("from/album/one.txt"), "1").unwrap();
+        fs::write(d.join("from/album/two.txt"), "2").unwrap();
+        fs::create_dir_all(d.join("to/album")).unwrap();
+        let out = transfer(&[d.join("from/album")], &d.join("to"), false, &mut |_| Choice::Merge);
+        assert!(out.errors.is_empty(), "{:?}", out.errors);
+        let u = undo_kept(&out.steps, None);
+        assert!(u.errors.is_empty(), "{:?}", u.errors);
+        assert!(matches!(u.redo.as_slice(), [Step::Created(..), Step::Moved { .. }, Step::Moved { .. }]), "{:?}", u.redo);
+        let old = SystemTime::now() - Duration::from_secs(60);
+        for f in ["from/album/one.txt", "from/album/two.txt", "from/album"] {
+            fs::File::open(d.join(f)).unwrap().set_modified(old).unwrap();
+        }
+        (u.redo, actions::test_bin::set(&d.join("bin")))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn redo_tried_again_is_not_changed_by_its_own_first_try() {
+        // F-039 retry (Codex D-010): a Redo that moved one file out of the remade folder but not
+        // the other keeps [Created, Moved]. Its first try changed the folder's time; trying again
+        // once the name is free must not count that as a later change.
+        let d = tmp("redo-merge-retry");
+        let (redo, _bin) = undone_merge_of_two(&d);
+        let since = SystemTime::now() - Duration::from_secs(30);
+        let blocked = redo.iter().find_map(|s| match s { Step::Moved { from, .. } => Some(from.clone()), _ => None }).unwrap();
+        fs::write(&blocked, "theirs").unwrap();
+        let r = undo_kept(&redo, Some(since));
+        assert_eq!(r.errors.len(), 2, "{:?}", r.errors);
+        assert!(matches!(r.left.as_slice(), [Step::Created(..), Step::Moved { .. }]), "{:?}", r.left);
+        fs::remove_file(&blocked).unwrap();
+        let again = undo_kept(&r.left, r.left_since);
+        assert!(again.errors.is_empty(), "{:?}", again.errors);
+        assert!(again.left.is_empty(), "{:?}", again.left);
+        assert_eq!(fs::read_to_string(d.join("to/album/one.txt")).unwrap(), "1");
+        assert_eq!(fs::read_to_string(d.join("to/album/two.txt")).unwrap(), "2");
+        assert_eq!(listed(&d.join("from")), Vec::<String>::new());
+        assert_eq!(listed(&d.join("bin")), ["album"]);
+        fs::remove_dir_all(&d).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn redo_tried_again_still_keeps_a_folder_changed_between_tries() {
+        // A real change to the remade folder after the first try is still a later change: the
+        // retry moves the file out but leaves the folder with the new file in it.
+        let d = tmp("redo-merge-retry-edit");
+        let (redo, _bin) = undone_merge_of_two(&d);
+        let blocked = redo.iter().find_map(|s| match s { Step::Moved { from, .. } => Some(from.clone()), _ => None }).unwrap();
+        fs::write(&blocked, "theirs").unwrap();
+        let r = undo_kept(&redo, Some(SystemTime::now() - Duration::from_secs(30)));
+        assert_eq!(r.left.len(), 2, "{:?}", r.errors);
+        fs::remove_file(&blocked).unwrap();
+        fs::write(d.join("from/album/new.txt"), "mine").unwrap();
+        fs::File::open(d.join("from/album/new.txt")).unwrap().set_modified(SystemTime::now() + Duration::from_secs(60)).unwrap();
+        let again = undo_kept(&r.left, r.left_since);
+        assert_eq!(again.errors.len(), 1, "{:?}", again.errors);
+        assert!(again.errors[0].contains("has changed since"), "{:?}", again.errors);
+        assert!(again.left.is_empty(), "{:?}", again.left);
+        assert_eq!(fs::read_to_string(d.join("from/album/new.txt")).unwrap(), "mine");
+        assert_eq!(listed(&d.join("to/album")), ["one.txt", "two.txt"]);
+        assert!(fs::symlink_metadata(d.join("bin")).map_or(true, |_| listed(&d.join("bin")).is_empty()));
+        fs::remove_dir_all(&d).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn redo_tried_again_still_keeps_a_folder_changed_before_the_first_try() {
+        // A change made before the first try, to a folder that try couldn't take away because it
+        // still held a file, is still a later change when trying again from the new baseline.
+        let d = tmp("redo-merge-retry-before");
+        let (redo, _bin) = undone_merge_of_two(&d);
+        let blocked = redo.iter().find_map(|s| match s { Step::Moved { from, .. } => Some(from.clone()), _ => None }).unwrap();
+        fs::write(&blocked, "theirs").unwrap();
+        let since = SystemTime::now() - Duration::from_secs(30);
+        fs::write(d.join("from/album/new.txt"), "mine").unwrap();
+        let r = undo_kept(&redo, Some(since));
+        assert_eq!(r.errors.len(), 2, "{:?}", r.errors);
+        fs::remove_file(&blocked).unwrap();
+        let again = undo_kept(&r.left, r.left_since);
+        assert_eq!(fs::read_to_string(d.join("from/album/new.txt")).unwrap(), "mine");
+        assert_eq!(listed(&d.join("to/album")), ["one.txt", "two.txt"]);
+        assert!(fs::symlink_metadata(d.join("bin")).map_or(true, |_| listed(&d.join("bin")).is_empty()), "{:?}", again.errors);
         fs::remove_dir_all(&d).ok();
     }
 

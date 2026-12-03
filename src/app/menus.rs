@@ -209,6 +209,8 @@ pub(super) struct Undoing {
     /// The entry's steps that didn't go back and may yet: they go back on the stack they
     /// came from, so a failed Undo can be tried again (F-017).
     pub left: Arc<Mutex<Vec<Step>>>,
+    /// What `left` is judged against when tried again (`Undone::left_since`).
+    pub left_since: Arc<Mutex<Option<std::time::SystemTime>>>,
 }
 
 /// How many changes Undo remembers.
@@ -229,7 +231,8 @@ impl Ops {
             done.push(UndoEntry { label: u.label.clone(), steps, at: std::time::SystemTime::now() });
         }
         if !left.is_empty() {
-            from.push(UndoEntry { label: u.label, steps: left, at: u.at });
+            let at = u.left_since.lock().unwrap().unwrap_or(u.at);
+            from.push(UndoEntry { label: u.label, steps: left, at });
         }
     }
 
@@ -840,17 +843,20 @@ impl App {
         let rec = self.ops.record();
         let left = Arc::new(Mutex::new(Vec::new()));
         let kept = left.clone();
+        let left_since = Arc::new(Mutex::new(None));
+        let kept_since = left_since.clone();
         let verb = if redo { "Redo" } else { "Undo" };
         self.run_op(format!("{verb}ing {label}"), move || {
             let u = transfer::undo_kept(&steps, Some(at));
             *rec.lock().unwrap() = u.redo;
             let again = if u.left.is_empty() { String::new() } else { format!(" {verb} can try again.") };
             *kept.lock().unwrap() = u.left;
+            *kept_since.lock().unwrap() = u.left_since;
             let done = if redo { "Redid" } else { "Undid" };
             let r = if u.errors.is_empty() { Ok(Some(format!("{done} {label}."))) } else { Err(format!("{verb} {label}: {}{again}", u.errors.join(" "))) };
             (r, u.touched)
         });
-        self.ops.undoing = Some(Undoing { to_redo: !redo, label: keep, at, left });
+        self.ops.undoing = Some(Undoing { to_redo: !redo, label: keep, at, left, left_since });
     }
 
     /// Asks what to do when a copy or move finds a name taken. The copy waits meanwhile.
@@ -1570,7 +1576,7 @@ mod tests {
         let stuck = Step::Moved { from: a.clone(), to: b.clone(), id: None };
         let back = Step::Moved { from: c.clone(), to: a.clone(), id: None };
         let mut ops = Ops::default();
-        let u = Undoing { to_redo: true, label: "Move of 2 items".into(), at, left: Arc::new(Mutex::new(vec![stuck.clone()])) };
+        let u = Undoing { to_redo: true, label: "Move of 2 items".into(), at, left: Arc::new(Mutex::new(vec![stuck.clone()])), left_since: Default::default() };
         ops.finish_undo(u, vec![back.clone()]);
         assert_eq!(ops.undo.len(), 1);
         assert_eq!(ops.undo[0].steps, [stuck.clone()]);
@@ -1579,14 +1585,20 @@ mod tests {
         assert_eq!(ops.redo[0].steps, [back]);
         // Nothing went back: only the entry returns. A Redo's remainder goes back on Redo.
         let mut ops = Ops::default();
-        ops.finish_undo(Undoing { to_redo: false, label: "Rename".into(), at, left: Arc::new(Mutex::new(vec![stuck.clone()])) }, Vec::new());
+        ops.finish_undo(Undoing { to_redo: false, label: "Rename".into(), at, left: Arc::new(Mutex::new(vec![stuck.clone()])), left_since: Default::default() }, Vec::new());
         assert!(ops.undo.is_empty());
         assert_eq!(ops.redo.len(), 1);
-        assert_eq!(ops.redo[0].steps, [stuck]);
+        assert_eq!(ops.redo[0].steps, std::slice::from_ref(&stuck));
         // All went back: nothing returns.
         let mut ops = Ops::default();
-        ops.finish_undo(Undoing { to_redo: true, label: "Rename".into(), at, left: Arc::new(Mutex::new(Vec::new())) }, Vec::new());
+        ops.finish_undo(Undoing { to_redo: true, label: "Rename".into(), at, left: Arc::new(Mutex::new(Vec::new())), left_since: Default::default() }, Vec::new());
         assert!(ops.undo.is_empty() && ops.redo.is_empty());
+        // A remainder goes back with the time its playback gave it, when it gave one (F-039).
+        let later = at + Duration::from_secs(500);
+        let mut ops = Ops::default();
+        let left_since = Arc::new(Mutex::new(Some(later)));
+        ops.finish_undo(Undoing { to_redo: false, label: "Merge".into(), at, left: Arc::new(Mutex::new(vec![stuck.clone()])), left_since }, Vec::new());
+        assert_eq!(ops.redo[0].at, later);
     }
 
     fn file(name: &str, size: u64) -> Node {
