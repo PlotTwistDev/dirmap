@@ -667,6 +667,10 @@ fn move_with(from: &Path, to: &Path, ctl: &Ctl) -> Result<Option<Ident>, String>
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(format!("There's already something at {}.", crate::fsys::PathShow::shown(to))),
         Err(e) if actions::is_cross_device(&e) => {
             ctl.bytes_total.fetch_add(bytes_in(from, ctl), Ordering::Relaxed);
+            // F-040: on this computer, what the original holds is noted before it is copied, so
+            // that only what is unchanged and in the copy is removed afterwards.
+            let local = !remote::is_remote(from) && !remote::is_remote(to) && !archive::inside(from);
+            let noted = if local { note(from, ctl) } else { Default::default() };
             let id = match copy_owned(from, to, ctl) {
                 Ok(id) => id,
                 Err(e) => return Err(if e.kind() == io::ErrorKind::Interrupted { String::new() } else { format!("Couldn't move {name}: {}", why(&e)) }),
@@ -688,9 +692,118 @@ fn move_with(from: &Path, to: &Path, ctl: &Ctl) -> Result<Option<Ident>, String>
                     shown(from)
                 ));
             }
-            actions::delete(from).map(|()| id).map_err(|e| format!("Moved {name}, but couldn't remove the original: {}", why(&e)))
+            if !local {
+                return actions::delete(from).map(|()| id).map_err(|e| format!("Moved {name}, but couldn't remove the original: {}", why(&e)));
+            }
+            match remove_copied(from, to, &noted) {
+                Ok(0) => Ok(id),
+                Ok(n) => Err(format!(
+                    "Copied {name} to {}, but {} in the original changed or weren't in the copy, so {} left at {}.",
+                    shown(to),
+                    if n == 1 { "1 item".to_string() } else { format!("{n} items") },
+                    if n == 1 { "it was" } else { "they were" },
+                    shown(from)
+                )),
+                Err(e) => Err(format!("Moved {name}, but couldn't remove the original: {}", why(&e))),
+            }
         }
         Err(e) => Err(format!("Couldn't move {name}: {}", why(&e))),
+    }
+}
+
+/// What an item on this computer was when it was noted: its kind, size, times and identity.
+/// Any change to a file's contents or details changes it.
+#[derive(Clone, Debug, PartialEq)]
+struct Noted {
+    dir: bool,
+    link: bool,
+    len: u64,
+    modified: Option<SystemTime>,
+    changed: Option<(i64, i64)>,
+    id: Option<Ident>,
+}
+
+fn noted_of(md: &fs::Metadata) -> Noted {
+    #[cfg(unix)]
+    let changed = {
+        use std::os::unix::fs::MetadataExt;
+        Some((md.ctime(), md.ctime_nsec()))
+    };
+    #[cfg(not(unix))]
+    let changed = None;
+    let link = md.file_type().is_symlink();
+    Noted { dir: md.is_dir() && !link, link, len: md.len(), modified: md.modified().ok(), changed, id: id_of(md) }
+}
+
+/// Everything at and inside `p` (links not followed), as it is now. A stop leaves it short,
+/// and what it lacks is then kept by `remove_copied`.
+fn note(p: &Path, ctl: &Ctl) -> std::collections::HashMap<PathBuf, Noted> {
+    fn walk(p: &Path, out: &mut std::collections::HashMap<PathBuf, Noted>, ctl: &Ctl) {
+        let Ok(md) = fs::symlink_metadata(p) else { return };
+        let n = noted_of(&md);
+        let dir = n.dir;
+        out.insert(p.to_path_buf(), n);
+        if dir && let Ok(rd) = fs::read_dir(p) {
+            for e in rd.flatten() {
+                if ctl.stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                walk(&e.path(), out, ctl);
+            }
+        }
+    }
+    let mut out = std::collections::HashMap::new();
+    walk(p, &mut out, ctl);
+    out
+}
+
+/// After a move across drives on this computer has copied `from` to `to`: remove from `from`
+/// only each item that is as it was noted before the copy and has its copy, of the same kind
+/// and size, at the same place under `to` (F-040). Anything else (added or changed since it was
+/// noted, or whose copy went) is kept, with the folders holding it, which are removed only once
+/// empty, never with what is in them. Returns how many items were kept. (Something could still
+/// change in the moment between an item's look and its removal; a copy changed without its size
+/// changing isn't noticed.)
+fn remove_copied(from: &Path, to: &Path, noted: &std::collections::HashMap<PathBuf, Noted>) -> io::Result<u64> {
+    let md = match fs::symlink_metadata(from) {
+        Ok(md) => md,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(e),
+    };
+    let now = noted_of(&md);
+    let Some(was) = noted.get(from) else { return Ok(1) };
+    // A folder's own times change as items go in and out; it's the same folder if it's the same item.
+    let same = if now.dir { was.dir && was.id == now.id } else { *was == now };
+    let copy = fs::symlink_metadata(to).ok().map(|m| noted_of(&m));
+    let copied = copy.is_some_and(|c| {
+        if now.dir {
+            c.dir
+        } else if now.link {
+            c.link && fs::read_link(from).ok() == fs::read_link(to).ok()
+        } else {
+            !c.dir && !c.link && c.len == now.len
+        }
+    });
+    if !same || !copied {
+        return Ok(1);
+    }
+    if !now.dir {
+        return actions::delete(from).map(|()| 0);
+    }
+    let names: Vec<_> = fs::read_dir(from)?.filter_map(|e| e.ok().map(|e| e.file_name())).collect();
+    let mut kept = 0;
+    for n in names {
+        kept += remove_copied(&from.join(&n), &to.join(&n), noted)?;
+    }
+    if kept > 0 {
+        return Ok(kept);
+    }
+    match fs::remove_dir(from) {
+        Ok(()) => Ok(0),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(0),
+        // Something was put in it since it was listed.
+        Err(_) if fs::read_dir(from).is_ok_and(|mut d| d.next().is_some()) => Ok(1),
+        Err(e) => Err(e),
     }
 }
 
