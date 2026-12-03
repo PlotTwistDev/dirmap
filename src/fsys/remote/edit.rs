@@ -50,8 +50,83 @@ fn local_state(p: &Path) -> Option<(u64, Option<SystemTime>)> {
     fs::metadata(p).ok().map(|m| (m.len(), m.modified().ok()))
 }
 
+/// What to do with a copy of a server file already here from an earlier session, which may
+/// hold changes that were never sent (Q-007, Rich 2026-12-02). Never replaced unasked.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum KeepCopy {
+    /// Go on editing it; its saves are sent (after asking, since which version of the
+    /// server's file it came from isn't known).
+    Continue,
+    /// Fetch the server's file into a folder of its own and leave the earlier copy as it is.
+    Separate,
+    /// Replace it with the server's file (its changes are lost): chosen explicitly.
+    Replace,
+}
+
+/// How `open_copy` gets its local copy.
+#[derive(Debug, PartialEq)]
+enum Plan {
+    /// Nothing is there: fetch it, never over anything that appears meanwhile.
+    Fetch(PathBuf),
+    /// Use the copy that's there. `known`: it's the server's current file as it was fetched
+    /// (same size and modified time), so the server's state is known.
+    Reuse { known: bool },
+    /// Fetch over the copy that's there, as the user chose.
+    Replace,
+}
+
+/// The server's (size, modified) as a copy fetched from it has them.
+fn as_fetched(m: &Meta) -> (u64, Option<SystemTime>) {
+    (m.len, m.modified_time())
+}
+
+/// What to do for an edit copy at `local` of a server file whose state is `m`, asking `choose`
+/// when something is already there that may hold changes. Errors leave everything as it was.
+fn plan(local: &Path, m: &Meta, choose: impl FnOnce() -> Answer) -> io::Result<Plan> {
+    match fs::symlink_metadata(local) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Plan::Fetch(local.to_path_buf())),
+        // Can't tell what's there: not evidence it's gone, so nothing is replaced.
+        Err(e) => return Err(e),
+        // An untouched fetch of the server's current file: nothing of the user's to lose.
+        Ok(d) if d.is_file() && (d.len(), d.modified().ok()) == as_fetched(m) && m.modified > 0 => return Ok(Plan::Reuse { known: true }),
+        Ok(_) => {}
+    }
+    match choose() {
+        Answer::Copy(KeepCopy::Continue) => Ok(Plan::Reuse { known: false }),
+        Answer::Copy(KeepCopy::Separate) => separate(local).map(Plan::Fetch),
+        Answer::Copy(KeepCopy::Replace) => Ok(Plan::Replace),
+        _ => Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            format!("not opened; the copy from before was left as it is at {}", local.display()),
+        )),
+    }
+}
+
+/// A free place for a separate copy of `local` (named the same), in a new folder next to its
+/// folder: `<folder>-2`, `<folder>-3`, ...
+fn separate(local: &Path) -> io::Result<PathBuf> {
+    let (Some(dir), Some(name)) = (local.parent(), local.file_name()) else {
+        return Err(io::Error::other("no folder for a separate copy"));
+    };
+    let base = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    for n in 2..1000 {
+        let d = dir.with_file_name(format!("{base}-{n}"));
+        let p = d.join(name);
+        match fs::symlink_metadata(&p) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                fs::create_dir_all(&d)?;
+                return Ok(p);
+            }
+            Err(e) => return Err(e),
+            Ok(_) => {}
+        }
+    }
+    Err(io::Error::other("no free folder for a separate copy"))
+}
+
 /// Fetch a server file to edit and start sending its saves back. Returns the local copy to
-/// open. A file already being edited isn't fetched again (the copy may hold saved work).
+/// open. A file already being edited isn't fetched again (the copy may hold saved work), and
+/// neither is a copy left from an earlier session replaced without asking (Q-007).
 pub fn open_copy(path: &Path) -> io::Result<PathBuf> {
     if let Some(e) = edits().lock().unwrap().iter().find(|e| e.info.remote == path) {
         if e.info.local.exists() {
@@ -73,14 +148,29 @@ pub fn open_copy(path: &Path) -> io::Result<PathBuf> {
     let dir = temp_dir().join("edit").join(format!("{key:016x}"));
     fs::create_dir_all(&dir)?;
     let name = local_name(p.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("file"))?.to_string();
-    let local = dir.join(&name);
-    download_replacing(&site, &p, &local, m, &Ctl::default())?;
+    let here = dir.join(&name);
+    let shown = name.clone();
+    let asked = || ask(Ask::EditCopy { site: site.short(), name: shown, local: here.display().to_string() });
+    // The server's state the copy is from: unknown for a copy kept from before, so its first
+    // save asks before replacing the server's file.
+    let (local, server) = match plan(&here, &m, asked)? {
+        Plan::Fetch(to) => {
+            download_to(&site, &p, &to, m, &Ctl::default(), false, true)?;
+            (to, (m.len, m.modified))
+        }
+        Plan::Reuse { known: true } => (here, (m.len, m.modified)),
+        Plan::Reuse { known: false } => (here, (u64::MAX, i64::MIN)),
+        Plan::Replace => {
+            download_replacing(&site, &p, &here, m, &Ctl::default())?;
+            (here, (m.len, m.modified))
+        }
+    };
     let seen = local_state(&local).unwrap_or((0, None));
     let mut list = edits().lock().unwrap();
     list.retain(|e| e.info.remote != path);
     list.push(Entry {
         info: Editing { remote: path.to_path_buf(), local: local.clone(), uploads: 0, error: None, busy: false },
-        server: (m.len, m.modified),
+        server,
         seen,
         pending: None,
     });
@@ -190,4 +280,86 @@ fn send(remote: &Path) {
         }
     };
     events().lock().unwrap().push(msg);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("dirmap-edit-{tag}-{}", std::process::id())).join("0123abcd");
+        let _ = fs::remove_dir_all(d.parent().unwrap());
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// The server's file as `Meta`: `len` bytes, modified at `secs`.
+    fn server(len: u64, secs: i64) -> Meta {
+        Meta { len, modified: secs, ..Default::default() }
+    }
+
+    /// A copy fetched from a server file modified at `secs`, as download_to leaves it.
+    fn fetched(p: &Path, bytes: &[u8], secs: i64) {
+        fs::write(p, bytes).unwrap();
+        fs::File::options().write(true).open(p).unwrap().set_modified(UNIX_EPOCH + Duration::from_secs(secs as u64)).unwrap();
+    }
+
+    #[test]
+    fn an_edit_copy_from_before_is_never_replaced_unasked() {
+        // Q-007: nothing there is fetched; an untouched fetch of the server's current file is
+        // used as it is, unasked; anything else is asked about, and every answer but an explicit
+        // Replace leaves it as it was.
+        let d = tmp("q007");
+        let local = d.join("notes.txt");
+        let m = server(5, 1_700_000_000);
+        let never = || -> Answer { panic!("asked") };
+        assert_eq!(plan(&local, &m, never).unwrap(), Plan::Fetch(local.clone()));
+        fetched(&local, b"first", 1_700_000_000);
+        assert_eq!(plan(&local, &m, never).unwrap(), Plan::Reuse { known: true });
+        // Edited since (size and time differ), or the server's file changed since: asked.
+        for (bytes, secs, srv) in [(&b"first, edited"[..], 1_700_000_500, m), (b"first", 1_700_000_000, server(5, 1_700_000_900))] {
+            fetched(&local, bytes, secs);
+            let asked = std::cell::Cell::new(0);
+            let ask = |a: Answer| {
+                let asked = &asked;
+                move || {
+                    asked.set(asked.get() + 1);
+                    a
+                }
+            };
+            let e = plan(&local, &srv, ask(Answer::Cancel)).unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::Interrupted);
+            assert!(e.to_string().contains("left as it is"), "{e}");
+            assert!(plan(&local, &srv, ask(Answer::Trust { always: false })).is_err());
+            assert_eq!(plan(&local, &srv, ask(Answer::Copy(KeepCopy::Continue))).unwrap(), Plan::Reuse { known: false });
+            assert_eq!(plan(&local, &srv, ask(Answer::Copy(KeepCopy::Replace))).unwrap(), Plan::Replace);
+            assert_eq!(asked.get(), 4);
+            assert_eq!(fs::read(&local).unwrap(), bytes);
+        }
+        // Something other than a file (a folder) is asked about too.
+        let odd = d.join("odd");
+        fs::create_dir(&odd).unwrap();
+        assert!(plan(&odd, &m, || Answer::Cancel).is_err());
+        assert!(odd.is_dir());
+        fs::remove_dir_all(d.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn a_separate_edit_copy_goes_in_a_folder_of_its_own() {
+        // Q-007: the copy from before stays; the separate one is in <folder>-2, then -3, never
+        // over anything.
+        let d = tmp("separate");
+        let local = d.join("notes.txt");
+        fetched(&local, b"mine, unsent", 1_700_000_500);
+        let m = server(5, 1_700_000_000);
+        let Plan::Fetch(two) = plan(&local, &m, || Answer::Copy(KeepCopy::Separate)).unwrap() else { panic!() };
+        assert_eq!(two, d.with_file_name("0123abcd-2").join("notes.txt"));
+        assert!(two.parent().unwrap().is_dir() && fs::symlink_metadata(&two).is_err());
+        fs::write(&two, b"second").unwrap();
+        let Plan::Fetch(three) = plan(&local, &m, || Answer::Copy(KeepCopy::Separate)).unwrap() else { panic!() };
+        assert_eq!(three, d.with_file_name("0123abcd-3").join("notes.txt"));
+        assert_eq!(fs::read(&local).unwrap(), b"mine, unsent");
+        assert_eq!(fs::read(&two).unwrap(), b"second");
+        fs::remove_dir_all(d.parent().unwrap()).ok();
+    }
 }

@@ -664,6 +664,34 @@ impl App {
                         }
                     });
                 }
+                Ask::EditCopy { site, name, local } => {
+                    // Q-007: a copy kept from before may hold changes never sent; it's never
+                    // replaced without this explicit choice.
+                    use remote::edit::KeepCopy;
+                    ui.heading(format!("{name} has a copy here already"));
+                    ui.add_space(6.0);
+                    ui.label(format!("A copy of {name} from {site} was opened here before, and it may hold changes that were never sent to the server."));
+                    ui.add_space(4.0);
+                    ui.label(mono(local));
+                    ui.add_space(10.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("Continue Editing It").on_hover_text("Open the copy that's here. Its next save asks before replacing the server's file").clicked() {
+                            answer = Some(Answer::Copy(KeepCopy::Continue));
+                        }
+                        if ui.button("Open a Separate Copy").on_hover_text("Fetch the server's file into a new folder; the copy that's here stays as it is").clicked() {
+                            answer = Some(Answer::Copy(KeepCopy::Separate));
+                        }
+                        if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                            answer = Some(Answer::Cancel);
+                        }
+                    });
+                    ui.add_space(6.0);
+                    ui.separator();
+                    ui.colored_label(ui.visuals().warn_fg_color, "Replacing it with the server's file loses any changes in the copy that's here.");
+                    if ui.button("Replace It With the Server's File").clicked() {
+                        answer = Some(Answer::Copy(KeepCopy::Replace));
+                    }
+                }
                 Ask::Password { site, retry } | Ask::Passphrase { key: site, retry } => {
                     let passphrase = matches!(a.ask, Ask::Passphrase { .. });
                     ui.heading(if passphrase { "Passphrase for SSH key" } else { "Sign in" });

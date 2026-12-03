@@ -321,6 +321,9 @@ pub enum Ask {
     /// A file being edited here was saved, but the server's copy changed since it was
     /// fetched: send it anyway (`Trust`)?
     Overwrite { site: String, name: String },
+    /// A server file is opened to edit, and a copy of it from an earlier session is already
+    /// here, which may hold changes that were never sent (Q-007). Answered `Copy(..)` or Cancel.
+    EditCopy { site: String, name: String, local: String },
 }
 
 /// The user's answer.
@@ -330,6 +333,8 @@ pub enum Answer {
     Trust { always: bool },
     /// A password or passphrase, and whether to keep it in the system keychain.
     Secret { text: String, remember: bool },
+    /// What to do with an edit copy already here (`Ask::EditCopy`).
+    Copy(edit::KeepCopy),
     Cancel,
 }
 
