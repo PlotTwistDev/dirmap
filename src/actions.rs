@@ -213,6 +213,53 @@ fn trash_inner(path: &Path) -> Result<Option<PathBuf>, String> {
     if crate::fsys::remote::is_remote(path) {
         return Err("Servers have no bin: items there can only be deleted permanently.".into());
     }
+    // Tests never use the real bin (F-032): a test sets a folder of its own to stand for it,
+    // or the bin is refused.
+    #[cfg(test)]
+    return test_bin::take(path);
+    #[cfg(not(test))]
+    real_trash(path)
+}
+
+/// Tests' stand-in for the bin: a folder the test chose. Without one, nothing is binned.
+#[cfg(test)]
+pub(crate) mod test_bin {
+    use std::cell::RefCell;
+    use std::path::{Path, PathBuf};
+    thread_local!(static BIN: RefCell<Option<PathBuf>> = const { RefCell::new(None) });
+    /// Clears the stand-in when dropped, also when a test fails.
+    pub(crate) struct Set;
+    impl Drop for Set {
+        fn drop(&mut self) {
+            BIN.with(|c| *c.borrow_mut() = None);
+        }
+    }
+    /// Items sent to the bin on this thread go into `dir` (made if needed) until dropped.
+    #[must_use]
+    pub(crate) fn set(dir: &Path) -> Set {
+        std::fs::create_dir_all(dir).unwrap();
+        BIN.with(|c| *c.borrow_mut() = Some(dir.to_path_buf()));
+        Set
+    }
+    pub(super) fn take(path: &Path) -> Result<Option<PathBuf>, String> {
+        let Some(dir) = BIN.with(|c| c.borrow().clone()) else {
+            return Err("Tests never use the real bin (no test bin set).".into());
+        };
+        let name = path.file_name().ok_or("no name")?;
+        let mut at = dir.join(name);
+        let mut n = 1;
+        while std::fs::symlink_metadata(&at).is_ok() {
+            n += 1;
+            at = dir.join(format!("{n} {}", name.to_string_lossy()));
+        }
+        std::fs::rename(path, &at).map_err(|e| format!("Couldn't move it to the test bin: {e}"))?;
+        Ok(Some(at))
+    }
+}
+
+/// Move to the system's bin, returning where it went when the system says (Finder does).
+#[cfg(not(test))]
+fn real_trash(path: &Path) -> Result<Option<PathBuf>, String> {
     #[cfg(windows)]
     {
         use windows_sys::Win32::UI::Shell::{FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SHFILEOPSTRUCTW, SHFileOperationW};

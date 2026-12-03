@@ -1384,13 +1384,13 @@ pub(crate) mod tests {
         assert_eq!(fs::read_to_string(b.join("x 2.txt")).unwrap(), "new");
         assert_eq!(fs::read_to_string(b.join("x.txt")).unwrap(), "old");
         assert!(b.join("y.txt").exists() && b.join("sub/z.txt").exists() && b.join("sub/keep.txt").exists());
-        // Undo removes the copies only.
+        // Undo removes the copies only (into the test's own bin, never the real one: F-032).
+        let _bin = actions::test_bin::set(&d.join("bin"));
         let (errs, _, _) = undo(&out.steps);
-        assert!(errs.is_empty() || errs.iter().all(|e| e.contains("Trash")), "{errs:?}");
-        if errs.is_empty() {
-            assert!(!b.join("x 2.txt").exists() && !b.join("y.txt").exists() && !b.join("sub/z.txt").exists());
-            assert!(b.join("x.txt").exists() && b.join("sub/keep.txt").exists());
-        }
+        assert!(errs.is_empty(), "{errs:?}");
+        assert!(!b.join("x 2.txt").exists() && !b.join("y.txt").exists() && !b.join("sub/z.txt").exists());
+        assert!(b.join("x.txt").exists() && b.join("sub/keep.txt").exists());
+        assert_eq!(listed(&d.join("bin")), ["x 2.txt", "y.txt", "z.txt"]);
         fs::remove_dir_all(&d).ok();
     }
 
