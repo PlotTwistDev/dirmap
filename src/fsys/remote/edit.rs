@@ -25,8 +25,9 @@ pub struct Editing {
 struct Entry {
     info: Editing,
     /// The server's (size, modified) when last fetched or sent: changes to it mean someone
-    /// else changed the file.
-    server: (u64, i64),
+    /// else changed the file. None when not known (a copy kept from an earlier session), so
+    /// the next save asks first.
+    server: Option<(u64, i64)>,
     /// The copy's (size, modified) when last fetched or sent.
     seen: (u64, Option<SystemTime>),
     /// A change seen on the last check, sent once it's still the same on the next.
@@ -54,8 +55,8 @@ fn local_state(p: &Path) -> Option<(u64, Option<SystemTime>)> {
 /// hold changes that were never sent (Q-007, Rich 2026-12-02). Never replaced unasked.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum KeepCopy {
-    /// Go on editing it; its saves are sent (after asking, since which version of the
-    /// server's file it came from isn't known).
+    /// Go on editing it; its first save asks before it's sent, since which version of the
+    /// server's file it came from isn't known.
     Continue,
     /// Fetch the server's file into a folder of its own and leave the earlier copy as it is.
     Separate,
@@ -68,9 +69,9 @@ pub enum KeepCopy {
 enum Plan {
     /// Nothing is there: fetch it, never over anything that appears meanwhile.
     Fetch(PathBuf),
-    /// Use the copy that's there. `known`: it's the server's current file as it was fetched
-    /// (same size and modified time), so the server's state is known.
-    Reuse { known: bool },
+    /// Use the copy that's there. Which version of the server's file it came from isn't known
+    /// (size and modified time can match a different one), so its first save asks.
+    Reuse,
     /// Fetch over the copy that's there, as the user chose.
     Replace,
 }
@@ -87,12 +88,12 @@ fn plan(local: &Path, m: &Meta, choose: impl FnOnce() -> Answer) -> io::Result<P
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Plan::Fetch(local.to_path_buf())),
         // Can't tell what's there: not evidence it's gone, so nothing is replaced.
         Err(e) => return Err(e),
-        // An untouched fetch of the server's current file: nothing of the user's to lose.
-        Ok(d) if d.is_file() && (d.len(), d.modified().ok()) == as_fetched(m) && m.modified > 0 => return Ok(Plan::Reuse { known: true }),
+        // Looks like an untouched fetch of the server's current file: opening it loses nothing.
+        Ok(d) if d.is_file() && (d.len(), d.modified().ok()) == as_fetched(m) && m.modified > 0 => return Ok(Plan::Reuse),
         Ok(_) => {}
     }
     match choose() {
-        Answer::Copy(KeepCopy::Continue) => Ok(Plan::Reuse { known: false }),
+        Answer::Copy(KeepCopy::Continue) => Ok(Plan::Reuse),
         Answer::Copy(KeepCopy::Separate) => separate(local).map(Plan::Fetch),
         Answer::Copy(KeepCopy::Replace) => Ok(Plan::Replace),
         _ => Err(io::Error::new(
@@ -156,13 +157,12 @@ pub fn open_copy(path: &Path) -> io::Result<PathBuf> {
     let (local, server) = match plan(&here, &m, asked)? {
         Plan::Fetch(to) => {
             download_to(&site, &p, &to, m, &Ctl::default(), false, true)?;
-            (to, (m.len, m.modified))
+            (to, Some((m.len, m.modified)))
         }
-        Plan::Reuse { known: true } => (here, (m.len, m.modified)),
-        Plan::Reuse { known: false } => (here, (u64::MAX, i64::MIN)),
+        Plan::Reuse => (here, None),
         Plan::Replace => {
             download_replacing(&site, &p, &here, m, &Ctl::default())?;
-            (here, (m.len, m.modified))
+            (here, Some((m.len, m.modified)))
         }
     };
     let seen = local_state(&local).unwrap_or((0, None));
@@ -239,22 +239,18 @@ fn send(remote: &Path) {
         return;
     };
     let name = local.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-    let r = (|| -> io::Result<Option<(u64, i64)>> {
-        let (site, p) = site_path(remote)?;
-        let there = with(&site, |c| c.stat(&p)).ok();
-        if let Some(t) = there
-            && (t.len, t.modified) != server
-        {
-            match ask(Ask::Overwrite { site: site.short(), name: name.clone() }) {
-                Answer::Trust { .. } => {}
-                _ => return Ok(None),
-            }
+    let r = site_path(remote).and_then(|(site, p)| {
+        let sent = gated_send(
+            server,
+            || with(&site, |c| c.stat(&p)),
+            || ask(Ask::Overwrite { site: site.short(), name: name.clone() }),
+            || upload_file(&local, &site, &p, &Ctl::default()),
+        )?;
+        if sent.is_some() {
+            note(&site, false, format!("Sent the saved {name} back to {p}"));
         }
-        upload_file(&local, &site, &p, &Ctl::default())?;
-        let t = with(&site, |c| c.stat(&p))?;
-        note(&site, false, format!("Sent the saved {name} back to {p}"));
-        Ok(Some((t.len, t.modified)))
-    })();
+        Ok(sent)
+    });
     let site_name = split(remote).map(|(s, _)| s.short()).unwrap_or_default();
     let mut list = edits().lock().unwrap();
     let Some(e) = list.iter_mut().find(|e| e.info.remote == remote) else { return };
@@ -264,14 +260,14 @@ fn send(remote: &Path) {
     e.seen = now;
     let msg = match r {
         Ok(Some(server)) => {
-            e.server = server;
+            e.server = Some(server);
             e.info.uploads += 1;
             e.info.error = None;
             (format!("Saved {name} to {site_name}."), false)
         }
         Ok(None) => {
-            e.info.error = Some("Not sent: the server's copy had changed".into());
-            (format!("{name} wasn't sent to {site_name}: its copy there had changed. Save again to be asked again."), true)
+            e.info.error = Some("Not sent: the server's copy was kept".into());
+            (format!("{name} wasn't sent to {site_name}: its copy there was kept. Save again to be asked again."), true)
         }
         Err(err) => {
             let d = describe(&err);
@@ -280,6 +276,30 @@ fn send(remote: &Path) {
         }
     };
     events().lock().unwrap().push(msg);
+}
+
+/// Send a save, given the server's (size, modified) as last seen (`server`, None when not
+/// known): asked first (`ask`) unless the server's file is checked (`stat`) and still the one
+/// seen. If it can't be checked, nothing is sent; one that's gone is asked about. Returns the
+/// server's state after sending, or None when the answer was not to send.
+fn gated_send(
+    server: Option<(u64, i64)>,
+    mut stat: impl FnMut() -> io::Result<Meta>,
+    ask: impl FnOnce() -> Answer,
+    upload: impl FnOnce() -> io::Result<()>,
+) -> io::Result<Option<(u64, i64)>> {
+    let same = match stat() {
+        Ok(t) => server == Some((t.len, t.modified)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+        // Can't tell what the server holds: not sent (D-009).
+        Err(e) => return Err(e),
+    };
+    if !same && !matches!(ask(), Answer::Trust { .. }) {
+        return Ok(None);
+    }
+    upload()?;
+    let t = stat()?;
+    Ok(Some((t.len, t.modified)))
 }
 
 #[cfg(test)]
@@ -315,7 +335,7 @@ mod tests {
         let never = || -> Answer { panic!("asked") };
         assert_eq!(plan(&local, &m, never).unwrap(), Plan::Fetch(local.clone()));
         fetched(&local, b"first", 1_700_000_000);
-        assert_eq!(plan(&local, &m, never).unwrap(), Plan::Reuse { known: true });
+        assert_eq!(plan(&local, &m, never).unwrap(), Plan::Reuse);
         // Edited since (size and time differ), or the server's file changed since: asked.
         for (bytes, secs, srv) in [(&b"first, edited"[..], 1_700_000_500, m), (b"first", 1_700_000_000, server(5, 1_700_000_900))] {
             fetched(&local, bytes, secs);
@@ -331,7 +351,7 @@ mod tests {
             assert_eq!(e.kind(), io::ErrorKind::Interrupted);
             assert!(e.to_string().contains("left as it is"), "{e}");
             assert!(plan(&local, &srv, ask(Answer::Trust { always: false })).is_err());
-            assert_eq!(plan(&local, &srv, ask(Answer::Copy(KeepCopy::Continue))).unwrap(), Plan::Reuse { known: false });
+            assert_eq!(plan(&local, &srv, ask(Answer::Copy(KeepCopy::Continue))).unwrap(), Plan::Reuse);
             assert_eq!(plan(&local, &srv, ask(Answer::Copy(KeepCopy::Replace))).unwrap(), Plan::Replace);
             assert_eq!(asked.get(), 4);
             assert_eq!(fs::read(&local).unwrap(), bytes);
@@ -361,5 +381,66 @@ mod tests {
         assert_eq!(fs::read(&local).unwrap(), b"mine, unsent");
         assert_eq!(fs::read(&two).unwrap(), b"second");
         fs::remove_dir_all(d.parent().unwrap()).ok();
+    }
+    #[test]
+    fn a_save_is_sent_unasked_only_over_the_server_file_last_seen() {
+        // D-009: a save goes without asking only when the server's file is checked and is the
+        // one fetched or last sent. An unknown baseline (a copy kept from before) or a changed
+        // or missing file asks; only Replace (Trust) sends; a server that can't be checked gets
+        // nothing, asked or not. No UI answers Cancel (`ask`), the same as Don't Send.
+        use std::cell::Cell;
+        let seen = (5u64, 1_700_000_000i64);
+        let now = server(5, 1_700_000_000);
+        let after = server(9, 1_700_000_100);
+        let err = |k: io::ErrorKind| io::Error::new(k, "x");
+        for (baseline, first, answer, asks, sends, out) in [
+            // (server last seen, its first stat, the answer, asked, uploaded, result)
+            (Some(seen), Ok(now), Answer::Cancel, 0, 1, Ok(Some((9, 1_700_000_100)))),
+            (Some(seen), Ok(server(6, 1_700_000_050)), Answer::Cancel, 1, 0, Ok(None)),
+            (Some(seen), Ok(server(6, 1_700_000_050)), Answer::Trust { always: false }, 1, 1, Ok(Some((9, 1_700_000_100)))),
+            (None, Ok(now), Answer::Cancel, 1, 0, Ok(None)),
+            (None, Ok(now), Answer::Copy(KeepCopy::Continue), 1, 0, Ok(None)),
+            (None, Ok(now), Answer::Trust { always: false }, 1, 1, Ok(Some((9, 1_700_000_100)))),
+            (None, Err(io::ErrorKind::NotFound), Answer::Cancel, 1, 0, Ok(None)),
+            (Some(seen), Err(io::ErrorKind::NotFound), Answer::Cancel, 1, 0, Ok(None)),
+            (None, Err(io::ErrorKind::NotFound), Answer::Trust { always: false }, 1, 1, Ok(Some((9, 1_700_000_100)))),
+            (None, Err(io::ErrorKind::PermissionDenied), Answer::Trust { always: true }, 0, 0, Err(io::ErrorKind::PermissionDenied)),
+            (None, Err(io::ErrorKind::TimedOut), Answer::Trust { always: true }, 0, 0, Err(io::ErrorKind::TimedOut)),
+            (Some(seen), Err(io::ErrorKind::TimedOut), Answer::Trust { always: true }, 0, 0, Err(io::ErrorKind::TimedOut)),
+            (Some(seen), Err(io::ErrorKind::ConnectionReset), Answer::Trust { always: true }, 0, 0, Err(io::ErrorKind::ConnectionReset)),
+        ] {
+            let (stats, asked, uploads) = (Cell::new(0), Cell::new(0), Cell::new(0));
+            let r = gated_send(
+                baseline,
+                || {
+                    stats.set(stats.get() + 1);
+                    if stats.get() == 1 {
+                        first.clone().map_err(err)
+                    } else {
+                        Ok(after.clone())
+                    }
+                },
+                || {
+                    asked.set(asked.get() + 1);
+                    answer.clone()
+                },
+                || {
+                    uploads.set(uploads.get() + 1);
+                    Ok(())
+                },
+            );
+            let case = format!("{baseline:?} {first:?} {answer:?}");
+            assert_eq!(asked.get(), asks, "asked: {case}");
+            assert_eq!(uploads.get(), sends, "uploaded: {case}");
+            assert_eq!(r.map_err(|e| e.kind()), out, "{case}");
+        }
+        // A failed upload is reported, and the server isn't checked again.
+        let stats = Cell::new(0);
+        let r = gated_send(Some(seen), || {
+            stats.set(stats.get() + 1);
+            Ok(now.clone())
+        }, || panic!("asked"), || Err(err(io::ErrorKind::BrokenPipe)));
+        assert_eq!(r.unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+        assert_eq!(stats.get(), 1);
     }
 }
