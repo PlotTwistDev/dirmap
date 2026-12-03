@@ -1358,7 +1358,11 @@ fn copy_tree_in(src: &Path, dest: &Path, ctl: &Ctl, root: Option<&Path>, made: &
                     Some(r) => r.to_path_buf(),
                     None => fs::canonicalize(src)?,
                 };
-                for e in fs::read_dir(src)? {
+                // A folder lists its items in an order that depends on the drive (APFS by name,
+                // ext4/XFS/btrfs by hash), so they're sent in name order: the same everywhere.
+                let mut entries: Vec<io::Result<fs::DirEntry>> = fs::read_dir(src)?.collect();
+                entries.sort_by_key(|e| e.as_ref().ok().map(|e| e.file_name()));
+                for e in entries {
                     let e = e?;
                     let n = e.file_name().to_string_lossy().to_string();
                     copy_tree_in(&e.path(), &path_of(&ds, &join(&dp, &n)), ctl, Some(&top), made)?;
