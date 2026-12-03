@@ -1178,7 +1178,7 @@ struct Made {
 /// would think to use (process, time and a count), so what's found there just after it's made
 /// is the folder made. It doesn't include `to`'s own name, so it stays short (76 bytes at most)
 /// however long that is: any name the drive takes for `to` can be downloaded to (F-022).
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn private_name(to: &Path) -> PathBuf {
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
@@ -1192,10 +1192,10 @@ fn private_name(to: &Path) -> PathBuf {
 /// made under a private name (`private_name`), looked at there, and renamed to `to` with a
 /// rename that refuses a taken name; then `to` must still be that folder.
 ///
-/// Where that rename isn't available (exFAT, FAT; or not macOS) the folder is made at `to`
+/// Where that rename isn't available (exFAT, FAT; or not macOS or Linux) the folder is made at `to`
 /// directly and `None` says nothing is known about it, so it's never removed as the download's.
 fn make_dir(to: &Path) -> io::Result<Option<Ident>> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         let tmp = private_name(to);
         fs::create_dir(&tmp)?;
@@ -1231,7 +1231,7 @@ fn make_dir(to: &Path) -> io::Result<Option<Ident>> {
             }
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         fs::create_dir(to)?;
         Ok(None)

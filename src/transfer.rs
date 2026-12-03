@@ -890,9 +890,11 @@ fn remove_noted(
 /// (exFAT and FAT32 answer `ENOTSUP` even for a free name, checked on macOS 27.2.1) is refused
 /// too, with `Unsupported`: a plain rename there could replace something named so after the
 /// check (P-010). This stops renames and same-drive moves on such drives until a safe way is
-/// verified; it is never treated as a move between drives. Elsewhere, a plain rename.
+/// verified; it is never treated as a move between drives. Linux asks the same with
+/// `renameat2(RENAME_NOREPLACE)`; a file system or kernel that can't (`EINVAL`, `ENOSYS`,
+/// `ENOTSUP`) is refused the same way. Elsewhere, a plain rename.
 pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         use std::ffi::CString;
         use std::os::unix::ffi::OsStrExt;
@@ -904,15 +906,23 @@ pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
         let e = match injected {
             Some(errno) => io::Error::from_raw_os_error(errno),
             // SAFETY: both are valid NUL-terminated paths that outlive the call.
+            #[cfg(target_os = "macos")]
             None if unsafe { libc::renamex_np(f.as_ptr(), t.as_ptr(), libc::RENAME_EXCL) } == 0 => return Ok(()),
+            // SAFETY: as above; AT_FDCWD resolves both relative to the working folder, like rename.
+            #[cfg(target_os = "linux")]
+            None if unsafe { libc::renameat2(libc::AT_FDCWD, f.as_ptr(), libc::AT_FDCWD, t.as_ptr(), libc::RENAME_NOREPLACE) } == 0 => return Ok(()),
             None => io::Error::last_os_error(),
         };
+        #[cfg(target_os = "linux")]
+        if e.raw_os_error() == Some(libc::ENOSYS) {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, UNSAFE_RENAME));
+        }
         if matches!(e.raw_os_error(), Some(libc::ENOTSUP | libc::EINVAL)) {
             return Err(io::Error::new(io::ErrorKind::Unsupported, UNSAFE_RENAME));
         }
         Err(e)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     fs::rename(from, to)
 }
 
