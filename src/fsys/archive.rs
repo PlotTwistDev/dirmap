@@ -1516,6 +1516,54 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_unknown_identity_never_removes_or_replaces() {
+        // F-030: where what an extraction made couldn't be identified (the system gave no
+        // identity, or reading it failed), whatever is at that name now may be someone else's:
+        // a failed extraction leaves it and says so, and a second entry of the same name
+        // doesn't replace it.
+        let d = tmp("f030");
+        let at = d.join("x.txt");
+        fs::write(&at, b"someone else's").unwrap();
+        let mut made = Made(vec![(at.clone(), None)]);
+        let e = made.undo(io::Error::other("read failed"), &d);
+        assert_eq!(fs::read(&at).unwrap(), b"someone else's", "{e}");
+        assert_eq!(e.kind(), io::ErrorKind::Other);
+        assert!(e.to_string().contains("left at") && e.to_string().contains("1 item"), "says what was left where: {e}");
+        let ctl = Ctl::default();
+        let e = write_file_with(&mut &b"later entry"[..], &at, &d, 0, &ctl, &ctl, &mut made).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&at).unwrap(), b"someone else's");
+        fs::remove_dir_all(&d).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_denied_look_is_left_not_gone() {
+        // F-031: only NotFound means gone. A file that can't be looked at (permission denied)
+        // may still hold partial output, so a failed extraction counts it as left there.
+        use std::os::unix::fs::PermissionsExt;
+        let d = tmp("f031");
+        let sub = d.join("sub");
+        fs::create_dir(&sub).unwrap();
+        let part = sub.join("part.bin");
+        fs::write(&part, b"partial").unwrap();
+        let mut made = Made::default();
+        made.add(&part, fs::symlink_metadata(&part).ok());
+        fs::set_permissions(&sub, fs::Permissions::from_mode(0o000)).unwrap();
+        let denied = fs::symlink_metadata(&part).map(|_| ()).map_err(|e| e.kind());
+        let e = made.undo(io::Error::new(io::ErrorKind::InvalidData, "read failed"), &d);
+        fs::set_permissions(&sub, fs::Permissions::from_mode(0o755)).unwrap();
+        if denied != Err(io::ErrorKind::PermissionDenied) {
+            eprintln!("Permissions aren't enforced here ({denied:?}): skipped.");
+        } else {
+            assert_eq!(e.kind(), io::ErrorKind::InvalidData);
+            assert!(e.to_string().contains("left at") && e.to_string().contains("1 item"), "says what was left where: {e}");
+        }
+        assert_eq!(fs::read(&part).unwrap(), b"partial");
+        fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
     fn reading_rar_tools() {
         assert_eq!(rar::unescape(r"\360\237\221\213.txt"), "👋.txt");
         assert_eq!(rar::unescape(r"a\\b"), r"a\b");
