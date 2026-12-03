@@ -1481,6 +1481,7 @@ pub(crate) mod tests {
 
     /// Puts a new item (made while `p`'s item still exists, so it can't reuse its identity) at
     /// `p` in its place, with an old modified time, as another program replacing it would.
+    #[cfg(unix)]
     fn replace_with_stranger(p: &Path, text: &str) {
         let s = p.with_file_name("stranger-being-made");
         fs::write(&s, text).unwrap();
@@ -1489,6 +1490,9 @@ pub(crate) mod tests {
         fs::rename(&s, p).unwrap();
     }
 
+    // Identity checks are Unix-only (`identifiable`); Windows and servers go by name and
+    // time, a stated limit (F-015, F-034, Q-009).
+    #[cfg(unix)]
     #[test]
     fn undo_never_bins_what_replaced_a_copy() {
         // F-015: a copy that someone else's item has replaced (an old modified time, so the
@@ -1515,6 +1519,9 @@ pub(crate) mod tests {
         fs::remove_dir_all(&d).ok();
     }
 
+    // Identity checks are Unix-only (`identifiable`); Windows and servers go by name and
+    // time, a stated limit (F-015, F-034, Q-009).
+    #[cfg(unix)]
     #[test]
     fn undo_never_moves_back_what_replaced_a_moved_item() {
         // F-015: an item moved away and then replaced at its new place by someone else's is
