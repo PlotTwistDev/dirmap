@@ -1,0 +1,20 @@
+﻿# commit 25941e2ae4ea84e3d8c1d076c2cbcc86c22d5521 dirty=1 exe_sha256=896cdc2e8bcd90c0969fb2a5e128a8c9a864a6828ffab3572352931058f28a01 exe=C:\Users\rsean\filescape-t0002-bins\filescape-tests-25941e2.exe args=deleting_a_junction TEMP=C:\Users\rsean\filescape-scratch\t0002-20261203T092624Z\run-c-junction-rerun5-25941e2\tmp started=2026-12-03T10:18:11.6900201Z
+
+running 1 test
+test actions::tests::deleting_a_junction_removes_only_the_link ... FAILED
+
+failures:
+
+---- actions::tests::deleting_a_junction_removes_only_the_link stdout ----
+
+thread 'actions::tests::deleting_a_junction_removes_only_the_link' (18420) panicked at src\actions.rs:890:13:
+mklink /J: 
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    actions::tests::deleting_a_junction_removes_only_the_link
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 723 filtered out; finished in 0.29s
+
+# exit 101 finished=2026-12-03T10:18:12.0739670Z

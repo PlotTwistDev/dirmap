@@ -1,0 +1,310 @@
+﻿# commit 4d001262822d3d9aa52e7f7e3bedd99f54fc63af dirty=5 exe_sha256=1032a95a437f75476195d4f768db2e76824f36a11dd142edca5deabcc8aa795e exe=C:\Users\rsean\filescape-t0002-bins\filescape-probes-4d00126.exe args=win_probes --nocapture TEMP=C:\Users\rsean\filescape-scratch\t0002-20261203T092624Z\run-c-probes-4d00126\tmp started=2026-12-03T10:23:11.6266357Z
+
+running 18 tests
+test actions::win_probes_actions::w20_recycle_bin_native ... EVIDENCE w20 bin entries before (names only): 86
+EVIDENCE w20 bin a locked file: Err("SHFileOperationW error 0x20")
+CHECK w20 PASS binning a locked file fails and leaves it
+CHECK w20 PASS bin unchanged after the refused locked file
+EVIDENCE w20 bin the synthetic file: Ok(())
+CHECK w20 PASS synthetic file went to the Recycle Bin
+EVIDENCE w20 bin::find receipt: Some(Receipt { in_bin: "C:\\$Recycle.Bin\\S-1-5-21-602036532-2440303292-1251813514-1001\\$RSFHX01.txt", info: Some("C:\\$Recycle.Bin\\S-1-5-21-602036532-2440303292-1251813514-1001\\$ISFHX01.txt"), id: None })
+CHECK w20 PASS bin::find found it: $R and $I in the user's own bin
+CHECK w20 PASS $I note names the original (Some((134407669932800000, "C:\\Users\\rsean\\filescape-scratch\\t0002-20261203T092624Z\\probes\\w20\\t0002-bin-probe-1796293392192656300.txt")))
+CHECK w20 PASS the $R item is the binned file: same NTFS file id and sha256
+CHECK w20 PASS receipt carries no identity on Windows (Q-009)
+EVIDENCE w20 transfer::restore: Err("Filescape couldn't tell whether the item in the Recycle Bin is still t0002-bin-probe-1796293392192656300.txt (it may have been replaced), so it was left there. Put it back from the Recycle Bin yourself.")
+CHECK w20 PASS restore refuses without identity and leaves the item in the bin
+EVIDENCE w20 bin entries after putting back our item: 86
+CHECK w20 PASS our item back in scratch, same file id and bytes
+CHECK w20 PASS bin listing back to exactly what it was
+ok
+test transfer::win_probes::w01_copy_merge_keeps_source ... EVIDENCE w01 source before
+EVIDENCE w01   /|dir|-|-|d280445480444169:0000000000000000000a000000059ee3
+EVIDENCE w01   Album/|dir|-|-|d280445480444169:0000000000000000001200000005d8b4
+EVIDENCE w01   Album/a.txt|file|5|8ed3f6ad685b959ead7022518e1af76cd816f8e8ec7ccdda1ed4018e8f2223f8|d280445480444169:0000000000000000000d00000005e426
+EVIDENCE w01   Album/empty-sub/|dir|-|-|d280445480444169:0000000000000000000d00000005e42f
+EVIDENCE w01   Album/sub/|dir|-|-|d280445480444169:0000000000000000000800000005e44a
+EVIDENCE w01   Album/sub/b.txt|file|4|f44e64e75f3948e9f73f8dfa94721c4ce8cbb4f265c4790c702b2d41cfbf2753|d280445480444169:0000000000000000000b00000005e464
+EVIDENCE w01 source after
+EVIDENCE w01   /|dir|-|-|d280445480444169:0000000000000000000a000000059ee3
+EVIDENCE w01   Album/|dir|-|-|d280445480444169:0000000000000000001200000005d8b4
+EVIDENCE w01   Album/a.txt|file|5|8ed3f6ad685b959ead7022518e1af76cd816f8e8ec7ccdda1ed4018e8f2223f8|d280445480444169:0000000000000000000d00000005e426
+EVIDENCE w01   Album/empty-sub/|dir|-|-|d280445480444169:0000000000000000000d00000005e42f
+EVIDENCE w01   Album/sub/|dir|-|-|d280445480444169:0000000000000000000800000005e44a
+EVIDENCE w01   Album/sub/b.txt|file|4|f44e64e75f3948e9f73f8dfa94721c4ce8cbb4f265c4790c702b2d41cfbf2753|d280445480444169:0000000000000000000b00000005e464
+EVIDENCE w01 dest after
+EVIDENCE w01   /|dir|-|-|d280445480444169:0000000000000000000b00000005e468
+EVIDENCE w01   Album/|dir|-|-|d280445480444169:0000000000000000000800000005e469
+EVIDENCE w01   Album/a.txt|file|5|8ed3f6ad685b959ead7022518e1af76cd816f8e8ec7ccdda1ed4018e8f2223f8|d280445480444169:0000000000000000000e00000005e4ad
+EVIDENCE w01   Album/empty-sub/|dir|-|-|d280445480444169:0000000000000000000f00000005ed84
+EVIDENCE w01   Album/other.txt|file|5|d9298a10d1b0735837dc4bd85dac641b0f3cef27a47e5d53a54f2f3f5b2fcffa|d280445480444169:0000000000000000000b00000005e478
+EVIDENCE w01   Album/sub/|dir|-|-|d280445480444169:0000000000000000001600000006ebb9
+EVIDENCE w01   Album/sub/b.txt|file|4|f44e64e75f3948e9f73f8dfa94721c4ce8cbb4f265c4790c702b2d41cfbf2753|d280445480444169:0000000000000000001600000006efc3
+CHECK w01 PASS no errors: []
+CHECK w01 PASS source manifest (sizes, sha256, file ids) unchanged
+CHECK w01 PASS merged into destination
+CHECK w01 PASS no RemovedDir step for a copy
+ok
+test transfer::win_probes::w02_replace_containment ... EVIDENCE w02 plain path: errors ["Can't replace T with something inside it."]
+EVIDENCE w02   /|dir|-|-|d280445480444169:000000000000000000140000000b8929
+EVIDENCE w02   sub/|dir|-|-|d280445480444169:0000000000000000000c0000000b993e
+EVIDENCE w02   sub/T/|dir|-|-|d280445480444169:000000000000000000150000000b9d61
+EVIDENCE w02   sub/T/data.txt|file|11|7ceed356ee3b63957db5803d56072b0d8e51df6b0c2c004b789e37e379999890|d280445480444169:000000000000000000160000000c11ad
+CHECK w02 PASS plain path: Replace refused
+CHECK w02 PASS plain path: target and source unchanged (manifest)
+CHECK w02 PASS plain path: nothing sent to the test bin
+EVIDENCE w02 through a junction: errors ["Can't replace T with something inside it."]
+EVIDENCE w02   /|dir|-|-|d280445480444169:000000000000000000140000000b8929
+EVIDENCE w02   sub/|dir|-|-|d280445480444169:0000000000000000000c0000000b993e
+EVIDENCE w02   sub/T/|dir|-|-|d280445480444169:000000000000000000150000000b9d61
+EVIDENCE w02   sub/T/data.txt|file|11|7ceed356ee3b63957db5803d56072b0d8e51df6b0c2c004b789e37e379999890|d280445480444169:000000000000000000160000000c11ad
+CHECK w02 PASS through a junction: Replace refused
+CHECK w02 PASS through a junction: target and source unchanged (manifest)
+CHECK w02 PASS through a junction: nothing sent to the test bin
+EVIDENCE w02 in another case: errors ["Can't replace T with something inside it."]
+EVIDENCE w02   /|dir|-|-|d280445480444169:000000000000000000140000000b8929
+EVIDENCE w02   sub/|dir|-|-|d280445480444169:0000000000000000000c0000000b993e
+EVIDENCE w02   sub/T/|dir|-|-|d280445480444169:000000000000000000150000000b9d61
+EVIDENCE w02   sub/T/data.txt|file|11|7ceed356ee3b63957db5803d56072b0d8e51df6b0c2c004b789e37e379999890|d280445480444169:000000000000000000160000000c11ad
+CHECK w02 PASS in another case: Replace refused
+CHECK w02 PASS in another case: target and source unchanged (manifest)
+CHECK w02 PASS in another case: nothing sent to the test bin
+ok
+test transfer::win_probes::w03_never_into_itself ... EVIDENCE w03 copy via junction: errors ["Can't put A inside itself."] made []
+CHECK w03 PASS copy via junction: refused
+EVIDENCE w03 copy via other case: errors ["Can't put A inside itself."] made []
+CHECK w03 PASS copy via other case: refused
+EVIDENCE w03 move via junction: errors ["Can't put A inside itself."] made []
+CHECK w03 PASS move via junction: refused
+EVIDENCE w03 move via other case: errors ["Can't put A inside itself."] made []
+CHECK w03 PASS move via other case: refused
+CHECK w03 PASS source unchanged (manifest)
+ok
+test transfer::win_probes::w04_copy_never_over_late_target ... EVIDENCE w04 file over late file: Os { code: 80, kind: AlreadyExists, message: "The file exists." }; folder over late folder: Os { code: 183, kind: AlreadyExists, message: "Cannot create a file when that file already exists." }
+EVIDENCE w04 after
+EVIDENCE w04   /|dir|-|-|d280445480444169:0000000000000000000f0000000cf0fe
+EVIDENCE w04   late.txt|file|19|34896be5dcb37b017c1d01b49dc887e69b7c2e53d85bc759e398edc59d7d36f1|d280445480444169:0000000000000000000f0000000cf10e
+EVIDENCE w04   latedir/|dir|-|-|d280445480444169:0000000000000000000a0000000cf122
+EVIDENCE w04   latedir/theirs.txt|file|6|4c55a8552a2c7261f61f798c2265e6f13358f326ae5b934096ff16bd15e62c33|d280445480444169:0000000000000000000f0000000cf124
+EVIDENCE w04   src.txt|file|12|4d4823794cbed3c4ee0bbc684c8f66e1dfd5afa6f078d494ce254ec5a4671753|d280445480444169:0000000000000000000a0000000cf100
+EVIDENCE w04   srcdir/|dir|-|-|d280445480444169:0000000000000000000d0000000cf112
+EVIDENCE w04   srcdir/f.txt|file|1|252f10c83610ebca1a059c0bae8255eba2f95be4d1d7bcfa89d7248a82d9f111|d280445480444169:0000000000000000000e0000000cf118
+CHECK w04 PASS file copy refused AlreadyExists
+CHECK w04 PASS folder copy refused AlreadyExists
+CHECK w04 PASS nothing changed (manifest incl. file ids)
+EVIDENCE w04 copy of an exclusively locked file: Err(Os { code: 32, kind: Uncategorized, message: "The process cannot access the file because it is being used by another process." })
+CHECK w04 PASS copy of locked source fails
+CHECK w04 PASS its own empty target removed, nothing else
+CHECK w04 PASS source intact after failure
+ok
+test transfer::win_probes::w05_rename_no_replace ... EVIDENCE w05 before
+EVIDENCE w05   /|dir|-|-|d280445480444169:0000000000000000000b0000000cf157
+EVIDENCE w05   a.txt|file|6|41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d|d280445480444169:0000000000000000000b0000000cf1a0
+EVIDENCE w05   b.txt|file|4|3fd30542fe3f61b14bd4a4b2dc0b6fb30fa6f63ebce52dd1778aaa8c4dc02cff|d280445480444169:0000000000000000000a0000000cf1ab
+EVIDENCE w05 file onto existing file: Err(Os { code: 183, kind: AlreadyExists, message: "Cannot create a file when that file already exists." })
+EVIDENCE w05   /|dir|-|-|d280445480444169:0000000000000000000b0000000cf157
+EVIDENCE w05   a.txt|file|6|41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d|d280445480444169:0000000000000000000b0000000cf1a0
+EVIDENCE w05   b.txt|file|4|3fd30542fe3f61b14bd4a4b2dc0b6fb30fa6f63ebce52dd1778aaa8c4dc02cff|d280445480444169:0000000000000000000a0000000cf1ab
+CHECK w05 PASS file onto an existing file refused with AlreadyExists
+CHECK w05 PASS existing b.txt kept (bytes and file id)
+CHECK w05 PASS source a.txt still at its name
+EVIDENCE w05 folder onto empty folder: Err(Os { code: 183, kind: AlreadyExists, message: "Cannot create a file when that file already exists." })
+EVIDENCE w05   /|dir|-|-|d280445480444169:0000000000000000000b0000000cf157
+EVIDENCE w05   a.txt|file|6|41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d|d280445480444169:0000000000000000000b0000000cf1a0
+EVIDENCE w05   b.txt|file|4|3fd30542fe3f61b14bd4a4b2dc0b6fb30fa6f63ebce52dd1778aaa8c4dc02cff|d280445480444169:0000000000000000000a0000000cf1ab
+EVIDENCE w05   empty/|dir|-|-|d280445480444169:0000000000000000000b0000000cf1f1
+EVIDENCE w05   src/|dir|-|-|d280445480444169:0000000000000000000a0000000cf1bc
+EVIDENCE w05   src/x|file|1|2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881|d280445480444169:0000000000000000000e0000000cf1bf
+CHECK w05 PASS folder onto an empty folder refused
+CHECK w05 PASS both folders as they were
+CHECK w05 PASS free target renames (Ok(()))
+CHECK w05 PASS case-only rename of the same file (Ok(()), names ["a.txt", "b.txt", "empty", "FREE-DST.txt", "src"])
+CHECK w05 PASS move_with reports occupied target (There's already something at C:\Users\rsean\filescape-scratch\t0002-20261203T092624Z\probes\w05\b.txt.)
+ok
+test transfer::win_probes::w06_rename_box ... CHECK w06 PASS rename onto a name taken in another case refused (Err("There's already something called Y.TXT here."))
+CHECK w06 PASS case-only rename works and keeps the file (Ok("C:\\Users\\rsean\\filescape-scratch\\t0002-20261203T092624Z\\probes\\w06\\X.txt"), ["X.txt", "y.txt"])
+CHECK w06 PASS case-only folder rename (Ok("C:\\Users\\rsean\\filescape-scratch\\t0002-20261203T092624Z\\probes\\w06\\Folder"))
+CHECK w06 PASS long Unicode name (218 UTF-16 units) (Ok(()))
+ok
+test transfer::win_probes::w07_hard_links_and_cross_drive_removal_phase ... CHECK w07 PASS hard links share one NTFS file id
+CHECK w07 PASS copy has its own id
+EVIDENCE w07 before removal
+EVIDENCE w07   /|dir|-|-|d280445480444169:000000000000000000110000000d029d
+EVIDENCE w07   copy-of-h|file|13|77a7e917efe5da2daa31cc4cbaa3da10d0e95f04a82affbd5896170c621d379d|d280445480444169:0000000000000000000b0000000d02f6
+EVIDENCE w07   from/|dir|-|-|d280445480444169:000000000000000000190000000d02a6
+EVIDENCE w07   from/a/|dir|-|-|d280445480444169:0000000000000000001c0000000d02ad
+EVIDENCE w07   from/a/h|file|13|77a7e917efe5da2daa31cc4cbaa3da10d0e95f04a82affbd5896170c621d379d|d280445480444169:000000000000000000130000000d02b7
+EVIDENCE w07   from/sub/|dir|-|-|d280445480444169:000000000000000000130000000d02bc
+EVIDENCE w07   from/sub/h2|file|13|77a7e917efe5da2daa31cc4cbaa3da10d0e95f04a82affbd5896170c621d379d|d280445480444169:000000000000000000130000000d02b7
+EVIDENCE w07   from/x|file|1|2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881|d280445480444169:0000000000000000000c0000000d02e6
+EVIDENCE w07   outside-name|file|13|77a7e917efe5da2daa31cc4cbaa3da10d0e95f04a82affbd5896170c621d379d|d280445480444169:000000000000000000130000000d02b7
+EVIDENCE w07   to/|dir|-|-|d280445480444169:0000000000000000000b0000000d02fc
+EVIDENCE w07   to/a/|dir|-|-|d280445480444169:0000000000000000000e0000000d0305
+EVIDENCE w07   to/a/h|file|13|77a7e917efe5da2daa31cc4cbaa3da10d0e95f04a82affbd5896170c621d379d|d280445480444169:000000000000000000100000000d030d
+EVIDENCE w07   to/sub/|dir|-|-|d280445480444169:000000000000000000120000000d0313
+EVIDENCE w07   to/sub/h2|file|13|77a7e917efe5da2daa31cc4cbaa3da10d0e95f04a82affbd5896170c621d379d|d280445480444169:0000000000000000000c0000000d034e
+EVIDENCE w07   to/x|file|1|2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881|d280445480444169:0000000000000000000c0000000d03cb
+EVIDENCE w07 after removal: kept Ok(0)
+EVIDENCE w07   /|dir|-|-|d280445480444169:000000000000000000110000000d029d
+EVIDENCE w07   copy-of-h|file|13|77a7e917efe5da2daa31cc4cbaa3da10d0e95f04a82affbd5896170c621d379d|d280445480444169:0000000000000000000b0000000d02f6
+EVIDENCE w07   outside-name|file|13|77a7e917efe5da2daa31cc4cbaa3da10d0e95f04a82affbd5896170c621d379d|d280445480444169:000000000000000000130000000d02b7
+EVIDENCE w07   to/|dir|-|-|d280445480444169:0000000000000000000b0000000d02fc
+EVIDENCE w07   to/a/|dir|-|-|d280445480444169:0000000000000000000e0000000d0305
+EVIDENCE w07   to/a/h|file|13|77a7e917efe5da2daa31cc4cbaa3da10d0e95f04a82affbd5896170c621d379d|d280445480444169:000000000000000000100000000d030d
+EVIDENCE w07   to/sub/|dir|-|-|d280445480444169:000000000000000000120000000d0313
+EVIDENCE w07   to/sub/h2|file|13|77a7e917efe5da2daa31cc4cbaa3da10d0e95f04a82affbd5896170c621d379d|d280445480444169:0000000000000000000c0000000d034e
+EVIDENCE w07   to/x|file|1|2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881|d280445480444169:0000000000000000000c0000000d03cb
+CHECK w07 PASS undisturbed: nothing kept (F-041: own unlink not taken for an edit)
+CHECK w07 PASS outside hard-link name still holds the data
+CHECK w07 PASS copies hold the data
+ok
+test transfer::win_probes::w08_cross_drive_removal_keeps_changes ... EVIDENCE w08 copy of a child removed: kept Ok(1); NTFS ChangeTime of x before/after change Some(134407669933907825)/Some(134407669933907825)
+EVIDENCE w08   /|dir|-|-|d280445480444169:0000000000000000001d0000000d02ad
+EVIDENCE w08   x|file|9|a586f3ba100e5e2259b116d0ad39d7f391bca93802e1a94353a7df9bf5d693a0|d280445480444169:000000000000000000140000000d02bc
+EVIDENCE w08   /|dir|-|-|d280445480444169:000000000000000000150000000d0474
+EVIDENCE w08   sub/|dir|-|-|d280445480444169:000000000000000000100000000d05e8
+EVIDENCE w08   sub/z|file|1|594e519ae499312b29433b7dd8a97ff068defcba9755b6d5d00e84c524d67b06|d280445480444169:000000000000000000130000000d05eb
+EVIDENCE w08   y|file|1|a1fce4363854ff888cff4b8e7875d600c2682390412a8cf79b37d0b11148b0fa|d280445480444169:000000000000000000100000000d0615
+CHECK w08 PASS copy of a child removed: changed item kept in the original
+EVIDENCE w08 child added to the original: kept Ok(1); NTFS ChangeTime of x before/after change Some(134407669933917931)/Some(134407669933917931)
+EVIDENCE w08   /|dir|-|-|d280445480444169:0000000000000000000e0000000d02e6
+EVIDENCE w08   sub/|dir|-|-|d280445480444169:0000000000000000000e0000000d05ff
+EVIDENCE w08   sub/new|file|12|132d27eac90870cfcc45ba5ee16f2c18600cb5f6730d30675c6eb8412a598b83|d280445480444169:000000000000000000200000000d071f
+EVIDENCE w08   /|dir|-|-|d280445480444169:0000000000000000002e0000000d0698
+EVIDENCE w08   sub/|dir|-|-|d280445480444169:000000000000000000190000000d06a6
+EVIDENCE w08   sub/z|file|1|594e519ae499312b29433b7dd8a97ff068defcba9755b6d5d00e84c524d67b06|d280445480444169:000000000000000000290000000d06b5
+EVIDENCE w08   x|file|9|a586f3ba100e5e2259b116d0ad39d7f391bca93802e1a94353a7df9bf5d693a0|d280445480444169:000000000000000000160000000d06d2
+EVIDENCE w08   y|file|1|a1fce4363854ff888cff4b8e7875d600c2682390412a8cf79b37d0b11148b0fa|d280445480444169:0000000000000000001d0000000d06ff
+CHECK w08 PASS child added to the original: changed item kept in the original
+EVIDENCE w08 child appended to: kept Ok(1); NTFS ChangeTime of x before/after change Some(134407669934003148)/Some(134407669934031038)
+EVIDENCE w08   /|dir|-|-|d280445480444169:0000000000000000001e0000000d03d1
+EVIDENCE w08   x|file|16|2a06631a1a5462ca63175e0274758d1ee094c0c9afc7e046947da29f3831492a|d280445480444169:0000000000000000002a0000000d0416
+EVIDENCE w08   /|dir|-|-|d280445480444169:000000000000000000220000000d0760
+EVIDENCE w08   sub/|dir|-|-|d280445480444169:000000000000000000140000000d0763
+EVIDENCE w08   sub/z|file|1|594e519ae499312b29433b7dd8a97ff068defcba9755b6d5d00e84c524d67b06|d280445480444169:000000000000000000200000000d076c
+EVIDENCE w08   x|file|9|a586f3ba100e5e2259b116d0ad39d7f391bca93802e1a94353a7df9bf5d693a0|d280445480444169:000000000000000000110000000d077b
+EVIDENCE w08   y|file|1|a1fce4363854ff888cff4b8e7875d600c2682390412a8cf79b37d0b11148b0fa|d280445480444169:000000000000000000110000000d0791
+CHECK w08 PASS child appended to: changed item kept in the original
+EVIDENCE w08 same-size edit, modified time put back: kept Ok(0); NTFS ChangeTime of x before/after change Some(134407669934031038)/Some(134407669934077388)
+EVIDENCE w08   /|dir|-|-|d280445480444169:000000000000000000140000000d1960
+EVIDENCE w08   sub/|dir|-|-|d280445480444169:0000000000000000001a0000000d1961
+EVIDENCE w08   sub/z|file|1|594e519ae499312b29433b7dd8a97ff068defcba9755b6d5d00e84c524d67b06|d280445480444169:000000000000000000130000000d1964
+EVIDENCE w08   x|file|9|a586f3ba100e5e2259b116d0ad39d7f391bca93802e1a94353a7df9bf5d693a0|d280445480444169:000000000000000000120000000d1965
+EVIDENCE w08   y|file|1|a1fce4363854ff888cff4b8e7875d600c2682390412a8cf79b37d0b11148b0fa|d280445480444169:000000000000000000110000000d1968
+CHECK w08 FAIL same-size edit, modified time put back: changed item kept in the original
+System.Management.Automation.RemoteException
+thread 'transfer::win_probes::w08_cross_drive_removal_keeps_changes' (13008) panicked at src\win_probes.rs:103:9:
+w08: failed checks: [
+    "same-size edit, modified time put back: changed item kept in the original",
+]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+test transfer::win_probes::w09_undo_refuses_without_identity ... CHECK w09 PASS ident() is None on Windows
+EVIDENCE w09 copy steps [Created("C:\\Users\\rsean\\filescape-scratch\\t0002-20261203T092624Z\\probes\\w09\\dst\\a.txt", None)]
+EVIDENCE w09 undo copy: errors ["Filescape couldn't tell whether C:\\Users\\rsean\\filescape-scratch\\t0002-20261203T092624Z\\probes\\w09\\dst\\a.txt is still the item it put there (it can't tell items apart on this system yet), so it was left where it is. Undo it yourself if it is."] left [Created("C:\\Users\\rsean\\filescape-scratch\\t0002-20261203T092624Z\\probes\\w09\\dst\\a.txt", None)]
+CHECK w09 PASS Undo of a copy refused with a reason
+CHECK w09 PASS copy kept, step kept on Undo
+CHECK w09 PASS nothing went to the bin
+EVIDENCE w09 move steps [Moved { from: "C:\\Users\\rsean\\filescape-scratch\\t0002-20261203T092624Z\\probes\\w09\\src/a.txt", to: "C:\\Users\\rsean\\filescape-scratch\\t0002-20261203T092624Z\\probes\\w09\\dst2\\a.txt", id: None }] errors []
+EVIDENCE w09 undo move: errors ["Filescape couldn't tell whether C:\\Users\\rsean\\filescape-scratch\\t0002-20261203T092624Z\\probes\\w09\\dst2\\a.txt is still the item it put there (it can't tell items apart on this system yet), so it was left where it is. Undo it yourself if it is."] left [Moved { from: "C:\\Users\\rsean\\filescape-scratch\\t0002-20261203T092624Z\\probes\\w09\\src/a.txt", to: "C:\\Users\\rsean\\filescape-scratch\\t0002-20261203T092624Z\\probes\\w09\\dst2\\a.txt", id: None }]
+CHECK w09 PASS Undo of a move refused, item stays at its new place, step kept
+EVIDENCE w09 replace steps [Trashed { original: "C:\\Users\\rsean\\filescape-scratch\\t0002-20261203T092624Z\\probes\\w09\\r\\one.txt", receipt: Some(Receipt { in_bin: "C:\\Users\\rsean\\filescape-scratch\\t0002-20261203T092624Z\\probes\\w09\\test-bin\\one.txt", info: None, id: None }) }, Created("C:\\Users\\rsean\\filescape-scratch\\t0002-20261203T092624Z\\probes\\w09\\r\\one.txt", None)] errors []
+CHECK w09 PASS Trashed receipt has no identity on Windows
+EVIDENCE w09 undo replace: errors ["Filescape couldn't tell whether C:\\Users\\rsean\\filescape-scratch\\t0002-20261203T092624Z\\probes\\w09\\r\\one.txt is still the item it put there (it can't tell items apart on this system yet), so it was left where it is. Undo it yourself if it is.", "Filescape couldn't tell whether the item in the Recycle Bin is still one.txt (it may have been replaced), so it was left there. Put it back from the Recycle Bin yourself."] left [Trashed { original: "C:\\Users\\rsean\\filescape-scratch\\t0002-20261203T092624Z\\probes\\w09\\r\\one.txt", receipt: Some(Receipt { in_bin: "C:\\Users\\rsean\\filescape-scratch\\t0002-20261203T092624Z\\probes\\w09\\test-bin\\one.txt", info: None, id: None }) }, Created("C:\\Users\\rsean\\filescape-scratch\\t0002-20261203T092624Z\\probes\\w09\\r\\one.txt", None)]
+CHECK w09 PASS Undo of Replace refuses both the copy and the restore, keeps both steps
+ok
+test transfer::win_probes::w10_p019_ntfs_identity ... EVIDENCE w10 created f.txt id d280445480444169:000000000000000000180000000d1972
+CHECK w10 PASS rename keeps the id
+CHECK w10 PASS same-volume move keeps the id
+CHECK w10 PASS rewrite in place keeps the id (identity is not a version)
+CHECK w10 PASS a copy has a different id
+CHECK w10 PASS a replacement at the same name has a different id
+CHECK w10 PASS folders have ids that survive rename
+CHECK w10 PASS a junction (opened without following) has its own id
+EVIDENCE w10 volume serial d280445480444169; 128-bit ids, upper 64 bits zero on NTFS: true
+CHECK w10 PASS NTFS id fits the 64-bit Ident shape (volume serial, file index)
+ok
+test transfer::win_probes::w11_f042_link_save_over_existing ... EVIDENCE w11 made C:\Users\rsean\filescape-scratch\t0002-20261203T092624Z\probes\w11\links\report.txt - Shortcut.lnk and C:\Users\rsean\filescape-scratch\t0002-20261203T092624Z\probes\w11\links\report.txt - Shortcut (2).lnk
+CHECK w11 PASS first link name
+CHECK w11 PASS second link takes the next free name
+CHECK w11 PASS a .lnk was written (starts with the shell link header)
+EVIDENCE w11 write_link over an existing file: Err(Custom { kind: AlreadyExists, error: Error { code: HRESULT(0x80070050), message: "The file exists." } }); sha/id before ("e29e62224147efda4adfc604e8845bd95823e56ac0a399c5241a739ba087fb0e", "d280445480444169:0000000000000000000d0000000d198e") after ("e29e62224147efda4adfc604e8845bd95823e56ac0a399c5241a739ba087fb0e", "d280445480444169:0000000000000000000d0000000d198e")
+CHECK w11 PASS F-042: the unrelated file at the chosen name is left as it was
+CHECK w11 PASS source of the link untouched
+ok
+test transfer::win_probes::w12_locked_files ... EVIDENCE w12 move locked: errors ["Couldn't move locked.txt: The process cannot access the file because it is being used by another process. (os error 32)"]
+CHECK w12 PASS move of a locked file fails plainly
+EVIDENCE w12 move folder holding locked file: errors ["Couldn't move src: you don't have permission"] made []
+EVIDENCE w12 copy locked: errors ["Couldn't copy locked.txt: The process cannot access the file because it is being used by another process. (os error 32)"]
+CHECK w12 PASS copy of a locked file fails and leaves nothing of its own
+EVIDENCE w12 delete locked: Err(Custom { kind: Uncategorized, error: "C:\\Users\\rsean\\filescape-scratch\\t0002-20261203T092624Z\\probes\\w12\\src/locked.txt: The process cannot access the file because it is being used by another process." })
+CHECK w12 PASS delete of a locked file fails, file still there
+EVIDENCE w12 source after (wherever it is now)
+EVIDENCE w12   /|dir|-|-|d280445480444169:000000000000000000e60000000d1996
+EVIDENCE w12   free.txt|file|9|36c99e91b7e56e5b1a18749a586ac36dd977468722cf7b2e2c7d34933591b461|d280445480444169:0000000000000000000d0000000d1999
+EVIDENCE w12   locked.txt|file|11|5a4bf3a07e0b9244d0313f36874a37d2dc6978a975d89249a211f6697c30f4c5|d280445480444169:0000000000000000000d0000000d1998
+CHECK w12 PASS no byte or file lost (manifest equal, wherever the folder is)
+EVIDENCE w12 removal phase with a locked child: Err(Custom { kind: Uncategorized, error: "C:\\Users\\rsean\\filescape-scratch\\t0002-20261203T092624Z\\probes\\w12\\x/from\\b: The process cannot access the file because it is being used by another process." })
+CHECK w12 PASS removal phase reports the locked child and keeps it
+ok
+test transfer::win_probes::w13_long_unicode_paths ... EVIDENCE w13 path length 519 UTF-16 units
+CHECK w13 PASS path longer than MAX_PATH
+CHECK w13 PASS copy of the long tree ([])
+CHECK w13 PASS rename deep file (Ok(()))
+CHECK w13 PASS move of the long tree ([])
+CHECK w13 PASS delete of the long tree (Ok(()))
+ok
+test transfer::win_probes::w14_junctions ... EVIDENCE w14 delete folder holding a junction: Ok(())
+CHECK w14 PASS target of the junction kept (manifest)
+CHECK w14 PASS delete of folder with junction succeeds
+EVIDENCE w14 delete junction itself: Ok(())
+CHECK w14 PASS delete of a junction removes only the link
+EVIDENCE w14 copy folder with junction: errors ["Couldn't copy folder2: C:\\Users\\rsean\\filescape-scratch\\t0002-20261203T092624Z\\probes\\w14\\folder2\\jn is a link or special file; not copied"]; dst ["/|dir|-|-|d280445480444169:000000000000000000100000000d19c4"]
+CHECK w14 PASS copy never copies through the junction into the target's contents
+CHECK w14 PASS source folder and target unchanged
+ok
+test transfer::win_probes::w15_case_insensitive_and_exclusive ... EVIDENCE w15 asked 1; errors []; names ["report 2.TXT", "REPORT.txt"]
+CHECK w15 PASS a name differing only in case is a clash
+CHECK w15 PASS Keep Both never overwrites the existing file
+CHECK w15 PASS new file gets a free name (C:\Users\rsean\filescape-scratch\t0002-20261203T092624Z\probes\w15\dst\report 3.txt)
+CHECK w15 PASS new folder gets a free name (C:\Users\rsean\filescape-scratch\t0002-20261203T092624Z\probes\w15\dst\New folder 2)
+ok
+test transfer::win_probes::w16_case_sensitive_directory ... EVIDENCE w16 setCaseSensitiveInfo: Case sensitive attribute on directory C:\Users\rsean\filescape-scratch\t0002-20261203T092624Z\probes\w16 is enabled.
+CHECK w16 PASS case-sensitive folder enabled
+CHECK w16 PASS two files differing only in case coexist
+EVIDENCE w16 rename readme.txt -> README.txt (distinct file): Err("There's already something called README.txt here.")
+CHECK w16 PASS case-only rename onto a distinct file refused, both kept
+EVIDENCE w16 rename data -> DATA (DATA is a junction to data): Err("There's already something called DATA here.")
+EVIDENCE w16   /|dir|-|-|d280445480444169:0000000000000000000e0000000d19d7
+EVIDENCE w16   DATA|link|C:\Users\rsean\filescape-scratch\t0002-20261203T092624Z\probes\w16\data|d280445480444169:0000000000000000000e0000000d19de
+EVIDENCE w16   README.txt|file|5|9cba1c6593a62cf5e44b2d18a7331e5c20f715ca6f0fa66201ccb31392115e98|d280445480444169:0000000000000000000f0000000d19da
+EVIDENCE w16   data/|dir|-|-|d280445480444169:000000000000000000110000000d19db
+EVIDENCE w16   data/keep.txt|file|4|6ca7ea2feefc88ecb5ed6356ed963f47dc9137f82526fdd25d618ea626d0803f|d280445480444169:000000000000000000100000000d19dd
+EVIDENCE w16   readme.txt|file|5|8c6fb1e9e37a1aea1d308c785192e1a17d71cef08c7f50a68d2e0ab292b2e7f4|d280445480444169:0000000000000000000f0000000d19d9
+CHECK w16 PASS case-only rename onto a junction to itself refused, folder and junction kept
+EVIDENCE w16 rename DATA (junction) -> data (real folder): Err("There's already something called data here.")
+EVIDENCE w16   /|dir|-|-|d280445480444169:0000000000000000000e0000000d19d7
+EVIDENCE w16   DATA|link|C:\Users\rsean\filescape-scratch\t0002-20261203T092624Z\probes\w16\data|d280445480444169:0000000000000000000e0000000d19de
+EVIDENCE w16   README.txt|file|5|9cba1c6593a62cf5e44b2d18a7331e5c20f715ca6f0fa66201ccb31392115e98|d280445480444169:0000000000000000000f0000000d19da
+EVIDENCE w16   data/|dir|-|-|d280445480444169:000000000000000000110000000d19db
+EVIDENCE w16   data/keep.txt|file|4|6ca7ea2feefc88ecb5ed6356ed963f47dc9137f82526fdd25d618ea626d0803f|d280445480444169:000000000000000000100000000d19dd
+EVIDENCE w16   readme.txt|file|5|8c6fb1e9e37a1aea1d308c785192e1a17d71cef08c7f50a68d2e0ab292b2e7f4|d280445480444169:0000000000000000000f0000000d19d9
+CHECK w16 PASS renaming the junction onto the real folder refused, data kept
+EVIDENCE w16 move box/sub/Box onto Box with Replace: errors [] steps [Trashed { original: "C:\\Users\\rsean\\filescape-scratch\\t0002-20261203T092624Z\\probes\\w16\\Box", receipt: Some(Receipt { in_bin: "C:\\Users\\rsean\\filescape-scratch\\t0002-20261203T092624Z\\probes\\w16\\test-bin\\Box", info: None, id: None }) }, Moved { from: "C:\\Users\\rsean\\filescape-scratch\\t0002-20261203T092624Z\\probes\\w16\\box/sub/Box", to: "C:\\Users\\rsean\\filescape-scratch\\t0002-20261203T092624Z\\probes\\w16\\Box", id: None }]
+CHECK w16 PASS distinct folder differing in case is not mistaken for the source's container (Replace allowed, source moved, other bin'd)
+CHECK w16 PASS replaced folder recoverable from the test bin
+ok
+test transfer::win_probes::w17_ident_third_field_on_windows ... EVIDENCE w17 NTFS creation time (std created()): Some(SystemTime { intervals: 134407669938197514 }); born(): 0; ident(): None
+CHECK w17 PASS ident() still None on Windows (Q-009 refusal unchanged)
+CHECK w17 PASS born() is 0 off Linux (third field unused on Windows)
+CHECK w17 PASS NTFS does have a creation time available
+ok
+
+failures:
+
+failures:
+    transfer::win_probes::w08_cross_drive_removal_keeps_changes
+
+test result: FAILED. 17 passed; 1 failed; 0 ignored; 0 measured; 724 filtered out; finished in 1.63s
+
+# exit 101 finished=2026-12-03T10:23:13.8846974Z

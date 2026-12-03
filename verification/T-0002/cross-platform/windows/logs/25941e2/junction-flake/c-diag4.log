@@ -1,0 +1,8 @@
+﻿# commit 25941e2ae4ea84e3d8c1d076c2cbcc86c22d5521 dirty=2 exe_sha256=60a53d52204744af2fb4e984b3283abbb58f8c34d7c8825a5f0bf0dcccf701a7 exe=C:\Users\rsean\filescape-t0002-bins\filescape-tests-diag.exe args=deleting_a_junction TEMP=C:\Users\rsean\filescape-scratch\t0002-20261203T092624Z\run-c-diag4\tmp started=2026-12-03T10:19:24.6147204Z
+
+running 1 test
+test actions::tests::deleting_a_junction_removes_only_the_link ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 723 filtered out; finished in 0.28s
+
+# exit 0 finished=2026-12-03T10:19:25.0908966Z
