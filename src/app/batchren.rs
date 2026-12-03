@@ -667,7 +667,7 @@ mod tests {
             assert!(u.errors.iter().all(|e| e.contains("couldn't tell")), "{u:?}");
             assert_eq!(u.left, steps);
             assert_eq!(std::fs::read_to_string(d.join("a")).unwrap(), "B");
-            // A clash part-way is reported with where the first item was left (F-037).
+            // A clash part-way can't roll back either: it says where the first item was left.
             let (r, left, _) = apply(vec![(d.join("a"), "c".into()), (d.join("missing"), "d".into())]);
             let err = r.unwrap_err();
             let tmp0 = format!(".dirmap-rename-{}-0", std::process::id());
