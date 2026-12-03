@@ -886,7 +886,12 @@ mod tests {
         fs::create_dir_all(d.join("folder")).unwrap();
         fs::write(d.join("folder").join("own.txt"), b"own").unwrap();
         let junction = |link: &Path| {
-            let st = Command::new("cmd").arg("/c").arg("mklink").arg("/J").arg(link).arg(d.join("target")).output().unwrap();
+            // No console window for cmd: the test binary has none of its own (GUI subsystem),
+            // and cmd given a new console was sometimes ended with 0xC000013A (console closed)
+            // after making the junction, which failed the test half the time.
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let st = Command::new("cmd").arg("/c").arg("mklink").arg("/J").arg(link).arg(d.join("target")).creation_flags(CREATE_NO_WINDOW).output().unwrap();
             assert!(st.status.success(), "mklink /J: {}", String::from_utf8_lossy(&st.stderr));
         };
         junction(&d.join("folder").join("jn"));
