@@ -1,0 +1,358 @@
+From c521203f120ff6561bda49453bce7bc84c678d10 Mon Sep 17 00:00:00 2001
+From: Richard Seanor <rseanor@gmail.com>
+Date: Thu, 3 Dec 2026 11:00:26 +0000
+Subject: [PATCH 1/2] T-0002 W-3: without a change time, a cross-drive Move
+ keeps an original that doesn't read as its copy
+
+Where the system gives no change time (Windows), an original edited to the same
+size with its modified time put back looked unchanged and was removed, losing
+the edit (Windows probe w08). Before removing such a file, compare it with its
+copy byte for byte; keep it (and its copy) when they differ or either can't be
+read. Unix keeps its change-time check unchanged; servers unchanged (Q-012).
+An edit between the comparison and the removal is still not caught.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/transfer.rs | 195 +++++++++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 193 insertions(+), 2 deletions(-)
+
+diff --git a/src/transfer.rs b/src/transfer.rs
+index 02f5013..ff69d9e 100644
+--- a/src/transfer.rs
++++ b/src/transfer.rs
+@@ -751,10 +751,32 @@ fn noted_of(md: &fs::Metadata) -> Noted {
+     };
+     #[cfg(not(unix))]
+     let changed = None;
++    #[cfg(test)]
++    let changed = changed.filter(|_| !no_change_time::on());
+     let link = md.file_type().is_symlink();
+     Noted { dir: md.is_dir() && !link, link, len: md.len(), modified: md.modified().ok(), changed, id: id_of(md) }
+ }
+ 
++/// Tests: behave as where the system gives no change time (Windows), on this thread (W-3).
++#[cfg(test)]
++pub(crate) mod no_change_time {
++    use std::cell::Cell;
++    thread_local!(static ON: Cell<bool> = const { Cell::new(false) });
++    pub fn on() -> bool {
++        ON.with(Cell::get)
++    }
++    pub struct Guard;
++    pub fn set() -> Guard {
++        ON.with(|c| c.set(true));
++        Guard
++    }
++    impl Drop for Guard {
++        fn drop(&mut self) {
++            ON.with(|c| c.set(false));
++        }
++    }
++}
++
+ /// What is at `p` now, here or on a server, links not followed. A server gives no identity or
+ /// change time, and its modified time only to the second (Q-012).
+ fn look(p: &Path) -> io::Result<Noted> {
+@@ -825,8 +847,9 @@ fn note(p: &Path, ctl: &Ctl) -> std::collections::HashMap<PathBuf, Noted> {
+ /// and size, at the same place under `to` (F-040). Anything else (added or changed since it was
+ /// noted, or whose copy went) is kept, with the folders holding it, which are removed only once
+ /// empty, never with what is in them. Returns how many items were kept. (Something could still
+-/// change in the moment between an item's look and its removal; a copy changed without its size
+-/// changing isn't noticed.)
++/// change in the moment between an item's look and its removal; where there is a change time, a
++/// copy changed without its size changing isn't noticed. Where there isn't (Windows), files are
++/// also compared byte for byte, W-3.)
+ ///
+ /// One file can have several names (hard links) in the original. Removing one of them changes
+ /// the file's change time, so after each removal the other names still to be looked at have
+@@ -845,6 +868,38 @@ fn remove_copied(from: &Path, to: &Path, mut noted: std::collections::HashMap<Pa
+     remove_noted(from, to, &mut noted, &names)
+ }
+ 
++/// Whether the files at `a` and `b` (on this computer) hold the same bytes. False if either
++/// can't be read to the end.
++fn same_bytes(a: &Path, b: &Path) -> bool {
++    let (Ok(fa), Ok(fb)) = (fs::File::open(a), fs::File::open(b)) else { return false };
++    let (mut fa, mut fb) = (io::BufReader::with_capacity(1 << 20, fa), io::BufReader::with_capacity(1 << 20, fb));
++    let (mut x, mut y) = (vec![0u8; 1 << 16], vec![0u8; 1 << 16]);
++    loop {
++        let Ok(n) = read_full(&mut fa, &mut x) else { return false };
++        let Ok(m) = read_full(&mut fb, &mut y) else { return false };
++        if n != m || x[..n] != y[..m] {
++            return false;
++        }
++        if n == 0 {
++            return true;
++        }
++    }
++}
++
++/// Read until `buf` is full or the end; how much was read.
++fn read_full(r: &mut impl Read, buf: &mut [u8]) -> io::Result<usize> {
++    let mut n = 0;
++    while n < buf.len() {
++        match r.read(&mut buf[n..]) {
++            Ok(0) => break,
++            Ok(k) => n += k,
++            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
++            Err(e) => return Err(e),
++        }
++    }
++    Ok(n)
++}
++
+ fn remove_noted(
+     from: &Path,
+     to: &Path,
+@@ -872,6 +927,14 @@ fn remove_noted(
+     if !same || !copied {
+         return Ok(1);
+     }
++    // W-3: where the system gives no change time (Windows), a file edited to the same size and
++    // put back to its old modified time looks unchanged, and its copy may hold the old bytes.
++    // There the original goes only if it reads the same as its copy, byte for byte; anything
++    // else (different, or either can't be read) keeps it. An edit in the moment between this
++    // read and the removal is not caught. Servers are left to their own checks (Q-012).
++    if !now.dir && !now.link && was.changed.is_none() && !remote::is_remote(from) && !remote::is_remote(to) && !same_bytes(from, to) {
++        return Ok(1);
++    }
+     if !now.dir {
+         remove_item(from)?;
+         // F-041: this removal moved the change time of the file's other names.
+@@ -1338,6 +1401,134 @@ pub(crate) mod tests {
+         d
+     }
+ 
++    /// W-3: `note` as where the system gives no change time (Windows). The caller holds
++    /// `no_change_time::set()` so later looks give none either.
++    fn noted_without_change_time(p: &Path) -> std::collections::HashMap<PathBuf, Noted> {
++        assert!(no_change_time::on());
++        let n = note(p, &Ctl::default());
++        assert!(n.values().all(|v| v.changed.is_none()));
++        n
++    }
++
++    /// Copy `from` (a folder of files and folders) to `to`, as a move across drives would.
++    fn w3_copy(from: &Path, to: &Path) {
++        fs::create_dir(to).unwrap();
++        for e in fs::read_dir(from).unwrap() {
++            let e = e.unwrap();
++            if e.file_type().unwrap().is_dir() {
++                w3_copy(&e.path(), &to.join(e.file_name()));
++            } else {
++                fs::copy(e.path(), to.join(e.file_name())).unwrap();
++            }
++        }
++    }
++
++    /// Write `bytes` (the same length as what is there) to `p` and put its modified time back.
++    fn edit_hidden(p: &Path, bytes: &[u8]) {
++        let was = fs::metadata(p).unwrap();
++        assert_eq!(was.len(), bytes.len() as u64);
++        fs::write(p, bytes).unwrap();
++        fs::File::options().write(true).open(p).unwrap().set_modified(was.modified().unwrap()).unwrap();
++        let now = fs::metadata(p).unwrap();
++        assert_eq!((now.len(), now.modified().unwrap()), (was.len(), was.modified().unwrap()));
++    }
++
++    #[test]
++    fn w3_an_edit_that_hides_from_size_and_time_keeps_the_original() {
++        // W-3 (Windows w08): with no change time, an original edited during the copy to the same
++        // size, its modified time put back, looked unchanged and was removed, losing the edit.
++        // Now it is compared with its copy byte for byte and kept, with the folders holding it;
++        // what is unchanged and in the copy still goes, and nothing beside the copy is touched.
++        let d = tmp("w3hidden");
++        let (from, to) = (d.join("from"), d.join("to"));
++        fs::create_dir_all(from.join("sub/deeper")).unwrap();
++        fs::write(from.join("a.txt"), b"alpha one").unwrap();
++        fs::write(from.join("sub/b.txt"), b"bravo two").unwrap();
++        fs::write(from.join("sub/deeper/c.txt"), b"charlie 3").unwrap();
++        fs::write(d.join("neighbour.txt"), b"not ours").unwrap();
++        let _w = no_change_time::set();
++        let noted = noted_without_change_time(&from);
++        w3_copy(&from, &to);
++        edit_hidden(&from.join("sub/deeper/c.txt"), b"CHARLIE 3");
++        assert_eq!(remove_copied(&from, &to, noted).unwrap(), 1);
++        assert_eq!(fs::read(from.join("sub/deeper/c.txt")).unwrap(), b"CHARLIE 3", "the edit survives");
++        assert!(!from.join("a.txt").exists() && !from.join("sub/b.txt").exists(), "what was unchanged and copied went");
++        assert_eq!(fs::read(to.join("sub/deeper/c.txt")).unwrap(), b"charlie 3", "the copy is kept too");
++        assert_eq!(fs::read(to.join("a.txt")).unwrap(), b"alpha one");
++        assert_eq!(fs::read(d.join("neighbour.txt")).unwrap(), b"not ours");
++        fs::remove_dir_all(&d).ok();
++    }
++
++    #[test]
++    fn w3_a_single_file_edit_that_hides_keeps_it() {
++        let d = tmp("w3single");
++        let (from, to) = (d.join("one.txt"), d.join("one copy.txt"));
++        fs::write(&from, b"version 1").unwrap();
++        let _w = no_change_time::set();
++        let noted = noted_without_change_time(&from);
++        fs::copy(&from, &to).unwrap();
++        edit_hidden(&from, b"version 2");
++        assert_eq!(remove_copied(&from, &to, noted).unwrap(), 1);
++        assert_eq!(fs::read(&from).unwrap(), b"version 2");
++        assert_eq!(fs::read(&to).unwrap(), b"version 1");
++        fs::remove_dir_all(&d).ok();
++    }
++
++    #[test]
++    fn w3_a_copy_altered_to_the_same_size_keeps_the_original() {
++        // Destination integrity: with no change time, a copy that no longer reads as the
++        // original doesn't count as its copy.
++        let d = tmp("w3copy");
++        let (from, to) = (d.join("from"), d.join("to"));
++        fs::create_dir(&from).unwrap();
++        fs::write(from.join("x.txt"), b"original").unwrap();
++        let _w = no_change_time::set();
++        let noted = noted_without_change_time(&from);
++        w3_copy(&from, &to);
++        edit_hidden(&to.join("x.txt"), b"ORIGINAL");
++        assert_eq!(remove_copied(&from, &to, noted).unwrap(), 1);
++        assert_eq!(fs::read(from.join("x.txt")).unwrap(), b"original");
++        fs::remove_dir_all(&d).ok();
++    }
++
++    #[test]
++    fn w3_an_undisturbed_move_still_removes_everything() {
++        // The control: with no change time, an original that reads as its copy goes, folders too,
++        // and so does an empty file.
++        let d = tmp("w3control");
++        let (from, to) = (d.join("from"), d.join("to"));
++        fs::create_dir_all(from.join("sub")).unwrap();
++        fs::write(from.join("a.txt"), b"alpha").unwrap();
++        fs::write(from.join("empty"), b"").unwrap();
++        let big: Vec<u8> = (0..300_000u32).map(|i| (i % 253) as u8).collect();
++        fs::write(from.join("sub/big.bin"), &big).unwrap();
++        let _w = no_change_time::set();
++        let noted = noted_without_change_time(&from);
++        w3_copy(&from, &to);
++        assert_eq!(remove_copied(&from, &to, noted).unwrap(), 0);
++        assert!(!from.exists());
++        assert_eq!(fs::read(to.join("sub/big.bin")).unwrap(), big);
++        fs::remove_dir_all(&d).ok();
++    }
++
++    #[test]
++    fn w3_same_bytes() {
++        let d = tmp("w3bytes");
++        let big: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
++        let mut other = big.clone();
++        *other.last_mut().unwrap() ^= 1;
++        for (n, b) in [("a", &big[..]), ("b", &big[..]), ("c", &other[..]), ("d", &big[..1000]), ("e", &b""[..]), ("f", &b""[..])] {
++            fs::write(d.join(n), b).unwrap();
++        }
++        assert!(same_bytes(&d.join("a"), &d.join("b")));
++        assert!(!same_bytes(&d.join("a"), &d.join("c")), "differs in the last byte");
++        assert!(!same_bytes(&d.join("a"), &d.join("d")), "a prefix");
++        assert!(!same_bytes(&d.join("d"), &d.join("a")));
++        assert!(same_bytes(&d.join("e"), &d.join("f")));
++        assert!(!same_bytes(&d.join("a"), &d.join("missing")), "unreadable counts as different");
++        fs::remove_dir_all(&d).ok();
++    }
++
+     #[test]
+     fn reasons_are_plain() {
+         assert_eq!(why(&io::Error::from(io::ErrorKind::PermissionDenied)), "you don't have permission");
+-- 
+2.54.0 (Apple Git-157)
+
+
+From 679850ffc9c17414cc3877e219b2197523ebf730 Mon Sep 17 00:00:00 2001
+From: Richard Seanor <rseanor@gmail.com>
+Date: Thu, 3 Dec 2026 11:00:26 +0000
+Subject: [PATCH 2/2] T-0002 W-4: decompress tests follow identity capability
+ and check the leftover location (test-only)
+
+Where the system gives no identity (Windows), a failed decompress keeps its
+partial output and says where; the test now requires that instead of absence,
+and asserts the location in the error. Adds a Unix replacement-during-failure
+case and an every-system pre-existing target control. No product change.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/fsys/archive.rs | 66 ++++++++++++++++++++++++++++++++++++++++++---
+ 1 file changed, 63 insertions(+), 3 deletions(-)
+
+diff --git a/src/fsys/archive.rs b/src/fsys/archive.rs
+index fac2ff6..e30e322 100644
+--- a/src/fsys/archive.rs
++++ b/src/fsys/archive.rs
+@@ -1248,11 +1248,71 @@ pub(crate) mod tests {
+         // Progress counts what was read of the compressed files (once each).
+         let read: u64 = [&gz, &xz, &bz, &zs].iter().map(|p| fs::metadata(p).unwrap().len()).sum();
+         assert_eq!(ctl.bytes_done.load(Ordering::Relaxed), read);
+-        // A broken file leaves nothing behind.
++        // A broken file leaves nothing behind where what it made can be told apart by identity
++        // (F-029). Where the system gives no identity (Windows, for now), the partial output
++        // can't be told from someone else's file at that name, so it is left and the error
++        // says where (W-4, F-030); it is never removed by name.
+         let bad = d.join("bad.txt.gz");
+         fs::write(&bad, b"not gzip at all").unwrap();
+-        assert!(decompress(&bad, &d.join("bad.txt"), &ctl).is_err());
+-        assert!(!d.join("bad.txt").exists());
++        let out = d.join("bad.txt");
++        let e = decompress(&bad, &out, &ctl).unwrap_err();
++        let identifies = Made::id(&fs::symlink_metadata(&bad).unwrap()).is_some();
++        if identifies {
++            assert!(!out.exists(), "{e}");
++            assert!(!e.to_string().contains("left at"), "{e}");
++        } else {
++            assert!(out.exists(), "unidentifiable output is kept: {e}");
++            let at = format!("left at {}: 1 item", out.display());
++            assert!(e.to_string().contains(&at), "says what was left where: {e}");
++        }
++        fs::remove_dir_all(&d).ok();
++    }
++
++    // Unix only: Windows can't name a new file where one still open for writing was removed.
++    #[cfg(unix)]
++    #[test]
++    fn w4_a_failed_decompress_never_removes_a_replacement() {
++        // W-4: the file a failed unpack made was replaced (by someone else) before the failure.
++        // The replacement is never removed, and the error says where it was left.
++        struct Swap<'a> {
++            at: &'a Path,
++            n: usize,
++        }
++        impl Read for Swap<'_> {
++            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
++                self.n += 1;
++                if self.n == 1 {
++                    buf[..4].copy_from_slice(b"part");
++                    return Ok(4);
++                }
++                fs::remove_file(self.at)?;
++                fs::write(self.at, b"someone else's").unwrap();
++                Err(io::Error::new(io::ErrorKind::InvalidData, "corrupt"))
++            }
++        }
++        let d = tmp("w4swap");
++        let at = d.join("out.bin");
++        let ctl = Ctl::default();
++        let mut made = Made::default();
++        let e = write_file_with(&mut Swap { at: &at, n: 0 }, &at, &at, 0, &ctl, &ctl, &mut made).map_err(|e| made.undo(e, &at)).unwrap_err();
++        assert_eq!(e.kind(), io::ErrorKind::InvalidData);
++        assert_eq!(fs::read(&at).unwrap(), b"someone else's");
++        assert!(e.to_string().contains(&format!("left at {}: 1 item", at.display())), "{e}");
++        fs::remove_dir_all(&d).ok();
++    }
++
++    #[test]
++    fn w4_a_decompress_never_writes_over_what_is_there() {
++        // W-4 control, every system: a file already at the name is refused before anything is
++        // written, and kept as it was.
++        let d = tmp("w4there");
++        let at = d.join("out.bin");
++        fs::write(&at, b"someone else's").unwrap();
++        let ctl = Ctl::default();
++        let gz = d.join("log.txt.gz");
++        gz_of(&gz, b"a log line\n");
++        assert_eq!(decompress(&gz, &at, &ctl).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
++        assert_eq!(fs::read(&at).unwrap(), b"someone else's");
+         fs::remove_dir_all(&d).ok();
+     }
+ 
+-- 
+2.54.0 (Apple Git-157)
+
