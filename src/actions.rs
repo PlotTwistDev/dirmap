@@ -858,6 +858,31 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
     }
 
+    /// Windows junctions (T-0002 Windows): deleting one removes the link only, never what it
+    /// points to, and a folder holding one can be deleted. std reports a junction as neither a
+    /// folder nor a file, so it went to remove_file, which Windows refuses for a directory link.
+    #[cfg(windows)]
+    #[test]
+    fn deleting_a_junction_removes_only_the_link() {
+        let d = tmp("junction");
+        fs::create_dir_all(d.join("target")).unwrap();
+        fs::write(d.join("target").join("keep.txt"), b"keep me").unwrap();
+        fs::create_dir_all(d.join("folder")).unwrap();
+        fs::write(d.join("folder").join("own.txt"), b"own").unwrap();
+        let junction = |link: &Path| {
+            let st = Command::new("cmd").arg("/c").arg("mklink").arg("/J").arg(link).arg(d.join("target")).output().unwrap();
+            assert!(st.status.success(), "mklink /J: {}", String::from_utf8_lossy(&st.stderr));
+        };
+        junction(&d.join("folder").join("jn"));
+        junction(&d.join("jn2"));
+        delete(&d.join("jn2")).unwrap();
+        assert!(fs::symlink_metadata(d.join("jn2")).is_err());
+        delete(&d.join("folder")).unwrap();
+        assert!(fs::symlink_metadata(d.join("folder")).is_err());
+        assert_eq!(fs::read(d.join("target").join("keep.txt")).unwrap(), b"keep me");
+        delete(&d).unwrap();
+    }
+
     #[test]
     fn hash() {
         let d = tmp("hash");
