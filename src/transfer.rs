@@ -184,7 +184,8 @@ fn still(p: &Path, id: Option<Ident>) -> Option<Ident> {
 }
 
 /// Whether items at `p` can be told apart by identity: on this computer, on Unix. Elsewhere
-/// (servers, Windows) Undo goes by name and time as before; that is a stated limit (F-015).
+/// (servers, Windows) they can't yet, and Undo refuses to bin, delete or move back what is
+/// there, rather than go by name and time (Q-009, Rich 2026-12-03).
 fn identifiable(p: &Path) -> bool {
     cfg!(unix) && !remote::is_remote(p)
 }
@@ -219,14 +220,18 @@ impl Step {
     }
 }
 
-/// Undo takes away or moves back only the item its step made or moved (F-015). Where items can
-/// be told apart, an item whose identity wasn't recorded, or that isn't the one there now, is
-/// left where it is. (Something could still replace it between this check and the move.)
+/// Undo takes away or moves back only the item its step made or moved (F-015). An item whose
+/// identity wasn't recorded, that isn't the one there now, or that is where items can't be told
+/// apart (servers, Windows: Q-009) is left where it is, and the step stays. (Something could
+/// still replace it between this check and the move.)
 fn ours(p: &Path, id: Option<Ident>) -> Result<(), String> {
-    if !identifiable(p) {
-        return Ok(());
-    }
     let shown = crate::fsys::PathShow::shown(p);
+    if !identifiable(p) {
+        let place = if remote::is_remote(p) { "on a server" } else { "on this system" };
+        return Err(format!(
+            "Filescape couldn't tell whether {shown} is still the item it put there (it can't tell items apart {place} yet), so it was left where it is. Undo it yourself if it is."
+        ));
+    }
     match id {
         Some(id) if ident(p) == Some(id) => Ok(()),
         Some(_) => Err(format!("{shown} has been replaced by another item since, so that item was left where it is.")),
@@ -1521,8 +1526,8 @@ pub(crate) mod tests {
         fs::rename(&s, p).unwrap();
     }
 
-    // Identity checks are Unix-only (`identifiable`); Windows and servers go by name and
-    // time, a stated limit (F-015, F-034, Q-009).
+    // Identity checks are Unix-only (`identifiable`); on Windows and servers Undo refuses
+    // instead (F-015, F-034, Q-009).
     #[cfg(unix)]
     #[test]
     fn undo_never_bins_what_replaced_a_copy() {
@@ -1550,8 +1555,8 @@ pub(crate) mod tests {
         fs::remove_dir_all(&d).ok();
     }
 
-    // Identity checks are Unix-only (`identifiable`); Windows and servers go by name and
-    // time, a stated limit (F-015, F-034, Q-009).
+    // Identity checks are Unix-only (`identifiable`); on Windows and servers Undo refuses
+    // instead (F-015, F-034, Q-009).
     #[cfg(unix)]
     #[test]
     fn undo_never_moves_back_what_replaced_a_moved_item() {
@@ -1592,6 +1597,18 @@ pub(crate) mod tests {
         assert_eq!(listed(&d), ["bin", "made", "moved"]);
         assert!(listed(&d.join("bin")).is_empty());
         fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn undo_refuses_where_items_cannot_be_told_apart() {
+        // Q-009 (Rich, 2026-12-03): on a server no identity is recorded, so Undo never deletes or
+        // moves back what is at the name; it says why. No server is contacted by this check.
+        let p = Path::new("sftp://example.invalid/home/me/copy.txt");
+        assert!(remote::is_remote(p) && !identifiable(p));
+        for id in [None, Some(Ident(1, 2))] {
+            let e = ours(p, id).unwrap_err();
+            assert!(e.contains("couldn't tell") && e.contains("on a server"), "{e}");
+        }
     }
 
     /// F-035: an item sent to the bin, the receipt Undo will use, and the one-step history.
