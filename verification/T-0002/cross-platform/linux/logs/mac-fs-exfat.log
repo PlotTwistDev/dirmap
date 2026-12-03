@@ -1,0 +1,724 @@
+commit=5c8b85709894d2c4597f3410ebc57c0d4898474b dirty=0 bin_sha256=d3cf72eb0cbd3ecb800e2d559867df01c88962b82d34b2ef0fdd24a1a6022ec2 scratch=/home/user/scratch-run/mac-fs-exfat-20261203T125627Z-4443 user=vtest args=transfer:: actions:: fsys:: app::batchren:: undo tmpdir=/home/user/scratch-fs/exfat/vt
+
+running 151 tests
+test actions::bin::bin_notes ... ok
+test actions::tests::copy_rename_new_folder ... ok
+test actions::tests::delete_and_empty ... ok
+test actions::tests::delete_counts_progress_and_stops ... ok
+test actions::tests::delete_counts_what_is_already_gone_as_deleted ... ok
+test actions::tests::delete_errors_name_the_item_without_the_os_error_number ... ok
+test actions::tests::empty_folders ... ok
+test actions::tests::hash ... ok
+test actions::tests::moving ... ok
+test actions::tests::new_files_never_replace ... ok
+test actions::tests::rename_never_replaces_a_file_differing_only_in_case ... FAILED
+test actions::tests::rename_never_replaces_a_symlink_differing_only_in_case ... ok
+test app::batchren::tests::a_failed_first_rename_rollback_is_reported_too ... ok
+test app::batchren::tests::a_failed_rollback_reports_where_things_are_and_keeps_them_for_undo ... ok
+test app::batchren::tests::find_replace_case_and_numbers ... ok
+test app::batchren::tests::names_swap_and_undo ... ok
+test app::batchren::tests::problems_are_marked ... ok
+test app::batchren::tests::regex_groups_and_literal_dollars ... ok
+test app::batchren::tests::unsupported_drive_refuses_and_changes_nothing ... ok
+test app::menus::tests::a_failed_undo_stays_on_undo ... ok
+test fsys::archive::tests::a_denied_look_is_left_not_gone ... FAILED
+test fsys::archive::tests::a_failed_extract_removes_only_its_own ... ok
+test fsys::archive::tests::a_failed_unpack_leaves_nothing ... ok
+test fsys::archive::tests::a_stopped_extract_leaves_nothing ... ok
+test fsys::archive::tests::an_unknown_identity_never_removes_or_replaces ... ok
+test fsys::archive::tests::compressed_files_unpack ... ok
+test fsys::archive::tests::extract_never_writes_over_what_appears_meanwhile ... FAILED
+test fsys::archive::tests::extract_to_a_taken_name_leaves_what_is_there ... FAILED
+test fsys::archive::tests::extract_works_and_leaves_nothing_else ... ok
+test fsys::archive::tests::names_and_paths ... ok
+test fsys::archive::tests::new_names ... ok
+test fsys::archive::tests::rar_through_the_system ... ok
+test fsys::archive::tests::reading_rar_tools ... ok
+test fsys::archive::tests::tar_zst_lists_and_extracts ... ok
+test fsys::archive::tests::w4_a_decompress_never_writes_over_what_is_there ... ok
+test fsys::archive::tests::w4_a_failed_decompress_never_removes_a_replacement ... ok
+test fsys::archive::tests::zip_and_tar_list_and_extract ... ok
+test fsys::history::tests::back_and_forward ... ok
+test fsys::history::tests::history_is_bounded ... ok
+test fsys::history::tests::up_ends_at_computer ... ok
+test fsys::listing::tests::a_file_is_not_a_folder ... ok
+test fsys::listing::tests::dropping_cancels_quietly ... ok
+test fsys::listing::tests::links_to_folders_open_like_folders ... FAILED
+test fsys::listing::tests::lists_files_and_folders_with_details ... ok
+test fsys::listing::tests::many_entries_arrive_in_batches ... ok
+test fsys::listing::tests::missing_folder_reports_an_error ... ok
+test fsys::marks::tests::marks_follow_moves_and_save ... ok
+test fsys::places::tests::standard_places_start_with_home ... ok
+test fsys::places::tests::user_dirs_parse ... ok
+test fsys::remote::dav::tests::reads_a_folder_listing ... ok
+test fsys::remote::edit::tests::a_save_is_sent_unasked_only_over_the_server_file_last_seen ... ok
+test fsys::remote::edit::tests::a_separate_edit_copy_goes_in_a_folder_of_its_own ... ok
+test fsys::remote::edit::tests::an_edit_copy_from_before_is_never_replaced_unasked ... ok
+test fsys::remote::live::live_servers ... ignored
+test fsys::remote::live_big::live_big_listing ... ignored
+test fsys::remote::live_edit::live_edit_sends_saves ... ignored
+test fsys::remote::live_flaky::live_retry_and_resume ... ignored
+test fsys::remote::live_keys::live_key_sign_in ... ignored
+test fsys::remote::part_ownership::a_destination_made_while_downloading_is_left_alone ... ok
+test fsys::remote::part_ownership::a_drive_without_exclusive_rename_gets_a_new_file_never_a_replacement ... ok
+test fsys::remote::part_ownership::a_failed_folder_download_removes_only_what_it_made ... ok
+test fsys::remote::part_ownership::a_folder_swapped_just_after_it_is_made_is_never_taken_for_the_downloads_own ... ok
+test fsys::remote::part_ownership::a_folder_that_cannot_be_shown_to_be_the_downloads_own_is_kept_and_reported ... ok
+test fsys::remote::part_ownership::a_move_to_a_drive_without_exclusive_rename_keeps_its_source_if_its_copy_is_replaced ... ok
+test fsys::remote::part_ownership::a_part_left_by_a_failed_download_is_continued_by_the_next ... FAILED
+test fsys::remote::part_ownership::a_part_of_another_server_file_is_refused_and_kept ... FAILED
+test fsys::remote::part_ownership::a_part_swapped_at_publication_is_not_left_in_place ... ok
+test fsys::remote::part_ownership::a_part_swapped_while_downloading_is_not_published ... FAILED
+test fsys::remote::part_ownership::a_part_that_is_a_hard_link_is_refused_and_the_other_name_kept ... FAILED
+test fsys::remote::part_ownership::a_part_that_is_a_symlink_is_refused_and_its_target_kept ... FAILED
+test fsys::remote::part_ownership::a_regular_file_swapped_in_before_a_retry_is_left_alone ... ok
+test fsys::remote::part_ownership::a_server_copy_never_removes_what_appeared_at_its_destination ... ok
+test fsys::remote::part_ownership::a_server_to_server_copy_removes_only_its_own_temporary_file ... ok
+test fsys::remote::part_ownership::a_stranger_published_by_mistake_is_reported_where_it_is_even_when_its_old_name_is_taken ... ok
+test fsys::remote::part_ownership::an_unrelated_regular_part_is_refused_and_kept ... ok
+test fsys::remote::part_ownership::folders_with_long_names_download ... ok
+test fsys::remote::part_ownership::own_parts_still_download_and_continue ... ok
+test fsys::remote::tests::listing_cache_drops_only_touched_folders ... ok
+test fsys::remote::tests::log_never_holds_passwords ... ok
+test fsys::remote::tests::passwords_in_addresses_are_taken_out ... ok
+test fsys::remote::tests::paths_round_trip ... ok
+test fsys::remote::tests::unsafe_names_are_refused ... ok
+test fsys::remote::upload_ownership::a_failed_folder_upload_removes_only_what_it_made ... ok
+test fsys::remote::upload_ownership::a_failed_upload_keeps_a_copied_file_replaced_with_one_of_the_same_size_and_time ... ok
+test fsys::remote::upload_ownership::a_failed_upload_leaves_a_folder_that_appears_at_its_name ... ok
+test fsys::remote::upload_ownership::a_failed_upload_removes_its_own_part ... ok
+test fsys::remote::upload_ownership::a_move_never_replaces_a_file_that_appears_at_its_name_while_it_uploads ... ok
+test fsys::remote::upload_ownership::a_move_with_a_server_removes_from_its_original_only_what_was_copied_unchanged ... ok
+test fsys::remote::upload_ownership::a_retry_after_a_failure_before_writing_never_continues_a_stale_part ... ok
+test fsys::remote::upload_ownership::a_retry_continues_the_part_it_wrote ... ok
+test fsys::remote::upload_ownership::an_upload_never_continues_a_part_it_did_not_write ... ok
+test fsys::remote::upload_ownership::uploads_to_free_names_still_complete ... ok
+test fsys::watch::tests::notices_a_new_file ... ok
+test transfer::bin_tests::copy_undo_and_redo_go_through_the_trash ... ok
+test transfer::bin_tests::replace_then_undo_restores_from_the_trash ... ok
+test transfer::changed_tests::undo_leaves_changed_copies ... ok
+test transfer::link_tests::links_are_named_as_the_system_does ... ok
+test transfer::link_tests::makes_a_link_beside_or_elsewhere ... FAILED
+test transfer::tests::a_copy_leaves_what_appeared_at_its_target_alone ... ok
+test transfer::tests::a_copy_out_of_an_archive_never_removes_what_was_there ... FAILED
+test transfer::tests::a_drive_that_cant_rename_exclusively_is_refused_not_replaced ... FAILED
+test transfer::tests::a_folder_moved_across_drives_keeps_children_not_in_its_copy ... FAILED
+test transfer::tests::a_folder_with_hard_links_moved_across_drives_goes_whole_unless_edited ... FAILED
+test transfer::tests::a_link_to_inside_the_target_is_not_held_by_it ... FAILED
+test transfer::tests::a_move_across_drives_keeps_its_source_if_its_copy_is_replaced_by_a_lookalike ... ok
+test transfer::tests::a_move_across_drives_keeps_its_source_if_its_copy_is_replaced_or_removed ... ok
+test transfer::tests::a_move_across_drives_never_removes_what_replaced_its_source ... ok
+test transfer::tests::a_move_never_replaces_what_appeared_at_its_target ... ok
+test transfer::tests::an_unsupported_drive_never_replaces_what_appeared_after_the_check ... ok
+test transfer::tests::clashes_are_asked_and_undone ... ok
+test transfer::tests::copy_in_place_makes_a_duplicate ... ok
+test transfer::tests::copy_merge_keeps_source_folders ... ok
+test transfer::tests::exists_and_cross_drive_stay_distinct_from_unsupported ... ok
+test transfer::tests::move_merge_removes_emptied_source_and_undoes ... ok
+test transfer::tests::moves_skip_stop_and_undo ... ok
+test transfer::tests::moves_to_a_real_second_volume_remove_only_what_was_copied_unchanged ... ignored
+test transfer::tests::never_put_inside_itself_by_another_name ... FAILED
+test transfer::tests::pause_and_stop ... FAILED
+test transfer::tests::real_drive_renames_exclusively_or_refuses_without_change ... FAILED
+test transfer::tests::reasons_are_plain ... ok
+test transfer::tests::redo_of_a_merge_never_removes_a_folder_someone_else_made ... ok
+test transfer::tests::redo_of_an_undone_merge_is_not_changed_by_its_own_moves ... ok
+test transfer::tests::redo_tried_again_is_not_changed_by_its_own_first_try ... ok
+test transfer::tests::redo_tried_again_still_keeps_a_folder_changed_before_the_first_try ... ok
+test transfer::tests::redo_tried_again_still_keeps_a_folder_changed_between_tries ... ok
+test transfer::tests::rename_undo_and_descriptions ... ok
+test transfer::tests::replace_never_takes_away_the_source ... ok
+test transfer::tests::replace_never_takes_away_the_source_spelled_another_case ... FAILED
+test transfer::tests::replace_never_takes_away_the_source_through_a_link ... FAILED
+test transfer::tests::restore_puts_back_and_tidies_the_note ... ok
+test transfer::tests::restored_items_keep_their_identity_through_redo ... ok
+test transfer::tests::undo_and_redo_keep_track_of_the_item ... ok
+test transfer::tests::undo_and_restore_on_an_unsupported_drive_keep_everything ... ok
+test transfer::tests::undo_keeps_a_chain_whose_item_was_replaced ... ok
+test transfer::tests::undo_keeps_what_may_yet_go_back_and_drops_what_cant ... ok
+test transfer::tests::undo_never_bins_a_folder_still_holding_what_it_could_not_move_out ... ok
+test transfer::tests::undo_never_bins_what_replaced_a_copy ... ok
+test transfer::tests::undo_never_moves_a_stranger_along_a_chain_it_could_not_finish ... ok
+test transfer::tests::undo_never_moves_back_what_replaced_a_moved_item ... ok
+test transfer::tests::undo_never_restores_from_the_bin_an_item_it_cannot_identify ... ok
+test transfer::tests::undo_never_restores_from_the_bin_over_an_occupied_name ... ok
+test transfer::tests::undo_never_restores_what_replaced_an_item_in_the_bin ... ok
+test transfer::tests::undo_never_takes_an_item_it_cannot_identify ... ok
+test transfer::tests::undo_of_what_is_really_gone_still_drops_it ... ok
+test transfer::tests::undo_refuses_where_items_cannot_be_told_apart ... ok
+test transfer::tests::undo_that_cannot_look_keeps_the_step_and_says_why ... FAILED
+test transfer::tests::w3_a_copy_altered_to_the_same_size_keeps_the_original ... ok
+test transfer::tests::w3_a_single_file_edit_that_hides_keeps_it ... ok
+test transfer::tests::w3_an_edit_that_hides_from_size_and_time_keeps_the_original ... ok
+test transfer::tests::w3_an_undisturbed_move_still_removes_everything ... ok
+test transfer::tests::w3_same_bytes ... ok
+
+failures:
+
+---- actions::tests::rename_never_replaces_a_file_differing_only_in_case stdout ----
+
+thread 'actions::tests::rename_never_replaces_a_file_differing_only_in_case' (4755) panicked at src/actions.rs:719:57:
+called `Result::unwrap()` on an `Err` value: "There's already something called README here."
+stack backtrace:
+   0: __rustc::rust_begin_unwind
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:689:5
+   1: core::panicking::panic_fmt
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/panicking.rs:80:14
+   2: core::result::unwrap_failed
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/result.rs:1867:5
+   3: <core::result::Result<std::path::PathBuf, alloc::string::String>>::unwrap
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/result.rs:1233:23
+   4: filescape::actions::tests::rename_never_replaces_a_file_differing_only_in_case
+             at ./src/actions.rs:719:57
+   5: filescape::actions::tests::rename_never_replaces_a_file_differing_only_in_case::{closure#0}
+             at ./src/actions.rs:708:61
+   6: <filescape::actions::tests::rename_never_replaces_a_file_differing_only_in_case::{closure#0} as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:250:5
+   7: <fn() -> core::result::Result<(), alloc::string::String> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:250:5
+note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace.
+
+---- fsys::archive::tests::a_denied_look_is_left_not_gone stdout ----
+Permissions aren't enforced here (Ok(())): skipped.
+
+thread 'fsys::archive::tests::a_denied_look_is_left_not_gone' (4765) panicked at src/fsys/archive.rs:1626:36:
+called `Result::unwrap()` on an `Err` value: Os { code: 2, kind: NotFound, message: "No such file or directory" }
+stack backtrace:
+   0: __rustc::rust_begin_unwind
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:689:5
+   1: core::panicking::panic_fmt
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/panicking.rs:80:14
+   2: core::result::unwrap_failed
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/result.rs:1867:5
+   3: <core::result::Result<alloc::vec::Vec<u8>, std::io::error::Error>>::unwrap
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/result.rs:1233:23
+   4: filescape::fsys::archive::tests::a_denied_look_is_left_not_gone
+             at ./src/fsys/archive.rs:1626:36
+   5: filescape::fsys::archive::tests::a_denied_look_is_left_not_gone::{closure#0}
+             at ./src/fsys/archive.rs:1605:40
+   6: <filescape::fsys::archive::tests::a_denied_look_is_left_not_gone::{closure#0} as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:250:5
+   7: <fn() -> core::result::Result<(), alloc::string::String> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:250:5
+note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace.
+
+---- fsys::archive::tests::extract_never_writes_over_what_appears_meanwhile stdout ----
+
+thread 'fsys::archive::tests::extract_never_writes_over_what_appears_meanwhile' (4771) panicked at src/fsys/archive.rs:1393:72:
+called `Result::unwrap()` on an `Err` value: Os { code: 38, kind: Unsupported, message: "Function not implemented" }
+stack backtrace:
+   0: __rustc::rust_begin_unwind
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:689:5
+   1: core::panicking::panic_fmt
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/panicking.rs:80:14
+   2: core::result::unwrap_failed
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/result.rs:1867:5
+   3: <core::result::Result<(), std::io::error::Error>>::unwrap
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/result.rs:1233:23
+   4: filescape::fsys::archive::tests::foreign
+             at ./src/fsys/archive.rs:1393:72
+   5: filescape::fsys::archive::tests::extract_never_writes_over_what_appears_meanwhile::{closure#0}
+             at ./src/fsys/archive.rs:1489:25
+   6: <alloc::boxed::Box<dyn for<'a> core::ops::function::FnMut<(&'a std::path::Path,), Output = ()>> as core::ops::function::FnMut<(&std::path::Path,)>>::call_mut
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/alloc/src/boxed.rs:2282:9
+   7: filescape::fsys::archive::write_hook::fire::{closure#0}
+             at ./src/fsys/archive.rs:702:17
+   8: <std::thread::local::LocalKey<core::cell::RefCell<core::option::Option<alloc::boxed::Box<dyn for<'a> core::ops::function::FnMut<(&'a std::path::Path,), Output = ()>>>>>>::try_with::<filescape::fsys::archive::write_hook::fire::{closure#0}, ()>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/thread/local.rs:462:12
+   9: <std::thread::local::LocalKey<core::cell::RefCell<core::option::Option<alloc::boxed::Box<dyn for<'a> core::ops::function::FnMut<(&'a std::path::Path,), Output = ()>>>>>>::with::<filescape::fsys::archive::write_hook::fire::{closure#0}, ()>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/thread/local.rs:426:20
+  10: filescape::fsys::archive::write_hook::fire
+             at ./src/fsys/archive.rs:700:14
+  11: filescape::fsys::archive::write_file_with
+             at ./src/fsys/archive.rs:531:5
+  12: filescape::fsys::archive::write_file
+             at ./src/fsys/archive.rs:523:5
+  13: filescape::fsys::archive::extract_into
+             at ./src/fsys/archive.rs:623:17
+  14: filescape::fsys::archive::extract
+             at ./src/fsys/archive.rs:597:5
+  15: filescape::fsys::archive::extract_path
+             at ./src/fsys/archive.rs:711:5
+  16: filescape::fsys::archive::tests::extract_never_writes_over_what_appears_meanwhile
+             at ./src/fsys/archive.rs:1492:80
+  17: filescape::fsys::archive::tests::extract_never_writes_over_what_appears_meanwhile::{closure#0}
+             at ./src/fsys/archive.rs:1472:58
+  18: <filescape::fsys::archive::tests::extract_never_writes_over_what_appears_meanwhile::{closure#0} as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:250:5
+  19: <fn() -> core::result::Result<(), alloc::string::String> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:250:5
+note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace.
+
+---- fsys::archive::tests::extract_to_a_taken_name_leaves_what_is_there stdout ----
+
+thread 'fsys::archive::tests::extract_to_a_taken_name_leaves_what_is_there' (4772) panicked at src/fsys/archive.rs:1393:72:
+called `Result::unwrap()` on an `Err` value: Os { code: 38, kind: Unsupported, message: "Function not implemented" }
+stack backtrace:
+   0: __rustc::rust_begin_unwind
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:689:5
+   1: core::panicking::panic_fmt
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/panicking.rs:80:14
+   2: core::result::unwrap_failed
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/result.rs:1867:5
+   3: <core::result::Result<(), std::io::error::Error>>::unwrap
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/result.rs:1233:23
+   4: filescape::fsys::archive::tests::foreign
+             at ./src/fsys/archive.rs:1393:72
+   5: filescape::fsys::archive::tests::extract_to_a_taken_name_leaves_what_is_there
+             at ./src/fsys/archive.rs:1460:17
+   6: filescape::fsys::archive::tests::extract_to_a_taken_name_leaves_what_is_there::{closure#0}
+             at ./src/fsys/archive.rs:1441:54
+   7: <filescape::fsys::archive::tests::extract_to_a_taken_name_leaves_what_is_there::{closure#0} as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:250:5
+   8: <fn() -> core::result::Result<(), alloc::string::String> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:250:5
+note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace.
+
+---- fsys::listing::tests::links_to_folders_open_like_folders stdout ----
+
+thread 'fsys::listing::tests::links_to_folders_open_like_folders' (4790) panicked at src/fsys/listing.rs:537:70:
+called `Result::unwrap()` on an `Err` value: Os { code: 38, kind: Unsupported, message: "Function not implemented" }
+stack backtrace:
+   0: __rustc::rust_begin_unwind
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:689:5
+   1: core::panicking::panic_fmt
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/panicking.rs:80:14
+   2: core::result::unwrap_failed
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/result.rs:1867:5
+   3: <core::result::Result<(), std::io::error::Error>>::unwrap
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/result.rs:1233:23
+   4: filescape::fsys::listing::tests::links_to_folders_open_like_folders
+             at ./src/fsys/listing.rs:537:70
+   5: filescape::fsys::listing::tests::links_to_folders_open_like_folders::{closure#0}
+             at ./src/fsys/listing.rs:533:44
+   6: <filescape::fsys::listing::tests::links_to_folders_open_like_folders::{closure#0} as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:250:5
+   7: <fn() -> core::result::Result<(), alloc::string::String> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:250:5
+note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace.
+
+---- fsys::remote::part_ownership::a_part_left_by_a_failed_download_is_continued_by_the_next stdout ----
+
+thread 'fsys::remote::part_ownership::a_part_left_by_a_failed_download_is_continued_by_the_next' (4817) panicked at src/fsys/remote/mod.rs:2752:47:
+called `Result::unwrap()` on an `Err` value: Os { code: 2, kind: NotFound, message: "No such file or directory" }
+stack backtrace:
+   0: __rustc::rust_begin_unwind
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:689:5
+   1: core::panicking::panic_fmt
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/panicking.rs:80:14
+   2: core::result::unwrap_failed
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/result.rs:1867:5
+   3: <core::result::Result<alloc::vec::Vec<u8>, std::io::error::Error>>::unwrap
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/result.rs:1233:23
+   4: filescape::fsys::remote::part_ownership::a_part_left_by_a_failed_download_is_continued_by_the_next
+             at ./src/fsys/remote/mod.rs:2752:47
+   5: filescape::fsys::remote::part_ownership::a_part_left_by_a_failed_download_is_continued_by_the_next::{closure#0}
+             at ./src/fsys/remote/mod.rs:2747:67
+   6: <filescape::fsys::remote::part_ownership::a_part_left_by_a_failed_download_is_continued_by_the_next::{closure#0} as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:250:5
+   7: <fn() -> core::result::Result<(), alloc::string::String> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:250:5
+note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace.
+
+---- fsys::remote::part_ownership::a_part_of_another_server_file_is_refused_and_kept stdout ----
+
+thread 'fsys::remote::part_ownership::a_part_of_another_server_file_is_refused_and_kept' (4818) panicked at src/fsys/remote/mod.rs:2784:47:
+called `Result::unwrap()` on an `Err` value: Os { code: 2, kind: NotFound, message: "No such file or directory" }
+stack backtrace:
+   0: __rustc::rust_begin_unwind
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:689:5
+   1: core::panicking::panic_fmt
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/panicking.rs:80:14
+   2: core::result::unwrap_failed
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/result.rs:1867:5
+   3: <core::result::Result<alloc::vec::Vec<u8>, std::io::error::Error>>::unwrap
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/result.rs:1233:23
+   4: filescape::fsys::remote::part_ownership::a_part_of_another_server_file_is_refused_and_kept
+             at ./src/fsys/remote/mod.rs:2784:47
+   5: filescape::fsys::remote::part_ownership::a_part_of_another_server_file_is_refused_and_kept::{closure#0}
+             at ./src/fsys/remote/mod.rs:2779:59
+   6: <filescape::fsys::remote::part_ownership::a_part_of_another_server_file_is_refused_and_kept::{closure#0} as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:250:5
+   7: <fn() -> core::result::Result<(), alloc::string::String> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:250:5
+note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace.
+
+---- fsys::remote::part_ownership::a_part_swapped_while_downloading_is_not_published stdout ----
+
+thread 'fsys::remote::part_ownership::a_part_swapped_while_downloading_is_not_published' (4820) panicked at src/fsys/remote/mod.rs:2718:52:
+called `Result::unwrap()` on an `Err` value: Os { code: 38, kind: Unsupported, message: "Function not implemented" }
+stack backtrace:
+   0: __rustc::rust_begin_unwind
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:689:5
+   1: core::panicking::panic_fmt
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/panicking.rs:80:14
+   2: core::result::unwrap_failed
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/result.rs:1867:5
+   3: <core::result::Result<(), std::io::error::Error>>::unwrap
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/result.rs:1233:23
+   4: filescape::fsys::remote::part_ownership::a_part_swapped_while_downloading_is_not_published::{closure#0}
+             at ./src/fsys/remote/mod.rs:2718:52
+   5: <alloc::boxed::Box<dyn core::ops::function::Fn<(), Output = ()> + core::marker::Sync + core::marker::Send> as core::ops::function::Fn<()>>::call
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/alloc/src/boxed.rs:2289:9
+   6: <filescape::fsys::remote::part_ownership::Fake as filescape::fsys::remote::Backend>::get_from
+             at ./src/fsys/remote/mod.rs:2645:17
+   7: filescape::fsys::remote::download_to::{closure#2}
+             at ./src/fsys/remote/mod.rs:1638:21
+   8: <core::result::Result<alloc::sync::Arc<dyn filescape::fsys::remote::Backend>, std::io::error::Error>>::and_then::<(), filescape::fsys::remote::download_to::{closure#2}>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/result.rs:1493:22
+   9: filescape::fsys::remote::download_to
+             at ./src/fsys/remote/mod.rs:1632:28
+  10: filescape::fsys::remote::download_file
+             at ./src/fsys/remote/mod.rs:1585:5
+  11: filescape::fsys::remote::part_ownership::a_part_swapped_while_downloading_is_not_published
+             at ./src/fsys/remote/mod.rs:2727:17
+  12: filescape::fsys::remote::part_ownership::a_part_swapped_while_downloading_is_not_published::{closure#0}
+             at ./src/fsys/remote/mod.rs:2712:59
+  13: <filescape::fsys::remote::part_ownership::a_part_swapped_while_downloading_is_not_published::{closure#0} as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:250:5
+  14: <fn() -> core::result::Result<(), alloc::string::String> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:250:5
+note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace.
+
+---- fsys::remote::part_ownership::a_part_that_is_a_hard_link_is_refused_and_the_other_name_kept stdout ----
+
+thread 'fsys::remote::part_ownership::a_part_that_is_a_hard_link_is_refused_and_the_other_name_kept' (4821) panicked at src/fsys/remote/mod.rs:2703:48:
+called `Result::unwrap()` on an `Err` value: Os { code: 1, kind: PermissionDenied, message: "Operation not permitted" }
+stack backtrace:
+   0: __rustc::rust_begin_unwind
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:689:5
+   1: core::panicking::panic_fmt
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/panicking.rs:80:14
+   2: core::result::unwrap_failed
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/result.rs:1867:5
+   3: <core::result::Result<(), std::io::error::Error>>::unwrap
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/result.rs:1233:23
+   4: filescape::fsys::remote::part_ownership::a_part_that_is_a_hard_link_is_refused_and_the_other_name_kept
+             at ./src/fsys/remote/mod.rs:2703:48
+   5: filescape::fsys::remote::part_ownership::a_part_that_is_a_hard_link_is_refused_and_the_other_name_kept::{closure#0}
+             at ./src/fsys/remote/mod.rs:2699:71
+   6: <filescape::fsys::remote::part_ownership::a_part_that_is_a_hard_link_is_refused_and_the_other_name_kept::{closure#0} as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:250:5
+   7: <fn() -> core::result::Result<(), alloc::string::String> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:250:5
+note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace.
+
+---- fsys::remote::part_ownership::a_part_that_is_a_symlink_is_refused_and_its_target_kept stdout ----
+
+thread 'fsys::remote::part_ownership::a_part_that_is_a_symlink_is_refused_and_its_target_kept' (4822) panicked at src/fsys/remote/mod.rs:2689:61:
+called `Result::unwrap()` on an `Err` value: Os { code: 38, kind: Unsupported, message: "Function not implemented" }
+stack backtrace:
+   0: __rustc::rust_begin_unwind
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:689:5
+   1: core::panicking::panic_fmt
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/panicking.rs:80:14
+   2: core::result::unwrap_failed
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/result.rs:1867:5
+   3: <core::result::Result<(), std::io::error::Error>>::unwrap
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/result.rs:1233:23
+   4: filescape::fsys::remote::part_ownership::a_part_that_is_a_symlink_is_refused_and_its_target_kept
+             at ./src/fsys/remote/mod.rs:2689:61
+   5: filescape::fsys::remote::part_ownership::a_part_that_is_a_symlink_is_refused_and_its_target_kept::{closure#0}
+             at ./src/fsys/remote/mod.rs:2685:65
+   6: <filescape::fsys::remote::part_ownership::a_part_that_is_a_symlink_is_refused_and_its_target_kept::{closure#0} as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:250:5
+   7: <fn() -> core::result::Result<(), alloc::string::String> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:250:5
+note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace.
+
+---- transfer::link_tests::makes_a_link_beside_or_elsewhere stdout ----
+
+thread 'transfer::link_tests::makes_a_link_beside_or_elsewhere' (4857) panicked at src/transfer.rs:3350:52:
+called `Result::unwrap()` on an `Err` value: "Couldn't make a link to a.txt: Function not implemented (os error 38)"
+stack backtrace:
+   0: __rustc::rust_begin_unwind
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:689:5
+   1: core::panicking::panic_fmt
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/panicking.rs:80:14
+   2: core::result::unwrap_failed
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/result.rs:1867:5
+   3: <core::result::Result<std::path::PathBuf, alloc::string::String>>::unwrap
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/result.rs:1233:23
+   4: filescape::transfer::link_tests::makes_a_link_beside_or_elsewhere
+             at ./src/transfer.rs:3350:52
+   5: filescape::transfer::link_tests::makes_a_link_beside_or_elsewhere::{closure#0}
+             at ./src/transfer.rs:3345:42
+   6: <filescape::transfer::link_tests::makes_a_link_beside_or_elsewhere::{closure#0} as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:250:5
+   7: <fn() -> core::result::Result<(), alloc::string::String> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:250:5
+note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace.
+
+---- transfer::tests::a_copy_out_of_an_archive_never_removes_what_was_there stdout ----
+
+thread 'transfer::tests::a_copy_out_of_an_archive_never_removes_what_was_there' (4860) panicked at src/fsys/archive.rs:1393:72:
+called `Result::unwrap()` on an `Err` value: Os { code: 38, kind: Unsupported, message: "Function not implemented" }
+stack backtrace:
+   0: __rustc::rust_begin_unwind
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:689:5
+   1: core::panicking::panic_fmt
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/panicking.rs:80:14
+   2: core::result::unwrap_failed
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/result.rs:1867:5
+   3: <core::result::Result<(), std::io::error::Error>>::unwrap
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/result.rs:1233:23
+   4: filescape::fsys::archive::tests::foreign
+             at ./src/fsys/archive.rs:1393:72
+   5: filescape::transfer::tests::a_copy_out_of_an_archive_never_removes_what_was_there
+             at ./src/transfer.rs:1561:17
+   6: filescape::transfer::tests::a_copy_out_of_an_archive_never_removes_what_was_there::{closure#0}
+             at ./src/transfer.rs:1542:63
+   7: <filescape::transfer::tests::a_copy_out_of_an_archive_never_removes_what_was_there::{closure#0} as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:250:5
+   8: <fn() -> core::result::Result<(), alloc::string::String> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:250:5
+note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace.
+
+---- transfer::tests::a_drive_that_cant_rename_exclusively_is_refused_not_replaced stdout ----
+
+thread 'transfer::tests::a_drive_that_cant_rename_exclusively_is_refused_not_replaced' (4861) panicked at src/transfer.rs:1801:13:
+There's already something called A.txt here.
+stack backtrace:
+   0: __rustc::rust_begin_unwind
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:689:5
+   1: core::panicking::panic_fmt
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/panicking.rs:80:14
+   2: filescape::transfer::tests::a_drive_that_cant_rename_exclusively_is_refused_not_replaced
+             at ./src/transfer.rs:1801:13
+   3: filescape::transfer::tests::a_drive_that_cant_rename_exclusively_is_refused_not_replaced::{closure#0}
+             at ./src/transfer.rs:1778:70
+   4: <filescape::transfer::tests::a_drive_that_cant_rename_exclusively_is_refused_not_replaced::{closure#0} as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:250:5
+   5: <fn() -> core::result::Result<(), alloc::string::String> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:250:5
+note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace.
+
+---- transfer::tests::a_folder_moved_across_drives_keeps_children_not_in_its_copy stdout ----
+
+thread 'transfer::tests::a_folder_moved_across_drives_keeps_children_not_in_its_copy' (4862) panicked at src/transfer.rs:2072:82:
+called `Result::unwrap_err()` on an `Ok` value: Some(Ident(1792, 22621, 0))
+stack backtrace:
+   0: __rustc::rust_begin_unwind
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:689:5
+   1: core::panicking::panic_fmt
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/panicking.rs:80:14
+   2: core::result::unwrap_failed
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/result.rs:1867:5
+   3: <core::result::Result<core::option::Option<filescape::transfer::Ident>, alloc::string::String>>::unwrap_err
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/result.rs:1329:22
+   4: filescape::transfer::tests::a_folder_moved_across_drives_keeps_children_not_in_its_copy
+             at ./src/transfer.rs:2072:82
+   5: filescape::transfer::tests::a_folder_moved_across_drives_keeps_children_not_in_its_copy::{closure#0}
+             at ./src/transfer.rs:2023:69
+   6: <filescape::transfer::tests::a_folder_moved_across_drives_keeps_children_not_in_its_copy::{closure#0} as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:250:5
+   7: <fn() -> core::result::Result<(), alloc::string::String> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:250:5
+note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace.
+
+---- transfer::tests::a_folder_with_hard_links_moved_across_drives_goes_whole_unless_edited stdout ----
+
+thread 'transfer::tests::a_folder_with_hard_links_moved_across_drives_goes_whole_unless_edited' (4863) panicked at src/transfer.rs:2100:59:
+called `Result::unwrap()` on an `Err` value: Os { code: 1, kind: PermissionDenied, message: "Operation not permitted" }
+stack backtrace:
+   0: __rustc::rust_begin_unwind
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:689:5
+   1: core::panicking::panic_fmt
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/panicking.rs:80:14
+   2: core::result::unwrap_failed
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/result.rs:1867:5
+   3: <core::result::Result<(), std::io::error::Error>>::unwrap
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/result.rs:1233:23
+   4: filescape::transfer::tests::a_folder_with_hard_links_moved_across_drives_goes_whole_unless_edited::{closure#0}
+             at ./src/transfer.rs:2100:59
+   5: filescape::transfer::tests::a_folder_with_hard_links_moved_across_drives_goes_whole_unless_edited
+             at ./src/transfer.rs:2108:23
+   6: filescape::transfer::tests::a_folder_with_hard_links_moved_across_drives_goes_whole_unless_edited::{closure#0}
+             at ./src/transfer.rs:2093:79
+   7: <filescape::transfer::tests::a_folder_with_hard_links_moved_across_drives_goes_whole_unless_edited::{closure#0} as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:250:5
+   8: <fn() -> core::result::Result<(), alloc::string::String> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:250:5
+note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace.
+
+---- transfer::tests::a_link_to_inside_the_target_is_not_held_by_it stdout ----
+
+thread 'transfer::tests::a_link_to_inside_the_target_is_not_held_by_it' (4864) panicked at src/transfer.rs:2909:72:
+called `Result::unwrap()` on an `Err` value: Os { code: 38, kind: Unsupported, message: "Function not implemented" }
+stack backtrace:
+   0: __rustc::rust_begin_unwind
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:689:5
+   1: core::panicking::panic_fmt
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/panicking.rs:80:14
+   2: core::result::unwrap_failed
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/result.rs:1867:5
+   3: <core::result::Result<(), std::io::error::Error>>::unwrap
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/result.rs:1233:23
+   4: filescape::transfer::tests::a_link_to_inside_the_target_is_not_held_by_it
+             at ./src/transfer.rs:2909:72
+   5: filescape::transfer::tests::a_link_to_inside_the_target_is_not_held_by_it::{closure#0}
+             at ./src/transfer.rs:2904:55
+   6: <filescape::transfer::tests::a_link_to_inside_the_target_is_not_held_by_it::{closure#0} as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:250:5
+   7: <fn() -> core::result::Result<(), alloc::string::String> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:250:5
+note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace.
+
+---- transfer::tests::never_put_inside_itself_by_another_name stdout ----
+
+thread 'transfer::tests::never_put_inside_itself_by_another_name' (4876) panicked at src/transfer.rs:2981:61:
+called `Result::unwrap()` on an `Err` value: Os { code: 38, kind: Unsupported, message: "Function not implemented" }
+stack backtrace:
+   0: __rustc::rust_begin_unwind
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:689:5
+   1: core::panicking::panic_fmt
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/panicking.rs:80:14
+   2: core::result::unwrap_failed
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/result.rs:1867:5
+   3: <core::result::Result<(), std::io::error::Error>>::unwrap
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/result.rs:1233:23
+   4: filescape::transfer::tests::never_put_inside_itself_by_another_name
+             at ./src/transfer.rs:2981:61
+   5: filescape::transfer::tests::never_put_inside_itself_by_another_name::{closure#0}
+             at ./src/transfer.rs:2953:49
+   6: <filescape::transfer::tests::never_put_inside_itself_by_another_name::{closure#0} as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:250:5
+   7: <fn() -> core::result::Result<(), alloc::string::String> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:250:5
+note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace.
+
+---- transfer::tests::pause_and_stop stdout ----
+
+thread 'transfer::tests::pause_and_stop' (4877) panicked at src/transfer.rs:2273:9:
+Outcome { made: [], touched: [], steps: [], errors: ["Not enough space for this in to: it needs 40.0 MB, and the drive has 21.6 MB free. Nothing was copied."], skipped: 0, stopped: false }
+stack backtrace:
+   0: __rustc::rust_begin_unwind
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:689:5
+   1: core::panicking::panic_fmt
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/panicking.rs:80:14
+   2: filescape::transfer::tests::pause_and_stop
+             at ./src/transfer.rs:2273:9
+   3: filescape::transfer::tests::pause_and_stop::{closure#0}
+             at ./src/transfer.rs:2255:24
+   4: <filescape::transfer::tests::pause_and_stop::{closure#0} as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:250:5
+   5: <fn() -> core::result::Result<(), alloc::string::String> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:250:5
+note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace.
+
+---- transfer::tests::real_drive_renames_exclusively_or_refuses_without_change stdout ----
+
+thread 'transfer::tests::real_drive_renames_exclusively_or_refuses_without_change' (4879) panicked at src/transfer.rs:2217:25:
+There's already something called A.txt here.
+stack backtrace:
+   0: __rustc::rust_begin_unwind
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:689:5
+   1: core::panicking::panic_fmt
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/panicking.rs:80:14
+   2: filescape::transfer::tests::real_drive_renames_exclusively_or_refuses_without_change::{closure#1}
+             at ./src/transfer.rs:2217:25
+   3: filescape::transfer::tests::real_drive_renames_exclusively_or_refuses_without_change
+             at ./src/transfer.rs:2220:9
+   4: filescape::transfer::tests::real_drive_renames_exclusively_or_refuses_without_change::{closure#0}
+             at ./src/transfer.rs:2184:66
+   5: <filescape::transfer::tests::real_drive_renames_exclusively_or_refuses_without_change::{closure#0} as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:250:5
+   6: <fn() -> core::result::Result<(), alloc::string::String> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:250:5
+note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace.
+
+---- transfer::tests::replace_never_takes_away_the_source_spelled_another_case stdout ----
+
+thread 'transfer::tests::replace_never_takes_away_the_source_spelled_another_case' (4888) panicked at src/transfer.rs:2943:13:
+assertion `left == right` failed: Outcome { made: [], touched: [], steps: [], errors: ["Couldn't replace X: Tests never use the real bin (no test bin set)."], skipped: 0, stopped: false }
+  left: ["Couldn't replace X: Tests never use the real bin (no test bin set)."]
+ right: ["Can't replace X with something inside it."]
+stack backtrace:
+   0: __rustc::rust_begin_unwind
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:689:5
+   1: core::panicking::panic_fmt
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/panicking.rs:80:14
+   2: core::panicking::assert_failed_inner
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/panicking.rs:434:23
+   3: core::panicking::assert_failed::<alloc::vec::Vec<alloc::string::String>, [&str; 1]>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/panicking.rs:394:5
+   4: filescape::transfer::tests::replace_never_takes_away_the_source_spelled_another_case
+             at ./src/transfer.rs:2943:13
+   5: filescape::transfer::tests::replace_never_takes_away_the_source_spelled_another_case::{closure#0}
+             at ./src/transfer.rs:2921:66
+   6: <filescape::transfer::tests::replace_never_takes_away_the_source_spelled_another_case::{closure#0} as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:250:5
+   7: <fn() -> core::result::Result<(), alloc::string::String> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:250:5
+note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace.
+
+---- transfer::tests::replace_never_takes_away_the_source_through_a_link stdout ----
+
+thread 'transfer::tests::replace_never_takes_away_the_source_through_a_link' (4889) panicked at src/transfer.rs:2880:61:
+called `Result::unwrap()` on an `Err` value: Os { code: 38, kind: Unsupported, message: "Function not implemented" }
+stack backtrace:
+   0: __rustc::rust_begin_unwind
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:689:5
+   1: core::panicking::panic_fmt
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/panicking.rs:80:14
+   2: core::result::unwrap_failed
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/result.rs:1867:5
+   3: <core::result::Result<(), std::io::error::Error>>::unwrap
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/result.rs:1233:23
+   4: filescape::transfer::tests::replace_never_takes_away_the_source_through_a_link
+             at ./src/transfer.rs:2880:61
+   5: filescape::transfer::tests::replace_never_takes_away_the_source_through_a_link::{closure#0}
+             at ./src/transfer.rs:2871:60
+   6: <filescape::transfer::tests::replace_never_takes_away_the_source_through_a_link::{closure#0} as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:250:5
+   7: <fn() -> core::result::Result<(), alloc::string::String> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:250:5
+note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace.
+
+---- transfer::tests::undo_that_cannot_look_keeps_the_step_and_says_why stdout ----
+
+thread 'transfer::tests::undo_that_cannot_look_keeps_the_step_and_says_why' (4906) panicked at src/transfer.rs:1737:13:
+this test needs a folder whose items can't be looked at (not root)
+stack backtrace:
+   0: __rustc::rust_begin_unwind
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:689:5
+   1: core::panicking::panic_fmt
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/panicking.rs:80:14
+   2: filescape::transfer::tests::undo_that_cannot_look_keeps_the_step_and_says_why
+             at ./src/transfer.rs:1737:13
+   3: filescape::transfer::tests::undo_that_cannot_look_keeps_the_step_and_says_why::{closure#0}
+             at ./src/transfer.rs:1716:59
+   4: <filescape::transfer::tests::undo_that_cannot_look_keeps_the_step_and_says_why::{closure#0} as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:250:5
+   5: <fn() -> core::result::Result<(), alloc::string::String> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:250:5
+note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace.
+
+
+failures:
+    actions::tests::rename_never_replaces_a_file_differing_only_in_case
+    fsys::archive::tests::a_denied_look_is_left_not_gone
+    fsys::archive::tests::extract_never_writes_over_what_appears_meanwhile
+    fsys::archive::tests::extract_to_a_taken_name_leaves_what_is_there
+    fsys::listing::tests::links_to_folders_open_like_folders
+    fsys::remote::part_ownership::a_part_left_by_a_failed_download_is_continued_by_the_next
+    fsys::remote::part_ownership::a_part_of_another_server_file_is_refused_and_kept
+    fsys::remote::part_ownership::a_part_swapped_while_downloading_is_not_published
+    fsys::remote::part_ownership::a_part_that_is_a_hard_link_is_refused_and_the_other_name_kept
+    fsys::remote::part_ownership::a_part_that_is_a_symlink_is_refused_and_its_target_kept
+    transfer::link_tests::makes_a_link_beside_or_elsewhere
+    transfer::tests::a_copy_out_of_an_archive_never_removes_what_was_there
+    transfer::tests::a_drive_that_cant_rename_exclusively_is_refused_not_replaced
+    transfer::tests::a_folder_moved_across_drives_keeps_children_not_in_its_copy
+    transfer::tests::a_folder_with_hard_links_moved_across_drives_goes_whole_unless_edited
+    transfer::tests::a_link_to_inside_the_target_is_not_held_by_it
+    transfer::tests::never_put_inside_itself_by_another_name
+    transfer::tests::pause_and_stop
+    transfer::tests::real_drive_renames_exclusively_or_refuses_without_change
+    transfer::tests::replace_never_takes_away_the_source_spelled_another_case
+    transfer::tests::replace_never_takes_away_the_source_through_a_link
+    transfer::tests::undo_that_cannot_look_keeps_the_step_and_says_why
+
+test result: FAILED. 123 passed; 22 failed; 6 ignored; 0 measured; 659 filtered out; finished in 26.40s
+
+exit=101

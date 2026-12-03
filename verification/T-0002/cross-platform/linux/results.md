@@ -170,3 +170,30 @@ folder's items in name order. Full suite: **771 passed, 0 failed, 32 ignored** o
 **Updated recommendation:** `review/T-0002-rocky-xfs-upload-order` tip `56e93fc`
 (Windows fixes + Linux fixes + upload order), after Codex review of `5094773`, `57af79e` and
 `56e93fc`, a Windows rebuild and a macOS full-suite rerun at that commit.
+
+## 10. Q-015: Linux rerun of 4d00126 and the Mac pair's 679850f (3 Dec, 13:00 UTC)
+
+`679850f` = `4d00126` + `verification/T-0002/patches/mac-4d00126..679850f.patch` applied with
+`git am` (tree `012faf3f667f48a1d0a56f4c5c15f36405a82a10` checked on both machines; local
+commit ids differ because the committer differs).
+
+| Run | 4d00126 | 679850f (W-3 fix + W-4 tests) |
+| --- | --- | --- |
+| Cloud, Ubuntu 24.04, ext4, rustc 1.97 (`logs/m4d-full-user.log`, `logs/mac-full-user.log`) | 769 / 2 / 32 | **776 / 2 / 32** (+7 W-3/W-4 tests, all pass) |
+| Rocky 10.3 VM, XFS, rustc 1.100.1 (logs on the VM: `/home/rich/Projects/dirmap-rocky/logs/test-4d.log`, `test-mac.log`) | 769 / 2 / 32 | **776 / 2 / 32** |
+| Cloud exFAT-FUSE, file-op tests (`logs/mac-fs-exfat.log`) | - | 123 / 22 / 6: the same 22 as section 5; all 5 `w3_*` tests pass |
+
+The 2 failures in every run are L-004 (`upload_ownership::a_failed_folder_upload_removes_only_what_it_made`
+and `..._replaced_with_one_of_the_same_size_and_time`): **`4d00126` is built on `25941e2` and
+does not contain `56e93fc`** (`git merge-base --is-ancestor 56e93fc 4d00126` is false). With
+`56e93fc` they pass (section 9). No other failure, no crash.
+
+**W-3 on Linux:** the byte-for-byte check in `9a59a44`/`c521203` applies only where the system
+gives no change time (Windows). exFAT-FUSE on Linux reports a ctime, but it is just the
+modified time to the second, so L-005 (a same-size edit within the same second is removed by
+a cross-drive Move) is **still open there**: `a_folder_moved_across_drives_keeps_children_not_in_its_copy`
+still fails on exFAT-FUSE at `679850f`. Suggest also comparing bytes on Unix when the drive's
+times are coarse (or always, for files under some size), for the Mac pair to decide.
+
+**Toolchain note:** Rocky built with rustc 1.100.1 while the Ubuntu VM's 1.100.1 build of
+`llama-cpp-sys-2` failed (section 9); not investigated further.
