@@ -1136,6 +1136,34 @@ pub(crate) mod tests {
         let fine = Step::Moved { from: d.join("x"), to: d.join("y"), id: y };
         let steps: Vec<Step> = chain.iter().cloned().chain(never.iter().cloned()).chain([fine.clone()]).collect();
         let u = undo_kept(&steps, None);
+        if !cfg!(unix) {
+            // Q-009/F-036: where items can't be told apart, neither the chain nor `fine` goes
+            // back: both are refused with the reason and stay (the chain's first move with
+            // them), the three that never can are reported only, nothing moves, and there is
+            // nothing to redo. Freeing the name doesn't change that: still refused and kept.
+            let kept: Vec<Step> = chain.iter().cloned().chain([fine.clone()]).collect();
+            let unchanged = |d: &Path| {
+                assert_eq!(fs::read(d.join("y")).unwrap(), b"y");
+                assert_eq!(fs::read(d.join("b")).unwrap(), b"mine");
+                assert!(fs::symlink_metadata(d.join("x")).is_err() && fs::symlink_metadata(d.join("a")).is_err());
+            };
+            assert_eq!(u.errors.len(), 5, "{:?}", u.errors);
+            assert_eq!(u.errors.iter().filter(|e| e.contains("couldn't tell") && e.contains("on this system")).count(), 2, "{:?}", u.errors);
+            assert!(u.redo.is_empty(), "{:?}", u.redo);
+            assert_eq!(u.left, kept);
+            assert_eq!(fs::read(d.join("t")).unwrap(), b"theirs");
+            unchanged(&d);
+            fs::rename(d.join("t"), d.join("theirs")).unwrap();
+            let u = undo_kept(&u.left, None);
+            assert_eq!(u.errors.len(), 2, "{:?}", u.errors);
+            assert!(u.errors.iter().all(|e| e.contains("couldn't tell")), "{:?}", u.errors);
+            assert!(u.redo.is_empty(), "{:?}", u.redo);
+            assert_eq!(u.left, kept);
+            unchanged(&d);
+            assert_eq!(listed(&d), ["b", "theirs", "y"]);
+            fs::remove_dir_all(&d).ok();
+            return;
+        }
         assert_eq!(u.errors.len(), 4, "{:?}", u.errors);
         assert_eq!(u.left, chain);
         assert_eq!(u.redo, [Step::Moved { from: d.join("y"), to: d.join("x"), id: y }]);
