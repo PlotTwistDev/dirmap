@@ -671,6 +671,8 @@ fn move_with(from: &Path, to: &Path, ctl: &Ctl) -> Result<Option<Ident>, String>
                 Ok(id) => id,
                 Err(e) => return Err(if e.kind() == io::ErrorKind::Interrupted { String::new() } else { format!("Couldn't move {name}: {}", why(&e)) }),
             };
+            #[cfg(all(test, target_os = "macos"))]
+            after_copy::run(from, to);
             actions::delete(from).map(|()| id).map_err(|e| format!("Moved {name}, but couldn't remove the original: {}", why(&e)))
         }
         Err(e) => Err(format!("Couldn't move {name}: {}", why(&e))),
@@ -734,6 +736,35 @@ pub(crate) mod excl_hook {
     }
     pub(super) fn take(from: &Path, to: &Path) -> Option<i32> {
         HOOK.with(|c| c.borrow_mut().as_mut().and_then(|h| h(from, to)))
+    }
+}
+
+/// Tests run something after a move across drives has copied, before it removes the original
+/// (to change the copy or the original in between).
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) mod after_copy {
+    use std::cell::RefCell;
+    use std::path::Path;
+    type Hook = Box<dyn FnMut(&Path, &Path)>;
+    thread_local!(static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) });
+    /// Clears the hook when dropped, also when a test fails.
+    pub(crate) struct Set;
+    impl Drop for Set {
+        fn drop(&mut self) {
+            HOOK.with(|c| *c.borrow_mut() = None);
+        }
+    }
+    #[must_use]
+    pub(crate) fn set(h: impl FnMut(&Path, &Path) + 'static) -> Set {
+        HOOK.with(|c| *c.borrow_mut() = Some(Box::new(h)));
+        Set
+    }
+    pub(super) fn run(from: &Path, to: &Path) {
+        HOOK.with(|c| {
+            if let Some(h) = c.borrow_mut().as_mut() {
+                h(from, to)
+            }
+        })
     }
 }
 
@@ -1351,6 +1382,84 @@ pub(crate) mod tests {
         }
         assert!(!d.join("a.txt").exists());
         assert_eq!(fs::read(d.join("b.txt")).unwrap(), b"source");
+        fs::remove_dir_all(&d).ok();
+    }
+
+    /// F-040: a move across drives (EXDEV) removes the original only while the copy it made is
+    /// still at the target and the original is still the item it copied.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_move_across_drives_keeps_its_source_if_its_copy_is_replaced_or_removed() {
+        let d = tmp("xdev-copy-gone");
+        fs::write(d.join("a.txt"), b"source").unwrap();
+        fs::write(d.join("c.txt"), b"source c").unwrap();
+        fs::create_dir(d.join("src")).unwrap();
+        fs::write(d.join("src/x"), b"x").unwrap();
+        let _h = excl_fails(libc::EXDEV);
+        {
+            // The copy is replaced by another file between the copy and the removal.
+            let _a = after_copy::set(|_, to| {
+                fs::remove_file(to).unwrap();
+                fs::write(to, b"stranger").unwrap();
+            });
+            let err = move_with(&d.join("a.txt"), &d.join("b.txt"), &Ctl::default()).unwrap_err();
+            assert!(err.contains("original was kept"), "{err}");
+        }
+        assert_eq!(fs::read(d.join("a.txt")).unwrap(), b"source");
+        assert_eq!(fs::read(d.join("b.txt")).unwrap(), b"stranger");
+        {
+            // The copy is removed.
+            let _a = after_copy::set(|_, to| fs::remove_file(to).unwrap());
+            let err = move_with(&d.join("c.txt"), &d.join("e.txt"), &Ctl::default()).unwrap_err();
+            assert!(err.contains("original was kept"), "{err}");
+        }
+        assert_eq!(fs::read(d.join("c.txt")).unwrap(), b"source c");
+        assert!(!d.join("e.txt").exists());
+        {
+            // A folder whose copy is swapped for another folder.
+            let _a = after_copy::set(|_, to| {
+                fs::rename(to, to.with_file_name("dst-copy")).unwrap();
+                fs::create_dir(to).unwrap();
+            });
+            let err = move_with(&d.join("src"), &d.join("dst"), &Ctl::default()).unwrap_err();
+            assert!(err.contains("original was kept"), "{err}");
+        }
+        assert_eq!(fs::read(d.join("src/x")).unwrap(), b"x");
+        assert!(fs::read_dir(d.join("dst")).unwrap().next().is_none());
+        fs::remove_dir_all(&d).ok();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_move_across_drives_never_removes_what_replaced_its_source() {
+        // F-040: the original is swapped for another item while it is copied.
+        let d = tmp("xdev-src-swapped");
+        fs::write(d.join("a.txt"), b"source").unwrap();
+        fs::create_dir(d.join("src")).unwrap();
+        fs::write(d.join("src/x"), b"x").unwrap();
+        let _h = excl_fails(libc::EXDEV);
+        {
+            let _a = after_copy::set(|from, _| {
+                fs::rename(from, from.with_extension("old")).unwrap();
+                fs::write(from, b"stranger").unwrap();
+            });
+            let err = move_with(&d.join("a.txt"), &d.join("b.txt"), &Ctl::default()).unwrap_err();
+            assert!(err.contains("original was kept") || err.contains("was left"), "{err}");
+        }
+        assert_eq!(fs::read(d.join("a.txt")).unwrap(), b"stranger");
+        assert_eq!(fs::read(d.join("a.old")).unwrap(), b"source");
+        assert_eq!(fs::read(d.join("b.txt")).unwrap(), b"source");
+        {
+            let _a = after_copy::set(|from, _| {
+                fs::rename(from, from.with_file_name("src-old")).unwrap();
+                fs::create_dir(from).unwrap();
+                fs::write(from.join("theirs"), b"theirs").unwrap();
+            });
+            let err = move_with(&d.join("src"), &d.join("dst"), &Ctl::default()).unwrap_err();
+            assert!(err.contains("original was kept") || err.contains("was left"), "{err}");
+        }
+        assert_eq!(fs::read(d.join("src/theirs")).unwrap(), b"theirs");
+        assert_eq!(fs::read(d.join("dst/x")).unwrap(), b"x");
         fs::remove_dir_all(&d).ok();
     }
 
