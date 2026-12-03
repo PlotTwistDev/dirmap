@@ -807,7 +807,8 @@ pub struct Undone {
     /// and is left on purpose) are reported in `errors` only.
     pub left: Vec<Step>,
     /// What `left` is judged against when tried again: a later change to a folder it made is
-    /// one after this time.
+    /// one after this time: the end of this playback, unless a folder made by a step in `left` had
+    /// already changed.
     pub left_since: Option<SystemTime>,
 }
 
@@ -828,6 +829,8 @@ pub fn undo_kept(steps: &[Step], since: Option<SystemTime>) -> Undone {
     let changed: Vec<bool> = steps.iter().map(|s| matches!(s, Step::Created(p, _) if since.is_some_and(|t| changed_since(p, t)))).collect();
     // Where items are that a step couldn't move back or take away, and whether it may yet.
     let mut held: Vec<(PathBuf, bool)> = Vec::new();
+    // Whether a folder made by a step still in effect was changed since.
+    let mut left_changed = false;
     for (i, s) in steps.iter().enumerate().rev() {
         if let Step::Moved { from, to, .. } = s
             && let Some(&again) = blocked.get(to)
@@ -945,14 +948,19 @@ pub fn undo_kept(steps: &[Step], since: Option<SystemTime>) -> Undone {
                 _ => {}
             }
             if again {
+                left_changed |= changed[i];
                 left.push(s.clone());
             }
         }
     }
     left.reverse();
+    // `left` goes back on the stack. When every folder it made in there was judged unchanged
+    // before this playback, a retry need only look for changes after it: what this playback
+    // moved out of such a folder isn't one (F-039). Otherwise the old time stays, so the change
+    // already seen still counts.
+    let left_since = since.map(|t| if left_changed { t } else { t.max(SystemTime::now()) });
     // `redo` is in the order they were undone: undoing it goes through it backwards, which is
     // the order of the original steps.
-    let left_since = since;
     Undone { errors, touched, redo, left, left_since }
 }
 
