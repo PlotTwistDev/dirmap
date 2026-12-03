@@ -1668,10 +1668,6 @@ pub(crate) mod tests {
         fs::remove_dir_all(&d).ok();
     }
 
-    /// F-040 (Codex turn 75): with both folders still the same items, a move across drives
-    /// removes from the original only what its copy holds unchanged. A child whose copy went,
-    /// one added or changed while it was copied, and the folders holding them, are kept.
-    #[cfg(target_os = "macos")]
     /// F-040 and F-041 on a real second volume, with no injected error: run by hand with
     /// `DIRMAP_XVOL` set to a folder on a disposable disk image (Q-011, Rich 3 Dec), and the
     /// test's own temporary folder on another volume. Checks the rename really crosses volumes.
@@ -1729,6 +1725,10 @@ pub(crate) mod tests {
         let _ = fs::remove_dir_all(&d);
     }
 
+    /// F-040 (Codex turn 75): with both folders still the same items, a move across drives
+    /// removes from the original only what its copy holds unchanged. A child whose copy went,
+    /// one added or changed while it was copied, and the folders holding them, are kept.
+    #[cfg(target_os = "macos")]
     #[test]
     fn a_folder_moved_across_drives_keeps_children_not_in_its_copy() {
         let d = tmp("xdev-children");
