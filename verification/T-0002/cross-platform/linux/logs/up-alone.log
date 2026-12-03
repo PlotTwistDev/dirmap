@@ -1,0 +1,68 @@
+commit=bfbaec4979adf4130ad799e3952c07f366db78c2 dirty=4 bin_sha256=5f1fc15590781a49915870bce660bbd6970930d8976976cb868f254e349e4456 scratch=/home/user/scratch-run/up-alone-20261203T095039Z-28896 user=vtest args=upload_ownership:: tmpdir=/home/user/scratch-run/up-alone-20261203T095039Z-28896/tmp
+
+running 10 tests
+test fsys::remote::upload_ownership::a_failed_folder_upload_removes_only_what_it_made ... FAILED
+test fsys::remote::upload_ownership::a_failed_upload_keeps_a_copied_file_replaced_with_one_of_the_same_size_and_time ... FAILED
+test fsys::remote::upload_ownership::a_failed_upload_leaves_a_folder_that_appears_at_its_name ... ok
+test fsys::remote::upload_ownership::a_failed_upload_removes_its_own_part ... ok
+test fsys::remote::upload_ownership::a_move_never_replaces_a_file_that_appears_at_its_name_while_it_uploads ... ok
+test fsys::remote::upload_ownership::a_move_with_a_server_removes_from_its_original_only_what_was_copied_unchanged ... ok
+test fsys::remote::upload_ownership::a_retry_after_a_failure_before_writing_never_continues_a_stale_part ... ok
+test fsys::remote::upload_ownership::a_retry_continues_the_part_it_wrote ... ok
+test fsys::remote::upload_ownership::an_upload_never_continues_a_part_it_did_not_write ... ok
+test fsys::remote::upload_ownership::uploads_to_free_names_still_complete ... ok
+
+failures:
+
+---- fsys::remote::upload_ownership::a_failed_folder_upload_removes_only_what_it_made stdout ----
+
+thread 'fsys::remote::upload_ownership::a_failed_folder_upload_removes_only_what_it_made' (29195) panicked at src/fsys/remote/mod.rs:3475:9:
+assertion `left == right` failed: ANOTHER CLIENT'S FILE MUST SURVIVE
+  left: None
+ right: Some(File([115, 111, 109, 101, 111, 110, 101, 32, 101, 108, 115, 101, 39, 115, 32, 102, 105, 108, 101], 7))
+stack backtrace:
+   0: __rustc::rust_begin_unwind
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:689:5
+   1: core::panicking::panic_fmt
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/panicking.rs:80:14
+   2: core::panicking::assert_failed_inner
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/panicking.rs:434:23
+   3: core::panicking::assert_failed::<core::option::Option<filescape::fsys::remote::upload_ownership::Node>, core::option::Option<filescape::fsys::remote::upload_ownership::Node>>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/panicking.rs:394:5
+   4: filescape::fsys::remote::upload_ownership::a_failed_folder_upload_removes_only_what_it_made
+             at ./src/fsys/remote/mod.rs:3475:9
+   5: filescape::fsys::remote::upload_ownership::a_failed_folder_upload_removes_only_what_it_made::{closure#0}
+             at ./src/fsys/remote/mod.rs:3464:58
+   6: <filescape::fsys::remote::upload_ownership::a_failed_folder_upload_removes_only_what_it_made::{closure#0} as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:250:5
+   7: <fn() -> core::result::Result<(), alloc::string::String> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:250:5
+note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace.
+
+---- fsys::remote::upload_ownership::a_failed_upload_keeps_a_copied_file_replaced_with_one_of_the_same_size_and_time stdout ----
+
+thread 'fsys::remote::upload_ownership::a_failed_upload_keeps_a_copied_file_replaced_with_one_of_the_same_size_and_time' (29196) panicked at src/fsys/remote/mod.rs:3577:9:
+what was left is named: Outcome { made: [], touched: [], steps: [], errors: ["Couldn't move tree: The server refused: permission denied; what it had copied, or folders now holding something, were left on the server: sftp://up@samemeta.upload.test/up/tree"], skipped: 0, stopped: false }
+stack backtrace:
+   0: __rustc::rust_begin_unwind
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:689:5
+   1: core::panicking::panic_fmt
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/panicking.rs:80:14
+   2: filescape::fsys::remote::upload_ownership::a_failed_upload_keeps_a_copied_file_replaced_with_one_of_the_same_size_and_time
+             at ./src/fsys/remote/mod.rs:3577:9
+   3: filescape::fsys::remote::upload_ownership::a_failed_upload_keeps_a_copied_file_replaced_with_one_of_the_same_size_and_time::{closure#0}
+             at ./src/fsys/remote/mod.rs:3559:89
+   4: <filescape::fsys::remote::upload_ownership::a_failed_upload_keeps_a_copied_file_replaced_with_one_of_the_same_size_and_time::{closure#0} as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:250:5
+   5: <fn() -> core::result::Result<(), alloc::string::String> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:250:5
+note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace.
+
+
+failures:
+    fsys::remote::upload_ownership::a_failed_folder_upload_removes_only_what_it_made
+    fsys::remote::upload_ownership::a_failed_upload_keeps_a_copied_file_replaced_with_one_of_the_same_size_and_time
+
+test result: FAILED. 8 passed; 2 failed; 0 ignored; 0 measured; 793 filtered out; finished in 2.43s
+
+exit=101

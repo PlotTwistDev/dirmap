@@ -1,0 +1,37 @@
+commit=5094773958048ce0182974455b9e4528eedb3477 dirty=1 bin_sha256=6ad72308b5ed990e525ed88e737c190769d7b6f898cd15289a131059b74d37c7 scratch=/home/user/scratch-run/fix-lookalike-20261203T094651Z-26500 user=vtest args=lookalike --nocapture tmpdir=/home/user/scratch-run/fix-lookalike-20261203T094651Z-26500/tmp
+
+running 1 test
+test transfer::tests::a_move_across_drives_keeps_its_source_if_its_copy_is_replaced_by_a_lookalike ... inode reused by the replacement: true
+
+thread 'transfer::tests::a_move_across_drives_keeps_its_source_if_its_copy_is_replaced_by_a_lookalike' (26804) panicked at src/transfer.rs:1629:9:
+assertion `left == right` failed: THE ORIGINAL MUST STAY: Ok(Some(Ident(65024, 737448)))
+  left: None
+ right: Some([115, 111, 117, 114, 99, 101])
+stack backtrace:
+   0: __rustc::rust_begin_unwind
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:689:5
+   1: core::panicking::panic_fmt
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/panicking.rs:80:14
+   2: core::panicking::assert_failed_inner
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/panicking.rs:434:23
+   3: core::panicking::assert_failed::<core::option::Option<&[u8]>, core::option::Option<&[u8]>>
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/panicking.rs:394:5
+   4: filescape::transfer::tests::a_move_across_drives_keeps_its_source_if_its_copy_is_replaced_by_a_lookalike
+             at ./src/transfer.rs:1629:9
+   5: filescape::transfer::tests::a_move_across_drives_keeps_its_source_if_its_copy_is_replaced_by_a_lookalike::{closure#0}
+             at ./src/transfer.rs:1610:86
+   6: <filescape::transfer::tests::a_move_across_drives_keeps_its_source_if_its_copy_is_replaced_by_a_lookalike::{closure#0} as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:250:5
+   7: <fn() -> core::result::Result<(), alloc::string::String> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:250:5
+note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace.
+FAILED
+
+failures:
+
+failures:
+    transfer::tests::a_move_across_drives_keeps_its_source_if_its_copy_is_replaced_by_a_lookalike
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 802 filtered out; finished in 0.32s
+
+exit=101

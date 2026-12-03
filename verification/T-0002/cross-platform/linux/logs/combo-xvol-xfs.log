@@ -1,0 +1,8 @@
+commit=75c1819d30f404749526d5ffd061970faf0fef49 dirty=0 bin_sha256=8cff09c58e39b04e7a4400f718853225bbe5debdd2963d36e7cee50e6b61dd4f scratch=/home/user/scratch-run/combo-xvol-xfs-20261203T100626Z-6665 user=vtest args=moves_to_a_real_second_volume --ignored tmpdir=/home/user/scratch-run/combo-xvol-xfs-20261203T100626Z-6665/tmp
+
+running 1 test
+test transfer::tests::moves_to_a_real_second_volume_remove_only_what_was_copied_unchanged ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 802 filtered out; finished in 0.01s
+
+exit=0

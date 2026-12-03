@@ -1,0 +1,24 @@
+/home/user/scratch-root: NOREPLACE onto taken=EEXIST onto free=0 plain_rename_replaces=yes case_insensitive=False hardlink=yes symlink=yes user_xattr=yes dev=65024 ino=787009 name_max=255
+/home/user/scratch-fs/t: NOREPLACE onto taken=EEXIST onto free=0 plain_rename_replaces=yes case_insensitive=False hardlink=yes symlink=yes user_xattr=yes dev=42 ino=22989 name_max=255
+/home/user/scratch-fs/e: NOREPLACE onto taken=EEXIST onto free=0 plain_rename_replaces=yes case_insensitive=False hardlink=yes symlink=yes user_xattr=yes dev=1792 ino=54 name_max=255
+/home/user/scratch-fs/xfs: NOREPLACE onto taken=EEXIST onto free=0 plain_rename_replaces=yes case_insensitive=False hardlink=yes symlink=yes user_xattr=yes dev=1793 ino=655501 name_max=255
+/home/user/scratch-fs/btrfs: NOREPLACE onto taken=EEXIST onto free=0 plain_rename_replaces=yes case_insensitive=False hardlink=yes symlink=yes user_xattr=yes dev=44 ino=23145 name_max=255
+/home/user/scratch-fs/exfat/vt: NOREPLACE onto taken=EEXIST onto free=0 plain_rename_replaces=yes case_insensitive=True hardlink=EPERM symlink=ENOSYS user_xattr=ENOTSUP dev=1795 ino=23015 name_max=255
+/home/user/scratch-root btime=1796289857
+/home/user/scratch-fs/t/vt btime=1796291468
+/home/user/scratch-fs/e/vt btime=1796291676
+/home/user/scratch-fs/xfs/vt btime=1796291501
+/home/user/scratch-fs/btrfs/vt btime=1796291501
+/home/user/scratch-fs/exfat/vt btime=0
+/                                           /dev/vda                                                                 ext4        rw,relatime,discard,no_prefetch_block_bitmaps,resv_strict,resuid=65534,resgid=65534
+|-/home/user/scratch-fs/t                   none                                                                     tmpfs       rw,relatime
+|-/home/user/scratch-fs/e                   /dev/loop0                                                               ext4        rw,relatime
+|-/home/user/scratch-fs/xfs                 /dev/loop1                                                               xfs         rw,relatime,inode64,logbufs=8,logbsize=32k,noquota
+|-/home/user/scratch-fs/exfat               /dev/loop3                                                               fuseblk     rw,nosuid,nodev,relatime,user_id=0,group_id=0,default_permissions,allow_other,blksize=4096
+`-/home/user/scratch-fs/btrfs               /dev/loop2                                                               btrfs       rw,relatime,discard=async,space_cache=v2,subvolid=5,subvol=/
+/home/user/scratch-root: inode reused after unlink+create=True (630785->630785); case-variant inodes=None
+/home/user/scratch-fs/t/vt: inode reused after unlink+create=False (22992->22993); case-variant inodes=None
+/home/user/scratch-fs/e/vt: inode reused after unlink+create=True (53->53); case-variant inodes=None
+/home/user/scratch-fs/xfs/vt: inode reused after unlink+create=False (655499->655500); case-variant inodes=None
+/home/user/scratch-fs/btrfs/vt: inode reused after unlink+create=False (23148->23149); case-variant inodes=None
+/home/user/scratch-fs/exfat/vt: inode reused after unlink+create=False (23018->23019); case-variant inodes=(23020, 23021)

@@ -1,0 +1,12 @@
+diff --git a/src/transfer.rs b/src/transfer.rs
+index cbf29e9..4f4c803 100644
+--- a/src/transfer.rs
++++ b/src/transfer.rs
+@@ -1729,6 +1729,7 @@ pub(crate) mod tests {
+         let _ = fs::remove_dir_all(&d);
+     }
+ 
++    #[cfg(target_os = "macos")]
+     #[test]
+     fn a_folder_moved_across_drives_keeps_children_not_in_its_copy() {
+         let d = tmp("xdev-children");

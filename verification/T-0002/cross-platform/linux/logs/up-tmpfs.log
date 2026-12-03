@@ -1,0 +1,17 @@
+commit=bfbaec4979adf4130ad799e3952c07f366db78c2 dirty=4 bin_sha256=5f1fc15590781a49915870bce660bbd6970930d8976976cb868f254e349e4456 scratch=/home/user/scratch-run/up-tmpfs-20261203T095108Z-29253 user=vtest args=upload_ownership:: tmpdir=/home/user/scratch-fs/t/vt
+
+running 10 tests
+test fsys::remote::upload_ownership::a_failed_folder_upload_removes_only_what_it_made ... ok
+test fsys::remote::upload_ownership::a_failed_upload_keeps_a_copied_file_replaced_with_one_of_the_same_size_and_time ... ok
+test fsys::remote::upload_ownership::a_failed_upload_leaves_a_folder_that_appears_at_its_name ... ok
+test fsys::remote::upload_ownership::a_failed_upload_removes_its_own_part ... ok
+test fsys::remote::upload_ownership::a_move_never_replaces_a_file_that_appears_at_its_name_while_it_uploads ... ok
+test fsys::remote::upload_ownership::a_move_with_a_server_removes_from_its_original_only_what_was_copied_unchanged ... ok
+test fsys::remote::upload_ownership::a_retry_after_a_failure_before_writing_never_continues_a_stale_part ... ok
+test fsys::remote::upload_ownership::a_retry_continues_the_part_it_wrote ... ok
+test fsys::remote::upload_ownership::an_upload_never_continues_a_part_it_did_not_write ... ok
+test fsys::remote::upload_ownership::uploads_to_free_names_still_complete ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 793 filtered out; finished in 2.02s
+
+exit=0
