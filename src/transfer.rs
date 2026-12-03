@@ -139,6 +139,9 @@ pub struct Receipt {
     pub in_bin: PathBuf,
     /// The bin's note of where it came from (removed when it's put back).
     pub info: Option<PathBuf>,
+    /// Which item was binned, read before it went and checked again at `in_bin` (F-035). Undo
+    /// puts back only that item. `None` when it couldn't be told.
+    pub id: Option<Ident>,
 }
 
 /// Which item a step made or moved: its device and file number, read without following a link
@@ -1132,7 +1135,7 @@ pub(crate) mod tests {
         let id = ident(&shut.join("moved"));
         let chain = [Step::Moved { from: d.join("a"), to: d.join("b"), id }, Step::Moved { from: d.join("b"), to: shut.join("moved"), id }];
         let made = Step::made(&shut.join("made"));
-        let binned = Step::Trashed { original: d.join("old"), receipt: Some(Receipt { in_bin: shut.join("bin/old"), info: None }) };
+        let binned = Step::Trashed { original: d.join("old"), receipt: Some(Receipt { in_bin: shut.join("bin/old"), info: None, id: ident(&shut.join("bin/old")) }) };
         let steps: Vec<Step> = chain.iter().cloned().chain([made.clone(), binned.clone()]).collect();
         fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).unwrap();
         if fs::symlink_metadata(shut.join("moved")).err().map(|e| e.kind()) != Some(io::ErrorKind::PermissionDenied) {
@@ -1167,7 +1170,7 @@ pub(crate) mod tests {
         let d = tmp("reallygone");
         let steps = [
             Step::Moved { from: d.join("p"), to: d.join("gone"), id: None },
-            Step::Trashed { original: d.join("o"), receipt: Some(Receipt { in_bin: d.join("bin/missing"), info: None }) },
+            Step::Trashed { original: d.join("o"), receipt: Some(Receipt { in_bin: d.join("bin/missing"), info: None, id: None }) },
             Step::Created(d.join("never"), None),
         ];
         let u = undo_kept(&steps, None);
@@ -1263,7 +1266,7 @@ pub(crate) mod tests {
         fs::write(d.join("moved.txt"), b"moved").unwrap();
         fs::write(d.join("binned"), b"binned").unwrap();
         fs::write(d.join("binned.info"), b"info").unwrap();
-        let receipt = Receipt { in_bin: d.join("binned"), info: Some(d.join("binned.info")) };
+        let receipt = Receipt { in_bin: d.join("binned"), info: Some(d.join("binned.info")), id: ident(&d.join("binned")) };
         let steps = vec![
             Step::Moved { from: d.join("orig.txt"), to: d.join("moved.txt"), id: ident(&d.join("moved.txt")) },
             Step::Trashed { original: d.join("restored"), receipt: Some(receipt.clone()) },
@@ -1340,7 +1343,7 @@ pub(crate) mod tests {
             let (errors, _, redo) = undo(&[Step::Moved { from: d.join("again.txt"), to: d.join(file), id: ident(&d.join(file)) }]);
             assert!(errors.len() == 1 && errors[0].contains(UNSAFE_RENAME) && redo.is_empty(), "{errors:?}");
         }
-        let receipt = Receipt { in_bin: d.join("binned"), info: Some(d.join("binned.info")) };
+        let receipt = Receipt { in_bin: d.join("binned"), info: Some(d.join("binned.info")), id: ident(&d.join("binned")) };
         check(restore(&receipt, &d.join("restored")).map(|_| ()));
         if refused {
             assert_eq!(fs::read(d.join("binned")).unwrap(), b"binned");
@@ -1560,6 +1563,103 @@ pub(crate) mod tests {
         assert!(u.redo.is_empty());
         assert_eq!(listed(&d), ["bin", "made", "moved"]);
         assert!(listed(&d.join("bin")).is_empty());
+        fs::remove_dir_all(&d).ok();
+    }
+
+    /// F-035: an item sent to the bin, the receipt Undo will use, and the one-step history.
+    #[cfg(unix)]
+    fn binned(d: &Path, text: &str) -> (Receipt, Vec<Step>) {
+        fs::write(d.join("o"), text).unwrap();
+        let r = actions::trash_keep(&d.join("o")).unwrap().expect("the test bin says where it went");
+        let steps = vec![Step::Trashed { original: d.join("o"), receipt: Some(r.clone()) }];
+        (r, steps)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn undo_never_restores_what_replaced_an_item_in_the_bin() {
+        // F-035: the receipt names the item that was binned, not just a place in the bin. If
+        // something else is at that place now, it isn't brought out; the step stays on Undo.
+        let d = tmp("f035swap");
+        let _bin = actions::test_bin::set(&d.join("bin"));
+        let (r, steps) = binned(&d, "ours");
+        assert!(r.id.is_some(), "the binned item's identity is recorded: {r:?}");
+        replace_with_stranger(&r.in_bin, "stranger");
+        let u = undo_kept(&steps, None);
+        assert_eq!(u.errors.len(), 1, "{:?}", u.errors);
+        assert!(u.errors[0].contains("replaced"), "{:?}", u.errors);
+        assert!(fs::symlink_metadata(d.join("o")).is_err(), "the stranger was brought out of the bin");
+        assert_eq!(fs::read_to_string(&r.in_bin).unwrap(), "stranger");
+        assert_eq!(u.left, steps);
+        assert!(u.redo.is_empty());
+        fs::remove_dir_all(&d).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn undo_never_restores_from_the_bin_an_item_it_cannot_identify() {
+        // F-035: no recorded identity (the bin was searched and the item there wasn't the one
+        // binned, or none could be read) is refused, not decided by the bin's path.
+        let d = tmp("f035none");
+        fs::create_dir_all(d.join("bin")).unwrap();
+        fs::write(d.join("bin/o"), "whose?").unwrap();
+        let steps = vec![Step::Trashed { original: d.join("o"), receipt: Some(Receipt { in_bin: d.join("bin/o"), info: None, id: None }) }];
+        let u = undo_kept(&steps, None);
+        assert_eq!(u.errors.len(), 1, "{:?}", u.errors);
+        assert!(u.errors[0].contains("couldn't tell"), "{:?}", u.errors);
+        assert!(fs::symlink_metadata(d.join("o")).is_err());
+        assert_eq!(fs::read_to_string(d.join("bin/o")).unwrap(), "whose?");
+        assert_eq!(u.left, steps);
+        fs::remove_dir_all(&d).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn undo_never_restores_from_the_bin_over_an_occupied_name() {
+        // F-035: something new at the original name stays; the binned item stays in the bin and
+        // the step on Undo, to put back once the name is free.
+        let d = tmp("f035occupied");
+        let _bin = actions::test_bin::set(&d.join("bin"));
+        let (r, steps) = binned(&d, "ours");
+        fs::write(d.join("o"), "someone's new file").unwrap();
+        let u = undo_kept(&steps, None);
+        assert_eq!(u.errors.len(), 1, "{:?}", u.errors);
+        assert!(u.errors[0].contains("already something"), "{:?}", u.errors);
+        assert_eq!(fs::read_to_string(d.join("o")).unwrap(), "someone's new file");
+        assert_eq!(fs::read_to_string(&r.in_bin).unwrap(), "ours");
+        assert_eq!(u.left, steps);
+        fs::remove_dir_all(&d).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restored_items_keep_their_identity_through_redo() {
+        // F-035: put back from the bin, binned again by Redo, put back again: each step records
+        // the item's own identity. And Redo won't bin a stranger that replaced the restored item.
+        let d = tmp("f035round");
+        let _bin = actions::test_bin::set(&d.join("bin"));
+        let (r, steps) = binned(&d, "ours");
+        let mine = r.id.unwrap();
+        let u = undo_kept(&steps, None);
+        assert!(u.errors.is_empty(), "{:?}", u.errors);
+        assert_eq!(fs::read_to_string(d.join("o")).unwrap(), "ours");
+        assert_eq!(u.redo, [Step::Created(d.join("o"), Some(mine))]);
+        // Redo: back to the bin, with a receipt bound to the same item.
+        let again = undo_kept(&u.redo, None);
+        assert!(again.errors.is_empty(), "{:?}", again.errors);
+        let [Step::Trashed { receipt: Some(r2), .. }] = again.redo.as_slice() else { panic!("{:?}", again.redo) };
+        assert_eq!(r2.id, Some(mine));
+        // Undo again: out of the bin again.
+        let back = undo_kept(&again.redo, None);
+        assert!(back.errors.is_empty(), "{:?}", back.errors);
+        assert_eq!(fs::read_to_string(d.join("o")).unwrap(), "ours");
+        // Someone replaces it: Redo leaves theirs.
+        replace_with_stranger(&d.join("o"), "stranger");
+        let refused = undo_kept(&back.redo, None);
+        assert_eq!(refused.errors.len(), 1, "{:?}", refused.errors);
+        assert!(refused.errors[0].contains("replaced"), "{:?}", refused.errors);
+        assert_eq!(fs::read_to_string(d.join("o")).unwrap(), "stranger");
+        assert_eq!(refused.left, back.redo);
         fs::remove_dir_all(&d).ok();
     }
 
@@ -1933,7 +2033,7 @@ pub(crate) mod tests {
         fs::create_dir_all(&bin).unwrap();
         fs::write(bin.join("f.txt"), "f").unwrap();
         fs::write(bin.join("f.txt.info"), "x").unwrap();
-        let r = Receipt { in_bin: bin.join("f.txt"), info: Some(bin.join("f.txt.info")) };
+        let r = Receipt { in_bin: bin.join("f.txt"), info: Some(bin.join("f.txt.info")), id: ident(&bin.join("f.txt")) };
         restore(&r, &d.join("back/f.txt")).unwrap();
         assert!(d.join("back/f.txt").exists() && !bin.join("f.txt.info").exists());
         assert!(restore(&r, &d.join("back/f.txt")).is_err());

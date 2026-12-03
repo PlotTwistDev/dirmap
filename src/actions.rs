@@ -203,7 +203,7 @@ pub fn trash_keep(path: &Path) -> Result<Option<crate::transfer::Receipt>, Strin
     let since = std::time::SystemTime::now() - std::time::Duration::from_secs(5);
     let told = trash_inner(path)?;
     if let Some(p) = told {
-        return Ok(Some(crate::transfer::Receipt { in_bin: p, info: None }));
+        return Ok(Some(crate::transfer::Receipt { in_bin: p, info: None, id: None }));
     }
     Ok(bin::find(&original, since))
 }
@@ -890,7 +890,7 @@ mod bin {
                 let Ok(bytes) = std::fs::read(e.path()) else { continue };
                 let Some((when, path)) = parse_i(&bytes) else { continue };
                 if path.to_lowercase() == want && best.as_ref().is_none_or(|b| when > b.0) {
-                    let r = Receipt { in_bin: user.path().join(format!("$R{}", &name[2..])), info: Some(e.path()) };
+                    let r = Receipt { in_bin: user.path().join(format!("$R{}", &name[2..])), info: Some(e.path()), id: None };
                     best = Some((when, r));
                 }
             }
@@ -966,7 +966,7 @@ mod bin {
                     continue;
                 }
                 let name = e.file_name().to_string_lossy().trim_end_matches(".trashinfo").to_string();
-                best = Some((when, Receipt { in_bin: bin.join("files").join(name), info: Some(e.path()) }));
+                best = Some((when, Receipt { in_bin: bin.join("files").join(name), info: Some(e.path()), id: None }));
             }
         }
         best.map(|b| b.1)
