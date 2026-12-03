@@ -690,7 +690,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn unsupported_drive_refuses_and_changes_nothing() {
         // P-010: on a drive that can't rename exclusively (exFAT/FAT answer ENOTSUP), a batch
@@ -711,7 +711,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn a_failed_rollback_reports_where_things_are_and_keeps_them_for_undo() {
         // F-016: the last rename fails, and while it rolls back something else takes the first
@@ -753,7 +753,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn a_failed_first_rename_rollback_is_reported_too() {
         // F-016: the second temporary rename fails, and the first can't go back either.

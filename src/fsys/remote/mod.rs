@@ -2837,7 +2837,7 @@ mod part_ownership {
     }
 
     #[test]
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     fn a_part_swapped_at_publication_is_not_left_in_place() {
         let (site, d, m) = setup("pubswap", None);
         let dest = d.join("download");
@@ -2862,7 +2862,7 @@ mod part_ownership {
     }
 
     #[test]
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     fn a_stranger_published_by_mistake_is_reported_where_it_is_even_when_its_old_name_is_taken() {
         let (site, d, m) = setup("pubswap2", None);
         let dest = d.join("download");
@@ -2897,7 +2897,7 @@ mod part_ownership {
     }
 
     #[test]
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     fn a_move_to_a_drive_without_exclusive_rename_keeps_its_source_if_its_copy_is_replaced() {
         // F-020: on an exFAT-like drive (ENOTSUP injected) the download is copied into a new file.
         // Another program unlinks that file during the copy and puts its own there.
@@ -2929,7 +2929,7 @@ mod part_ownership {
     }
 
     #[test]
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     fn a_drive_without_exclusive_rename_gets_a_new_file_never_a_replacement() {
         // Control: a free destination still gets the download (exFAT-like ENOTSUP injected).
         let (site, d, m) = setup("enotsup", None);
@@ -3106,7 +3106,7 @@ mod part_ownership {
     }
 
     #[test]
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     fn a_folder_swapped_just_after_it_is_made_is_never_taken_for_the_downloads_own() {
         // Codex's F-008/P-012 residual: just after the download's folder appears at its name,
         // another program moves it away and makes its own empty folder there.
@@ -3225,7 +3225,7 @@ mod part_ownership {
     }
 
     #[test]
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     fn a_folder_that_cannot_be_shown_to_be_the_downloads_own_is_kept_and_reported() {
         // A drive that can't rename exclusively (ENOTSUP injected, as on exFAT): the folder is
         // made at its name directly, so nothing shows it's still the download's own later. A
@@ -3653,7 +3653,7 @@ mod upload_ownership {
     /// each item that is as it was before the copy and whose copy is there, of the same kind and
     /// size. Anything else stays, with the folders holding it, and the move says the copy was
     /// made but the original was kept. `change` runs between the copy and the removal.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn a_move_with_a_server_removes_from_its_original_only_what_was_copied_unchanged() {
         type Change = Box<dyn FnMut(&Mem, &Mem, &Path)>;
