@@ -138,3 +138,35 @@ branch.
 `review/T-0002-linux-on-windows-fixes` tip `25941e2` (Windows fixes plus Linux fixes), after
 Codex reviews `5094773` and `57af79e`, the Windows thread rebuilds it on Windows, and macOS
 reruns the full suite at that commit.
+
+## 9. Rich's own Linux VMs (added 3 Dec, 12:30 UTC)
+
+Run natively by Claude through Remote Control on two VMs Rich set up. Logs stay on the VMs
+(paths below); nothing was committed or pushed from them. Same rules: normal user, fresh
+HOME/TMPDIR/XDG per run, `--test-threads=1`, scratch folders and disposable images only.
+
+| | Ubuntu VM | Rocky VM |
+| --- | --- | --- |
+| OS / kernel | Ubuntu 26.04.1 LTS, Linux 7.0.0-44-generic, x86_64, 12 CPU, 11 GiB | Rocky Linux 10.3, Linux 6.12.0-264.16.1.el10_3, x86_64 |
+| Root FS | ext4 (`/dev/sda2`, rw,relatime) | XFS (`/` and `/home`, reflink=1, bigtime=1, nrext64=1); `/dev/shm` tmpfs |
+| Rust | 1.97 (the project's toolchain). **Stable 1.100.1 fails to build**: `llama-cpp-sys-2` 0.1.161 `build.rs:1568` panics (NotFound) because it derives the target folder from `OUT_DIR`, whose layout changed in cargo 1.100 | 1.100.1 (built) |
+| Logs | `/home/rich/Projects/t0002-linux/logs/` | `/home/rich/Projects/dirmap-rocky/` |
+| `13d55c5` full suite | 744 / 6 / 31: the same 4 download + 2 upload failures as section 1 | 744 / 6 / 31, same 6 |
+| `64916f1` full suite | 769 / 2 / 32 (L-004 only) | 769 / 2 / 32 (L-004 only, 3 reruns) |
+| `25941e2` full suite | 769 / 2 / 32 (L-004 only) | 769 / 2 / 32 (L-004 only, 3 reruns) |
+| `25941e2` file-op tests on images (udisksctl, no sudo) | ext4 138/0, XFS 136/2, btrfs 136/2 (L-004) | - |
+| Real cross-FS Move (`DIRMAP_XVOL`) | **PASS** onto ext4, XFS and btrfs images | - |
+| Inode reused at once after unlink+create | root ext4 50/50, ext4 image 50/50, XFS 0/50, btrfs 0/50 | XFS (/home, /tmp) 0/200, tmpfs 0/200 |
+| `renameat2(RENAME_NOREPLACE)` | EEXIST on taken, ok on free: all | same: all |
+| statx birth time | present on all | present on all |
+
+**L-004 resolved:** listing order is hash order on root ext4, XFS and btrfs (`sub` before `a`)
+but was `a, sub` on a freshly made ext4 image. The Rocky run found the cause in
+`copy_tree_in` (unsorted `read_dir`) and proposed sorting by name. Recreated as
+`56e93fc` on **`review/T-0002-rocky-xfs-upload-order`** (on top of `25941e2`): uploads send a
+folder's items in name order. Full suite: **771 passed, 0 failed, 32 ignored** on cloud ext4
+(`logs/order-full-user.log`) and on Rocky XFS. Product change, small; needs Codex review.
+
+**Updated recommendation:** `review/T-0002-rocky-xfs-upload-order` tip `56e93fc`
+(Windows fixes + Linux fixes + upload order), after Codex review of `5094773`, `57af79e` and
+`56e93fc`, a Windows rebuild and a macOS full-suite rerun at that commit.
