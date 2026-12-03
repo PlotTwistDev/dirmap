@@ -1327,11 +1327,12 @@ pub(crate) mod tests {
         fs::remove_dir_all(&d).ok();
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     #[test]
     fn a_move_never_replaces_what_appeared_at_its_target() {
         // F-010: something made at the target after move_with's check (here, the check is
         // skipped by calling the rename directly) is never replaced, file or empty folder.
+        // Runs on Windows too (T-0002 Windows verification: there the rename replaced the file).
         let d = tmp("norep");
         fs::write(d.join("a.txt"), b"source").unwrap();
         fs::write(d.join("b.txt"), b"mine").unwrap();
@@ -3047,6 +3048,33 @@ mod link_tests {
         let there = make_link(&d.join("a.txt"), &d.join("b")).unwrap();
         assert_eq!(there, d.join("b").join("a.txt"));
         assert_eq!(fs::read(&there).unwrap(), b"x");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// F-042: a Windows shortcut is saved only to a name nothing else holds. Something that
+    /// appeared at the chosen `.lnk` name after make_link's free-name check (here, write_link is
+    /// called with that name directly) is left as it was, and the save fails with AlreadyExists.
+    #[cfg(windows)]
+    #[test]
+    fn a_shortcut_never_overwrites_what_appeared_at_its_name() {
+        let d = std::env::temp_dir().join(format!("fs-lnk-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("b")).unwrap();
+        fs::write(d.join("a.txt"), b"x").unwrap();
+        // Controls: shortcuts are made, beside and elsewhere, at the next free name.
+        let here = make_link(&d.join("a.txt"), &d).unwrap();
+        assert_eq!(here, d.join("a.txt - Shortcut.lnk"));
+        let again = make_link(&d.join("a.txt"), &d).unwrap();
+        assert_eq!(again, d.join("a.txt - Shortcut (2).lnk"));
+        let there = make_link(&d.join("a.txt"), &d.join("b")).unwrap();
+        assert!(fs::read(&there).unwrap().starts_with(&[0x4C, 0, 0, 0]), "a shell link");
+        // Someone else's file at the name.
+        let taken = d.join("b").join("a.txt - Shortcut (2).lnk");
+        fs::write(&taken, b"someone else's file").unwrap();
+        let e = write_link(&d.join("a.txt"), &taken).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists, "{e}");
+        assert_eq!(fs::read(&taken).unwrap(), b"someone else's file");
+        assert_eq!(fs::read(d.join("a.txt")).unwrap(), b"x");
         let _ = fs::remove_dir_all(&d);
     }
 }
