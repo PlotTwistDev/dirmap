@@ -3648,4 +3648,149 @@ mod upload_ownership {
         assert_eq!(fs::read(&src).unwrap(), MINE, "the source stays");
         let _ = fs::remove_dir_all(&d);
     }
+
+    /// Q-012 (Rich, 3 Dec): a Move with a server at either end removes from its original only
+    /// each item that is as it was before the copy and whose copy is there, of the same kind and
+    /// size. Anything else stays, with the folders holding it, and the move says the copy was
+    /// made but the original was kept. `change` runs between the copy and the removal.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_move_with_a_server_removes_from_its_original_only_what_was_copied_unchanged() {
+        type Change = Box<dyn FnMut(&Mem, &Mem, &Path)>;
+        const OTHER: &[u8] = b"THE ONLY COPY OF THESE BYTES"; // MINE's length, other bytes
+        fn tree(mem: &Mem) {
+            let mut f = mem.files.lock().unwrap();
+            f.insert("/up/tree".into(), Node::Dir);
+            f.insert("/up/tree/a".into(), Node::File(MINE.to_vec(), 100));
+            f.insert("/up/tree/sub".into(), Node::Dir);
+            f.insert("/up/tree/sub/b".into(), Node::File(MINE.to_vec(), 100));
+        }
+        fn local_tree(d: &Path) -> PathBuf {
+            let t = d.join("tree");
+            fs::create_dir_all(t.join("sub")).unwrap();
+            fs::write(t.join("a"), MINE).unwrap();
+            fs::write(t.join("sub/b"), MINE).unwrap();
+            t
+        }
+        // Moves `src` into `dest`, with `change` made between the copy and the removal.
+        fn run(src: &Path, dest: &Path, a: &Arc<Mem>, b: &Arc<Mem>, d: &Path, mut change: Change) -> crate::transfer::Outcome {
+            let (a, b, d) = (a.clone(), b.clone(), d.to_path_buf());
+            let _h = crate::transfer::after_copy::set(move |_, _| change(&a, &b, &d));
+            crate::transfer::transfer(&[src.to_path_buf()], dest, false, &mut |_| crate::transfer::Choice::Stop)
+        }
+        let put = |m: &Mem, p: &str, n: Node| {
+            m.files.lock().unwrap().insert(p.into(), n);
+        };
+
+        // Between two servers.
+        let s2s: Vec<(&str, Change, &[&str], &[&str])> = vec![
+            // (case, change, what must stay in the original, what must go)
+            ("gone", Box::new(|_, b, _| drop(b.files.lock().unwrap().remove("/up/tree/a"))), &["/up/tree/a"], &["/up/tree/sub/b", "/up/tree/sub"]),
+            ("cut", Box::new(|_, b, _| drop(b.files.lock().unwrap().insert("/up/tree/a".into(), Node::File(MINE[..5].to_vec(), 0)))), &["/up/tree/a"], &["/up/tree/sub/b"]),
+            ("added", Box::new(|a, _, _| drop(a.files.lock().unwrap().insert("/up/tree/sub/new".into(), Node::File(THEIRS.to_vec(), 7)))), &["/up/tree/sub/new", "/up/tree/sub"], &["/up/tree/a", "/up/tree/sub/b"]),
+            ("resized", Box::new(|a, _, _| drop(a.files.lock().unwrap().insert("/up/tree/a".into(), Node::File(THEIRS.to_vec(), 100)))), &["/up/tree/a"], &["/up/tree/sub/b"]),
+            ("retimed", Box::new(|a, _, _| drop(a.files.lock().unwrap().insert("/up/tree/a".into(), Node::File(OTHER.to_vec(), 200)))), &["/up/tree/a"], &["/up/tree/sub/b"]),
+            ("folder-swapped", Box::new(|a, _, _| {
+                let mut f = a.files.lock().unwrap();
+                f.remove("/up/tree/sub/b");
+                f.insert("/up/tree/sub".into(), Node::File(THEIRS.to_vec(), 7));
+            }), &["/up/tree/sub"], &["/up/tree/a"]),
+        ];
+        for (case, change, stay, go) in s2s {
+            let (sa, a, d) = server(&format!("s2s-{case}-a"), None, None);
+            let (sb, b, _) = server(&format!("s2s-{case}-b"), None, None);
+            tree(&a);
+            let before = a.files.lock().unwrap().clone();
+            let out = run(&path_of(&sa, "/up/tree"), &path_of(&sb, "/up"), &a, &b, &d, change);
+            for p in stay {
+                assert!(at(&a, p).is_some(), "S2S {case}: {p} MUST STAY IN THE ORIGINAL; {out:?}");
+                if let (Some(Node::File(was, _)), Some(Node::File(now, _))) = (before.get(*p), at(&a, p)) {
+                    assert!(now == *was || case == "resized" || case == "retimed", "{case}: {p} kept as it was");
+                }
+            }
+            for p in go {
+                assert_eq!(at(&a, p), None, "s2s {case}: {p} was copied unchanged, so it goes");
+            }
+            assert!(out.errors.iter().any(|e| e.contains("left")), "s2s {case}: the move says the original was kept: {out:?}");
+            let _ = fs::remove_dir_all(&d);
+        }
+        {
+            // A single file whose copy is replaced by one of another size.
+            let (sa, a, d) = server("s2s-file-a", None, None);
+            let (sb, b, _) = server("s2s-file-b", None, None);
+            put(&a, "/up/f", Node::File(MINE.to_vec(), 100));
+            let out = run(&path_of(&sa, "/up/f"), &path_of(&sb, "/up"), &a, &b, &d, Box::new(|_, b, _| drop(b.files.lock().unwrap().insert("/up/f".into(), Node::File(THEIRS.to_vec(), 7)))));
+            assert!(matches!(at(&a, "/up/f"), Some(Node::File(x, _)) if x == MINE), "S2S FILE: THE ORIGINAL MUST STAY; {out:?}");
+            assert!(!out.errors.is_empty());
+            let _ = fs::remove_dir_all(&d);
+        }
+        {
+            // Control: undisturbed, the whole original goes and the copy holds it all.
+            let (sa, a, d) = server("s2s-ok-a", None, None);
+            let (sb, b, _) = server("s2s-ok-b", None, None);
+            tree(&a);
+            let out = run(&path_of(&sa, "/up/tree"), &path_of(&sb, "/up"), &a, &b, &d, Box::new(|_, _, _| {}));
+            assert!(out.errors.is_empty(), "{out:?}");
+            assert_eq!(at(&a, "/up/tree"), None, "the original goes");
+            for p in ["/up/tree/a", "/up/tree/sub/b"] {
+                assert!(matches!(at(&b, p), Some(Node::File(x, _)) if x == MINE), "{p}");
+            }
+            let _ = fs::remove_dir_all(&d);
+        }
+
+        // From here to a server: a child whose copy went, and one added, stay here.
+        for case in ["up-gone", "up-added", "up-ok"] {
+            let (sb, b, d) = server(case, None, None);
+            let src = local_tree(&d);
+            let out = run(&src, &path_of(&sb, "/up"), &b, &b, &d, match case {
+                "up-gone" => Box::new(|_, b, _| drop(b.files.lock().unwrap().remove("/up/tree/a"))),
+                "up-added" => Box::new(|_, _, d| fs::write(d.join("tree/sub/new"), THEIRS).unwrap()),
+                _ => Box::new(|_, _, _| {}),
+            });
+            match case {
+                "up-gone" => {
+                    assert_eq!(fs::read(src.join("a")).unwrap(), MINE, "UPLOAD: A FILE WHOSE COPY WENT MUST STAY; {out:?}");
+                    assert!(!src.join("sub").exists(), "what was copied unchanged goes");
+                }
+                "up-added" => {
+                    assert_eq!(fs::read(src.join("sub/new")).unwrap(), THEIRS, "UPLOAD: A FILE ADDED AFTER THE COPY MUST STAY; {out:?}");
+                    assert!(!src.join("a").exists() && !src.join("sub/b").exists());
+                }
+                _ => {
+                    assert!(out.errors.is_empty(), "{out:?}");
+                    assert!(!src.exists());
+                }
+            }
+            let _ = fs::remove_dir_all(&d);
+        }
+
+        // From a server to here: a child whose copy went, and one added, stay on the server.
+        for case in ["down-gone", "down-added", "down-ok"] {
+            let (sa, a, d) = server(case, None, None);
+            tree(&a);
+            let dest = d.join("dest");
+            fs::create_dir_all(&dest).unwrap();
+            let out = run(&path_of(&sa, "/up/tree"), &dest, &a, &a, &d, match case {
+                "down-gone" => Box::new(|_, _, d| fs::remove_file(d.join("dest/tree/a")).unwrap()),
+                "down-added" => Box::new(|a, _, _| drop(a.files.lock().unwrap().insert("/up/tree/sub/new".into(), Node::File(THEIRS.to_vec(), 7)))),
+                _ => Box::new(|_, _, _| {}),
+            });
+            match case {
+                "down-gone" => {
+                    assert!(matches!(at(&a, "/up/tree/a"), Some(Node::File(x, _)) if x == MINE), "DOWNLOAD: A FILE WHOSE COPY WENT MUST STAY; {out:?}");
+                    assert_eq!(at(&a, "/up/tree/sub/b"), None);
+                }
+                "down-added" => {
+                    assert!(at(&a, "/up/tree/sub/new").is_some(), "DOWNLOAD: A FILE ADDED AFTER THE COPY MUST STAY; {out:?}");
+                    assert_eq!(at(&a, "/up/tree/a"), None);
+                }
+                _ => {
+                    assert!(out.errors.is_empty(), "{out:?}");
+                    assert_eq!(at(&a, "/up/tree"), None);
+                    assert_eq!(fs::read(dest.join("tree/sub/b")).unwrap(), MINE);
+                }
+            }
+            let _ = fs::remove_dir_all(&d);
+        }
+    }
 }
