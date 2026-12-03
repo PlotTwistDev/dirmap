@@ -1602,6 +1602,34 @@ pub(crate) mod tests {
 
     /// F-040: a move across drives (EXDEV) removes the original only while the copy it made is
     /// still at the target and the original is still the item it copied.
+    /// Linux (L-003): ext4, XFS and tmpfs give a new file the inode number of one just
+    /// removed, so device and inode alone can take a replacement for the copy. A copy replaced
+    /// by a file of the same size and modified time must still keep the original.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn a_move_across_drives_keeps_its_source_if_its_copy_is_replaced_by_a_lookalike() {
+        let d = tmp("xdev-lookalike");
+        fs::write(d.join("a.txt"), b"source").unwrap();
+        let _h = excl_fails(libc::EXDEV);
+        let reused = std::rc::Rc::new(std::cell::Cell::new(false));
+        let r2 = reused.clone();
+        let _a = after_copy::set(move |_, to| {
+            let old = fs::symlink_metadata(to).unwrap();
+            fs::remove_file(to).unwrap();
+            let f = fs::File::create(to).unwrap();
+            use std::io::Write;
+            (&f).write_all(b"STRNGR").unwrap();
+            f.set_modified(old.modified().unwrap()).unwrap();
+            drop(f);
+            r2.set(ident(to) == id_of(&old));
+        });
+        let r = move_with(&d.join("a.txt"), &d.join("b.txt"), &Ctl::default());
+        eprintln!("inode reused by the replacement: {}", reused.get());
+        assert_eq!(fs::read(d.join("b.txt")).unwrap(), b"STRNGR");
+        assert_eq!(fs::read(d.join("a.txt")).ok().as_deref(), Some(&b"source"[..]), "THE ORIGINAL MUST STAY: {r:?}");
+        fs::remove_dir_all(&d).ok();
+    }
+
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn a_move_across_drives_keeps_its_source_if_its_copy_is_replaced_or_removed() {
