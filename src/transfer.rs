@@ -1478,6 +1478,74 @@ pub(crate) mod tests {
         fs::remove_dir_all(&d).ok();
     }
 
+    /// F-040 (Codex turn 75): with both folders still the same items, a move across drives
+    /// removes from the original only what its copy holds unchanged. A child whose copy went,
+    /// one added or changed while it was copied, and the folders holding them, are kept.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_folder_moved_across_drives_keeps_children_not_in_its_copy() {
+        let d = tmp("xdev-children");
+        let mk = |name: &str| {
+            let s = d.join(name);
+            fs::create_dir_all(s.join("sub")).unwrap();
+            fs::write(s.join("x"), b"ONLY DATA").unwrap();
+            fs::write(s.join("y"), b"y").unwrap();
+            fs::write(s.join("sub/z"), b"z").unwrap();
+            s
+        };
+        let _h = excl_fails(libc::EXDEV);
+        let kept = |err: &str| assert!(err.contains("left"), "{err}");
+        {
+            // The copy of a child goes after it was copied.
+            let src = mk("a");
+            let _a = after_copy::set(|_, to| fs::remove_file(to.join("x")).unwrap());
+            kept(&move_with(&src, &d.join("a2"), &Ctl::default()).unwrap_err());
+            assert_eq!(fs::read(src.join("x")).unwrap(), b"ONLY DATA");
+            assert!(!src.join("y").exists() && !src.join("sub").exists(), "copied children still go");
+            assert_eq!(fs::read(d.join("a2/y")).unwrap(), b"y");
+        }
+        {
+            // New work is added to the original, at its top and inside a subfolder.
+            let src = mk("b");
+            let _a = after_copy::set(|from, _| {
+                fs::write(from.join("new-work"), b"NEVER COPIED").unwrap();
+                fs::write(from.join("sub/new-too"), b"NEVER COPIED").unwrap();
+            });
+            kept(&move_with(&src, &d.join("b2"), &Ctl::default()).unwrap_err());
+            assert_eq!(fs::read(src.join("new-work")).unwrap(), b"NEVER COPIED");
+            assert_eq!(fs::read(src.join("sub/new-too")).unwrap(), b"NEVER COPIED");
+            assert!(!src.join("x").exists() && !src.join("sub/z").exists());
+            assert_eq!(fs::read(d.join("b2/sub/z")).unwrap(), b"z");
+        }
+        {
+            // A child of the original is changed in place after it was copied.
+            let src = mk("c");
+            let _a = after_copy::set(|from, _| {
+                use std::io::Write;
+                fs::OpenOptions::new().append(true).open(from.join("x")).unwrap().write_all(b" + EDIT").unwrap();
+            });
+            kept(&move_with(&src, &d.join("c2"), &Ctl::default()).unwrap_err());
+            assert_eq!(fs::read(src.join("x")).unwrap(), b"ONLY DATA + EDIT");
+            assert_eq!(fs::read(d.join("c2/x")).unwrap(), b"ONLY DATA");
+        }
+        {
+            // A single file changed in place after it was copied.
+            fs::write(d.join("f.txt"), b"before").unwrap();
+            let _a = after_copy::set(|from, _| fs::write(from, b"after!").unwrap());
+            kept(&move_with(&d.join("f.txt"), &d.join("g.txt"), &Ctl::default()).unwrap_err());
+            assert_eq!(fs::read(d.join("f.txt")).unwrap(), b"after!");
+        }
+        {
+            // Undisturbed, the whole original goes, and the move is recorded.
+            let src = mk("e");
+            let id = move_with(&src, &d.join("e2"), &Ctl::default()).unwrap();
+            assert!(id.is_some() && !src.exists());
+            assert_eq!(fs::read(d.join("e2/x")).unwrap(), b"ONLY DATA");
+            assert_eq!(fs::read(d.join("e2/sub/z")).unwrap(), b"z");
+        }
+        fs::remove_dir_all(&d).ok();
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn undo_and_restore_on_an_unsupported_drive_keep_everything() {
