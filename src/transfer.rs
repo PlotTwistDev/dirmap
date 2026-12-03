@@ -1394,6 +1394,63 @@ pub(crate) mod tests {
         fs::remove_dir_all(&d).ok();
     }
 
+    /// Puts a new item (made while `p`'s item still exists, so it can't reuse its identity) at
+    /// `p` in its place, with an old modified time, as another program replacing it would.
+    fn replace_with_stranger(p: &Path, text: &str) {
+        let s = p.with_file_name("stranger-being-made");
+        fs::write(&s, text).unwrap();
+        fs::File::options().write(true).open(&s).unwrap().set_modified(SystemTime::now() - Duration::from_secs(3600)).unwrap();
+        actions::delete(p).unwrap();
+        fs::rename(&s, p).unwrap();
+    }
+
+    #[test]
+    fn undo_never_bins_what_replaced_a_copy() {
+        // F-015: a copy that someone else's item has replaced (an old modified time, so the
+        // changed-since check doesn't see it) is not Undo's to take away. The stranger stays,
+        // and the step stays on Undo.
+        let d = tmp("f015copy");
+        fs::create_dir_all(d.join("a")).unwrap();
+        fs::create_dir_all(d.join("b")).unwrap();
+        fs::write(d.join("a/x.txt"), "ours").unwrap();
+        fs::create_dir_all(d.join("a/dir")).unwrap();
+        let out = transfer(&[d.join("a/x.txt"), d.join("a/dir")], &d.join("b"), true, &mut |_| Choice::Stop);
+        assert!(out.errors.is_empty(), "{:?}", out.errors);
+        let done = SystemTime::now();
+        replace_with_stranger(&d.join("b/x.txt"), "stranger");
+        replace_with_stranger(&d.join("b/dir"), "stranger dir");
+        let _bin = actions::test_bin::set(&d.join("bin"));
+        let u = undo_kept(&out.steps, Some(done));
+        assert_eq!(fs::read_to_string(d.join("b/x.txt")).unwrap(), "stranger");
+        assert_eq!(fs::read_to_string(d.join("b/dir")).unwrap(), "stranger dir");
+        assert!(listed(&d.join("bin")).is_empty(), "binned: {:?}", listed(&d.join("bin")));
+        assert_eq!(u.errors.len(), 2, "{:?}", u.errors);
+        assert!(u.errors.iter().all(|e| e.contains("replaced")), "{:?}", u.errors);
+        assert_eq!(u.left, out.steps);
+        fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn undo_never_moves_back_what_replaced_a_moved_item() {
+        // F-015: an item moved away and then replaced at its new place by someone else's is
+        // not moved back. The stranger stays, nothing appears at
+        // the old place, and the steps stay on Undo.
+        let d = tmp("f015move");
+        fs::create_dir_all(d.join("a")).unwrap();
+        fs::create_dir_all(d.join("b")).unwrap();
+        fs::write(d.join("a/m.txt"), "ours").unwrap();
+        let out = transfer(&[d.join("a/m.txt")], &d.join("b"), false, &mut |_| Choice::Stop);
+        assert!(out.errors.is_empty(), "{:?}", out.errors);
+        replace_with_stranger(&d.join("b/m.txt"), "stranger");
+        let u = undo_kept(&out.steps, None);
+        assert_eq!(fs::read_to_string(d.join("b/m.txt")).unwrap(), "stranger");
+        assert!(fs::symlink_metadata(d.join("a/m.txt")).is_err(), "the stranger was moved back");
+        assert_eq!(u.errors.len(), 1, "{:?}", u.errors);
+        assert!(u.errors[0].contains("replaced"), "{:?}", u.errors);
+        assert_eq!(u.left, out.steps);
+        fs::remove_dir_all(&d).ok();
+    }
+
     #[test]
     fn copy_merge_keeps_source_folders() {
         // F-003: merging a copied folder into one of the same name must leave the source alone,
