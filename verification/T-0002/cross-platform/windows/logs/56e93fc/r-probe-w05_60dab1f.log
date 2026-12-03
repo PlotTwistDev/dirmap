@@ -1,0 +1,31 @@
+﻿# commit 60dab1f206e0f70651b0ad6a712dcb0fd97e9ee4 dirty=5 exe_sha256=6f82b0366e29df94e103efa7bdbfec54edfd78582cccef3948a142d417cd635b exe=C:\Users\rsean\filescape-t0002-bins\filescape-probes-60dab1f.exe args=w05_ --nocapture TEMP=C:\Users\rsean\filescape-scratch\t0002-20261203T092624Z\run-r-probe-w05_60dab1f\tmp started=2026-12-03T12:39:32.5036500Z
+
+running 1 test
+test transfer::win_probes::w05_rename_no_replace ... EVIDENCE w05 before
+EVIDENCE w05   /|dir|-|-|d280445480444169:00000000000000000009000000069879
+EVIDENCE w05   a.txt|file|6|41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d|d280445480444169:0000000000000000002d000000069883
+EVIDENCE w05   b.txt|file|4|3fd30542fe3f61b14bd4a4b2dc0b6fb30fa6f63ebce52dd1778aaa8c4dc02cff|d280445480444169:0000000000000000000800000006988b
+EVIDENCE w05 file onto existing file: Err(Os { code: 183, kind: AlreadyExists, message: "Cannot create a file when that file already exists." })
+EVIDENCE w05   /|dir|-|-|d280445480444169:00000000000000000009000000069879
+EVIDENCE w05   a.txt|file|6|41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d|d280445480444169:0000000000000000002d000000069883
+EVIDENCE w05   b.txt|file|4|3fd30542fe3f61b14bd4a4b2dc0b6fb30fa6f63ebce52dd1778aaa8c4dc02cff|d280445480444169:0000000000000000000800000006988b
+CHECK w05 PASS file onto an existing file refused with AlreadyExists
+CHECK w05 PASS existing b.txt kept (bytes and file id)
+CHECK w05 PASS source a.txt still at its name
+EVIDENCE w05 folder onto empty folder: Err(Os { code: 183, kind: AlreadyExists, message: "Cannot create a file when that file already exists." })
+EVIDENCE w05   /|dir|-|-|d280445480444169:00000000000000000009000000069879
+EVIDENCE w05   a.txt|file|6|41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d|d280445480444169:0000000000000000002d000000069883
+EVIDENCE w05   b.txt|file|4|3fd30542fe3f61b14bd4a4b2dc0b6fb30fa6f63ebce52dd1778aaa8c4dc02cff|d280445480444169:0000000000000000000800000006988b
+EVIDENCE w05   empty/|dir|-|-|d280445480444169:000000000000000000120000000698ba
+EVIDENCE w05   src/|dir|-|-|d280445480444169:0000000000000000000800000006988c
+EVIDENCE w05   src/x|file|1|2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881|d280445480444169:0000000000000000000800000006988e
+CHECK w05 PASS folder onto an empty folder refused
+CHECK w05 PASS both folders as they were
+CHECK w05 PASS free target renames (Ok(()))
+CHECK w05 PASS case-only rename of the same file (Ok(()), names ["a.txt", "b.txt", "empty", "FREE-DST.txt", "src"])
+CHECK w05 PASS move_with reports occupied target (There's already something at C:\Users\rsean\filescape-scratch\t0002-20261203T092624Z\probes\w05\b.txt.)
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 741 filtered out; finished in 0.01s
+
+# exit 0 finished=2026-12-03T12:39:33.0824877Z

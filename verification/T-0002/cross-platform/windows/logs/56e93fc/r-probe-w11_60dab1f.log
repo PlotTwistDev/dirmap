@@ -1,0 +1,15 @@
+﻿# commit 60dab1f206e0f70651b0ad6a712dcb0fd97e9ee4 dirty=5 exe_sha256=6f82b0366e29df94e103efa7bdbfec54edfd78582cccef3948a142d417cd635b exe=C:\Users\rsean\filescape-t0002-bins\filescape-probes-60dab1f.exe args=w11_ --nocapture TEMP=C:\Users\rsean\filescape-scratch\t0002-20261203T092624Z\run-r-probe-w11_60dab1f\tmp started=2026-12-03T12:39:33.6189698Z
+
+running 1 test
+test transfer::win_probes::w11_f042_link_save_over_existing ... EVIDENCE w11 made C:\Users\rsean\filescape-scratch\t0002-20261203T092624Z\probes\w11\links\report.txt - Shortcut.lnk and C:\Users\rsean\filescape-scratch\t0002-20261203T092624Z\probes\w11\links\report.txt - Shortcut (2).lnk
+CHECK w11 PASS first link name
+CHECK w11 PASS second link takes the next free name
+CHECK w11 PASS a .lnk was written (starts with the shell link header)
+EVIDENCE w11 write_link over an existing file: Err(Custom { kind: AlreadyExists, error: Error { code: HRESULT(0x80070050), message: "The file exists." } }); sha/id before ("e29e62224147efda4adfc604e8845bd95823e56ac0a399c5241a739ba087fb0e", "d280445480444169:0000000000000000001200000007eecc") after ("e29e62224147efda4adfc604e8845bd95823e56ac0a399c5241a739ba087fb0e", "d280445480444169:0000000000000000001200000007eecc")
+CHECK w11 PASS F-042: the unrelated file at the chosen name is left as it was
+CHECK w11 PASS source of the link untouched
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 741 filtered out; finished in 0.08s
+
+# exit 0 finished=2026-12-03T12:39:33.7819069Z

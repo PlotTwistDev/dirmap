@@ -1,0 +1,12 @@
+﻿# commit 60dab1f206e0f70651b0ad6a712dcb0fd97e9ee4 dirty=5 exe_sha256=6f82b0366e29df94e103efa7bdbfec54edfd78582cccef3948a142d417cd635b exe=C:\Users\rsean\filescape-t0002-bins\filescape-probes-60dab1f.exe args=w06_ --nocapture TEMP=C:\Users\rsean\filescape-scratch\t0002-20261203T092624Z\run-r-probe-w06_60dab1f\tmp started=2026-12-03T12:39:33.3085331Z
+
+running 1 test
+test transfer::win_probes::w06_rename_box ... CHECK w06 PASS rename onto a name taken in another case refused (Err("There's already something called Y.TXT here."))
+CHECK w06 PASS case-only rename works and keeps the file (Ok("C:\\Users\\rsean\\filescape-scratch\\t0002-20261203T092624Z\\probes\\w06\\X.txt"), ["X.txt", "y.txt"])
+CHECK w06 PASS case-only folder rename (Ok("C:\\Users\\rsean\\filescape-scratch\\t0002-20261203T092624Z\\probes\\w06\\Folder"))
+CHECK w06 PASS long Unicode name (218 UTF-16 units) (Ok(()))
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 741 filtered out; finished in 0.00s
+
+# exit 0 finished=2026-12-03T12:39:33.3878121Z
