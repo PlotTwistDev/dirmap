@@ -720,10 +720,11 @@ pub fn has_links(_md: &fs::Metadata) -> bool {
 /// Count each hard-linked file's space once in the whole of `tree` (scanned from `root`, sizes
 /// shown by `m`), as a full scan does, after parts of it were read again on their own: a name
 /// read again gets its whole size on disk, a folder read again counts its links by itself, and
-/// a name deleted may have been the one carrying the space. Reads the metadata of files marked
-/// [`Node::linked`] again, and of files whose size is in `also` (sizes of names that just got
-/// another name: the older name isn't marked yet). Each file keeps its space on the name that
-/// had it, if that's still there.
+/// a name deleted may have been the one carrying the space, and a file written through one name
+/// changed under all of them. Reads the metadata of files marked [`Node::linked`] again, and of
+/// files whose size is in `also` (sizes of names that just got another name: the older name
+/// isn't marked yet), and gives every name the file's current length and modification time.
+/// Each file keeps its space on the name that had it, if that's still there.
 #[cfg(unix)]
 pub fn relink(tree: &mut Node, root: &Path, also: &[u64], m: Metric) {
     use std::collections::HashMap;
@@ -758,27 +759,29 @@ pub fn relink(tree: &mut Node, root: &Path, also: &[u64], m: Metric) {
         }
         files.entry(key).or_default().push((at, md, had));
     }
-    let mut set: HashMap<Vec<u32>, (u64, bool)> = HashMap::new();
+    // What each name gets: (space on disk, still linked, length, modified).
+    type Got = (u64, bool, u64, i64);
+    let mut set: HashMap<Vec<u32>, Got> = HashMap::new();
     for key in order {
         let names = &files[&key];
         let keep = names.iter().position(|n| n.2).unwrap_or(0);
         for (i, (at, md, _)) in names.iter().enumerate() {
             let alloc = if i == keep { on_disk(md, PathBuf::new, 0).0 } else { 0 };
-            set.insert(at.clone(), (alloc, has_links(md)));
+            set.insert(at.clone(), (alloc, has_links(md), md.len(), mtime(md)));
         }
     }
-    fn put(n: &mut Node, at: &mut Vec<u32>, set: &HashMap<Vec<u32>, (u64, bool)>, m: Metric) -> bool {
+    fn put(n: &mut Node, at: &mut Vec<u32>, set: &HashMap<Vec<u32>, Got>, m: Metric) -> bool {
         let mut changed = false;
         for i in 0..n.children.len() {
             at.push(i as u32);
             let c = &mut n.children[i];
             if c.is_dir {
                 changed |= put(c, at, set, m);
-            } else if let Some(&(alloc, linked)) = set.get(at.as_slice()) {
+            } else if let Some(&(alloc, linked, logical, modified)) = set.get(at.as_slice()) {
                 c.linked = linked;
-                if c.alloc != alloc {
-                    c.alloc = alloc;
-                    c.size = m.pick(c.logical, alloc, c.flags);
+                if (c.alloc, c.logical, c.modified) != (alloc, logical, modified) {
+                    (c.alloc, c.logical, c.modified) = (alloc, logical, modified);
+                    c.size = m.pick(logical, alloc, c.flags);
                     changed = true;
                 }
             }

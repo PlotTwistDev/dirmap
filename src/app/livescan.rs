@@ -481,6 +481,39 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// A hard-linked file written through one name changes length under every name, though only
+    /// the written name is noticed: in either size mode the tree matches a fresh scan (F-056).
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_file_written_through_one_name_grows_under_all() {
+        use std::io::Write;
+        for m in [scan::Metric::Disk, scan::Metric::Logical] {
+            let dir = scratch(&format!("grow-{m:?}"));
+            let (d1, d2) = (dir.join("d1"), dir.join("d2"));
+            std::fs::create_dir(&d1).unwrap();
+            std::fs::create_dir(&d2).unwrap();
+            let (a, b) = (d1.join("a.bin"), d2.join("b.bin"));
+            std::fs::write(&a, vec![5u8; 65536]).unwrap();
+            std::fs::hard_link(&a, &b).unwrap();
+            let opts = Options { metric: m, ..Options::default() };
+            let mut tree = scan_of(&dir, &opts);
+            let seen = |n: &Node| (totals(n), n.size, n.modified);
+            assert_eq!(seen(&tree), seen(&scan_of(&dir, &opts)));
+
+            std::fs::OpenOptions::new().append(true).open(&a).unwrap().write_all(&[6u8; 65536]).unwrap();
+            apply(&mut tree, &dir, std::slice::from_ref(&a), &opts);
+            let fresh = scan_of(&dir, &opts);
+            assert_eq!(fresh.logical, 2 * 131072, "{m:?}");
+            assert_eq!(seen(&tree), seen(&fresh), "{m:?}: after writing through {a:?}");
+            // Which name carries the space differs between scans; every name's length doesn't.
+            for d in ["d1", "d2"] {
+                let at = |t: &Node| t.children.iter().find(|c| &*c.name == d).map(|n| (n.files, n.logical, n.modified)).unwrap();
+                assert_eq!(at(&tree), at(&fresh), "{m:?}: folder {d}");
+            }
+            std::fs::remove_dir_all(&dir).ok();
+        }
+    }
+
     #[test]
     fn partial_downloads_are_left_out() {
         assert!(partial_download(Path::new("Downloads/movie.mp4.crdownload")));
