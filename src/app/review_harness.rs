@@ -3711,6 +3711,17 @@ fn review_t3_map() {
     );
 
     // ---- MV-009: Modern tag with the app's icon and its name without .app ----
+    // The fixture's Foo.app has a real Info.plist naming AppIcon.icns: an orange square with a
+    // blue square in the middle. The icon loads on its own thread: wait until the app's icon has
+    // been asked for and has arrived (bounded), rather than for a fixed time after the map.
+    let foo_path = tree_dir.join(&app);
+    d.wait_for("Foo.app icon loaded", Duration::from_secs(20), |d| {
+        let (asked, pending, tex) = d.app.icons.review_app_icon(&foo_path);
+        asked && !pending && tex.is_some()
+    });
+    d.settle(Duration::from_millis(300));
+    let (_, _, foo_tex) = d.app.icons.review_app_icon(&foo_path);
+    let foo_tex = foo_tex.unwrap();
     let app_r = d.tile(&app).unwrap();
     let tag: Vec<String> = d
         .painted
@@ -3718,26 +3729,69 @@ fn review_t3_map() {
         .filter(|p| app_r.intersects(p.rect) && p.text.starts_with("Foo"))
         .map(|p| p.text.clone())
         .collect();
-    let icon = d
+    let icon_meshes: Vec<Rect> = d
         .images
         .iter()
-        .filter(|(r, _, id)| {
-            inside(app_r, *r)
-                && r.width() >= 32.0
-                && r.width() <= 129.0
-                && !d.textures.get(id).is_some_and(|i| i.size[0] > 1000)
-        })
-        .count();
+        .filter(|(r, _, id)| inside(app_r, *r) && *id == foo_tex)
+        .map(|(r, _, _)| *r)
+        .collect();
+    // What the loaded texture holds: the fixture icon's two colours, blue in the middle. The
+    // system masks it to its rounded square and colour-manages it (orange arrives as about
+    // (238, 130, 49)), hence the tolerance.
+    let near = |c: egui::Color32, rgb: (i32, i32, i32)| {
+        (c.r() as i32 - rgb.0).abs() <= 60
+            && (c.g() as i32 - rgb.1).abs() <= 60
+            && (c.b() as i32 - rgb.2).abs() <= 60
+            && c.a() > 200
+    };
+    let (orange, blue) = ((255, 122, 0), (0, 90, 255));
+    let px = d.textures.get(&foo_tex).cloned();
+    let (n_or, n_bl, n_all, mid_blue, size) = match &px {
+        Some(img) => {
+            let [w, h] = img.size;
+            // Kept as evidence: the icon exactly as the app received it.
+            let raw: Vec<u8> = img
+                .pixels
+                .iter()
+                .flat_map(|c| c.to_srgba_unmultiplied())
+                .collect();
+            if let Some(i) = image::RgbaImage::from_raw(w as u32, h as u32, raw) {
+                let _ = i.save(out.join("foo-icon.png"));
+            }
+            let n_or = img.pixels.iter().filter(|c| near(**c, orange)).count();
+            let n_bl = img.pixels.iter().filter(|c| near(**c, blue)).count();
+            (
+                n_or,
+                n_bl,
+                w * h,
+                near(img.pixels[(h / 2) * w + w / 2], blue),
+                [w, h],
+            )
+        }
+        None => (0, 0, 0, false, [0, 0]),
+    };
     check!(
         "MV-009",
-        "Modern (default) tag on the app reads \"Foo  <size>\" (no .app); an image is drawn in the app's region",
+        "Modern (default) tag on the app reads \"Foo  <size>\" (no .app)",
         d.app.view().tile_style == crate::settings::TileStyle::Modern
             && tag
                 .iter()
                 .any(|t| *t == format!("Foo  {}", human(alloc_of(&app))))
-            && !tag.iter().any(|t| t.contains("Foo.app"))
-            && icon >= 1,
-        format!("tags {tag:?}; images in app region {icon}")
+            && !tag.iter().any(|t| t.contains("Foo.app")),
+        format!("tags {tag:?}")
+    );
+    check!(
+        "MV-009",
+        "the app's own icon (the fixture's AppIcon.icns: orange, blue middle) is drawn in its region",
+        icon_meshes.len() == 1
+            && icon_meshes[0].width() >= 32.0
+            && icon_meshes[0].width() <= 129.0
+            && mid_blue
+            && n_or * 20 >= n_all
+            && n_bl * 20 >= n_all,
+        format!(
+            "meshes with the app's texture {icon_meshes:?}; texture {size:?}: orange {n_or}, blue {n_bl} of {n_all}, middle blue {mid_blue}"
+        )
     );
 
     // ---- MV-031 / MV-032: hover ----
@@ -4509,6 +4563,177 @@ fn review_t3_map() {
     }
     d.settle(Duration::from_millis(400));
     d.dump(&out, "m05-end");
+
+    let v = serde_json::json!({"checks": checks, "log": d.log});
+    std::fs::write(
+        out.join("result.json"),
+        serde_json::to_string_pretty(&v).unwrap(),
+    )
+    .unwrap();
+    let failed: Vec<&serde_json::Value> = checks.iter().filter(|c| c["ok"] == false).collect();
+    eprintln!("{} checks, {} failed", checks.len(), failed.len());
+    assert!(ok, "failed: {failed:#?}");
+}
+
+/// File types list virtualization (MV-128, the File types part): with hundreds of types, the
+/// list lays out only the rows on screen, before and after scrolling.
+#[test]
+#[ignore = "drives the real app; needs DIRMAP_REVIEW_HARNESS=<scratch folder> and the review sandbox"]
+fn review_t3_types_virt() {
+    let Ok(root) = std::env::var("DIRMAP_REVIEW_HARNESS") else {
+        return;
+    };
+    let root = PathBuf::from(root);
+    assert!(
+        root.to_string_lossy()
+            .contains("/collab-scratch/filescape/"),
+        "refusing to run outside the scratch sandbox"
+    );
+    let want: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(std::env::var("DIRMAP_REVIEW_EXPECT").unwrap()).unwrap(),
+    )
+    .unwrap();
+    let tree_dir = root.join("v");
+    let out = root.join("harness-out");
+    std::fs::create_dir_all(&out).unwrap();
+    let mut checks: Vec<serde_json::Value> = Vec::new();
+    let mut ok = true;
+    macro_rules! check {
+        ($id:expr, $what:expr, $cond:expr, $seen:expr) => {{
+            let c: bool = $cond;
+            let seen: String = $seen;
+            eprintln!("CHECK {} {} {}: {}", if c { "ok  " } else { "FAIL" }, $id, $what, seen);
+            checks.push(serde_json::json!({"row": $id, "check": $what, "ok": c, "seen": seen}));
+            ok &= c;
+        }};
+    }
+    let exts: Vec<(String, u64, u64)> = want["exts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                e[0].as_str().unwrap().to_owned(),
+                e[1].as_u64().unwrap(),
+                e[2].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    let n = exts.len();
+    let order: Vec<String> = exts.iter().map(|e| format!(".{}", e.0)).collect();
+
+    let mut d = Driver::new(tree_dir.clone());
+    d.wait_for("backup notice", Duration::from_secs(20), |d| {
+        d.has_label("OK")
+    });
+    d.settle(Duration::from_millis(500));
+    d.click(Some("Button"), "OK");
+    d.wait_for("analysis finished", Duration::from_secs(90), |d| {
+        d.analysis_done() && d.app.summary().is_some()
+    });
+    d.settle(Duration::from_millis(800));
+    d.dump(&out, "v01-analysis");
+
+    let app_exts: Vec<(String, u64, u64)> = d
+        .app
+        .exts
+        .iter()
+        .map(|e| (e.ext.clone(), e.bytes, e.files))
+        .collect();
+    check!(
+        "MV-128",
+        "the File types list holds every type (oracle: per-extension du bytes and files, largest first)",
+        n >= 200 && app_exts == exts,
+        format!("app {} types, oracle {n}", app_exts.len())
+    );
+
+    let side = Rect::from_min_max(Pos2::new(918.0, 100.0), Pos2::new(1240.0, 800.0));
+    let is_type =
+        |t: &str| t.len() == 5 && t.starts_with(".e") && t[2..].bytes().all(|b| b.is_ascii_digit());
+    // Measure one frame: visible type names (in order, top to bottom), and the type-name text
+    // shapes the list submitted before any clipping.
+    let measure = |d: &Driver| {
+        let mut vis: Vec<(f32, String)> = d
+            .painted
+            .iter()
+            .filter(|p| side.intersects(p.rect) && is_type(&p.text))
+            .map(|p| (p.rect.center().y, p.text.clone()))
+            .collect();
+        vis.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let sub = d
+            .submitted
+            .iter()
+            .filter(|(t, r)| is_type(t) && r.left() >= side.left() - 1.0)
+            .count();
+        (vis.into_iter().map(|v| v.1).collect::<Vec<_>>(), sub)
+    };
+    // The list's own area is under the header and the app panel; a generous screenful bound.
+    let screenful = (side.height() / 20.0).ceil() as usize + 2; // ROW_H is 20
+    let consecutive = |vis: &[String]| -> Option<usize> {
+        let i = order.iter().position(|o| *o == vis[0])?;
+        (order.get(i..i + vis.len())? == vis).then_some(i)
+    };
+
+    let (vis0, sub0) = measure(&d);
+    let start0 = if vis0.is_empty() {
+        None
+    } else {
+        consecutive(&vis0)
+    };
+    check!(
+        "MV-128",
+        "File types at the top: visible rows are the largest types in order",
+        vis0.len() >= 10 && start0 == Some(0),
+        format!(
+            "visible {} from {:?}: {:?}..",
+            vis0.len(),
+            start0,
+            vis0.first()
+        )
+    );
+    check!(
+        "MV-128",
+        "File types pre-clip: type-name text shapes submitted <= a screenful (not one per type)",
+        sub0 >= vis0.len() && sub0 <= screenful && sub0 * 5 < n,
+        format!(
+            "submitted {sub0}, visible {}, screenful {screenful}, types {n}",
+            vis0.len()
+        )
+    );
+
+    // Scroll the list well down; the rows shown are later ones, still only a screenful laid out.
+    let at = Pos2::new(1080.0, 500.0);
+    for _ in 0..6 {
+        d.wheel(at, -12.0);
+    }
+    d.settle(Duration::from_millis(600));
+    d.dump(&out, "v02-scrolled");
+    let (vis1, sub1) = measure(&d);
+    let start1 = if vis1.is_empty() {
+        None
+    } else {
+        consecutive(&vis1)
+    };
+    check!(
+        "MV-128",
+        "File types scrolled: visible rows are a later run of the list, in order",
+        vis1.len() >= 10 && start1.is_some_and(|s| s >= 30),
+        format!(
+            "visible {} from {:?}: {:?}..",
+            vis1.len(),
+            start1,
+            vis1.first()
+        )
+    );
+    check!(
+        "MV-128",
+        "File types scrolled pre-clip: submitted <= a screenful",
+        sub1 >= vis1.len() && sub1 <= screenful && sub1 * 5 < n,
+        format!(
+            "submitted {sub1}, visible {}, screenful {screenful}, types {n}",
+            vis1.len()
+        )
+    );
 
     let v = serde_json::json!({"checks": checks, "log": d.log});
     std::fs::write(

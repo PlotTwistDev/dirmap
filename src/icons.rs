@@ -402,6 +402,16 @@ mod win {
 }
 
 #[cfg(test)]
+impl Icons {
+    /// For the review driver: whether an application's icon was asked for, is still on its way,
+    /// and the texture it loaded (if any).
+    pub(crate) fn review_app_icon(&self, path: &Path) -> (bool, bool, Option<egui::TextureId>) {
+        let a = self.apps.get(path);
+        (a.is_some(), self.pending.contains(path), a.and_then(|a| a.tex.as_ref().map(|t| t.id())))
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::{APP_ICONS_PENDING, may_queue, needs_load};
     use std::collections::HashSet;
