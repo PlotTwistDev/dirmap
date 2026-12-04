@@ -14,6 +14,8 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod aepfile;
+#[cfg(test)]
+mod review_t3_sizes;
 mod asking;
 mod motion;
 mod actions;
