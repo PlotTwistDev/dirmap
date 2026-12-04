@@ -26,6 +26,11 @@ Access. Filescape can't see inside them, so their contents are **missing from th
 
 Each folder that couldn't be opened counts once, however much is inside it.
 
+The count belongs to the analysis on screen. **Refresh Analysis** on a folder, **F5**, a file
+operation or a change noticed on disk recounts only the part that was read again. Unlock a
+folder and refresh it, and it leaves the count. Going back to an earlier analysis brings back
+its own count.
+
 ## Getting access
 
 | System | What to do |

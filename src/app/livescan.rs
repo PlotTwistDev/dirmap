@@ -22,8 +22,8 @@ const MOST: Duration = Duration::from_secs(4);
 #[cfg(target_os = "linux")]
 const LINUX_MAX_WATCHES: usize = 30_000;
 
-/// Fresh copies of changed items (`None`: gone), by path on disk.
-pub(super) type Batch = Vec<(PathBuf, Option<Node>)>;
+/// Fresh copies of changed items (`None`: gone), by path on disk, and what in them couldn't be read.
+pub(super) type Batch = super::menus::Updates;
 
 /// The watch on the analysis on screen.
 pub(super) struct LiveScan {
@@ -170,7 +170,7 @@ fn run(
             continue;
         }
         #[cfg(target_os = "linux")]
-        for (p, n) in &batch {
+        for (p, n) in &batch.items {
             if let Some(n) = n.as_ref().filter(|n| n.is_dir) {
                 for d in tree_dirs(p, n, LINUX_MAX_WATCHES.saturating_sub(watched)) {
                     if w.watch(&d, RecursiveMode::NonRecursive).is_ok() {
@@ -244,19 +244,27 @@ fn reread_all(root: &Path, todo: HashMap<PathBuf, Seen>, opts: &Options) -> Batc
     let mut items: Vec<(PathBuf, Seen)> = todo.into_iter().collect();
     items.sort_by_key(|(p, _)| p.components().count());
     let mut scanning: Vec<PathBuf> = Vec::new();
-    let mut out = Vec::new();
+    let mut out = Batch::default();
     for (p, seen) in items {
         if scanning.iter().any(|d| p.starts_with(d)) {
             continue;
         }
         let Ok(rel) = p.strip_prefix(root) else { continue };
-        let md = std::fs::symlink_metadata(&p);
-        let Ok(md) = md else {
+        let md = match std::fs::symlink_metadata(&p) {
+            Ok(md) => md,
             // Gone (deleted, or renamed away). Taking out what isn't in the tree does nothing.
-            if !rel.as_os_str().is_empty() {
-                out.push((p, None));
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if !rel.as_os_str().is_empty() {
+                    out.gone(p);
+                }
+                continue;
             }
-            continue;
+            // There, but out of reach (its folder was locked): not a deletion. It stays in the
+            // tree as it was and counts as unreadable (F-060).
+            Err(_) => {
+                out.add(p, super::menus::Reread::Unreadable);
+                continue;
+            }
         };
         if partial_download(rel) {
             continue;
@@ -267,7 +275,7 @@ fn reread_all(root: &Path, todo: HashMap<PathBuf, Seen>, opts: &Options) -> Batc
         // leave it out; taking out what isn't in the tree does nothing.
         let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         if !root_again && opts.skip_hidden && scan::is_hidden(&name, &md) {
-            out.push((p, None));
+            out.gone(p);
             continue;
         }
         if md.is_dir() {
@@ -275,22 +283,22 @@ fn reread_all(root: &Path, todo: HashMap<PathBuf, Seen>, opts: &Options) -> Batc
                 continue;
             }
             if !root_again && !admit_folder(root, &p, &md, opts) {
-                out.push((p, None));
+                out.gone(p);
                 continue;
             }
             scanning.push(p.clone());
-            let n = super::menus::reread(&p, opts);
-            out.push((p, n));
+            let r = super::menus::reread(&p, opts);
+            out.add(p, r);
         } else if md.is_file() {
             let modified = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
             if opts.file_excluded(&name, md.len(), modified) {
-                out.push((p, None));
+                out.gone(p);
                 continue;
             }
-            let n = super::menus::reread(&p, opts);
-            out.push((p, n));
+            let r = super::menus::reread(&p, opts);
+            out.add(p, r);
         } else if !root_again {
-            out.push((p, None)); // now a symlink, socket or device, which the scan skips
+            out.gone(p); // now a symlink, socket or device, which the scan skips
         }
     }
     out
@@ -347,7 +355,7 @@ impl App {
         let t = Instant::now();
         // Read with the size shown when the watch began; the switch above the map may have moved.
         let mut batch = batch;
-        for n in batch.iter_mut().filter_map(|(_, n)| n.as_mut()) {
+        for n in batch.items.iter_mut().filter_map(|(_, n)| n.as_mut()) {
             scan::set_metric(n, self.metric);
         }
         self.apply_updates(batch);
@@ -381,12 +389,50 @@ mod tests {
 
     fn apply_seen(tree: &mut Node, root: &Path, changed: &[PathBuf], seen: Seen, opts: &Options) {
         let todo = changed.iter().map(|p| (p.clone(), seen)).collect();
-        let batch: Batch = reread_all(root, todo, opts).into_iter().filter(|(d, n)| !super::super::menus::unchanged(tree, root, d, n.as_ref())).collect();
+        let batch: Vec<_> = reread_all(root, todo, opts).items.into_iter().filter(|(d, n)| !super::super::menus::unchanged(tree, root, d, n.as_ref())).collect();
         super::super::menus::put_updates(tree, root, batch, opts.metric, opts);
     }
 
     fn totals(n: &Node) -> (u64, u64, u64) {
         (n.files, n.logical, n.alloc)
+    }
+
+    /// F-060 through the watch: a folder read again brings its unreadable count along, even
+    /// when it looks as it did (an error-only batch still goes out); an item that can't be
+    /// looked at isn't taken for a deletion; one that's gone takes its count with it.
+    #[cfg(unix)]
+    #[test]
+    fn watch_batches_carry_what_couldnt_be_read() {
+        use super::super::menus::unreadable_tests::{apply, Fixture};
+        let Some(f) = Fixture::new("watch") else { return };
+        let opts = Options::default();
+        let (mut tree, mut bad) = f.scan(&opts);
+        let rescan = Seen { arrived: false, rescan: true };
+        let batch = |p: &Path, seen: Seen| reread_all(&f.root, HashMap::from([(p.to_path_buf(), seen)]), &opts);
+
+        f.lock("empty");
+        let b = batch(&f.p("empty"), rescan);
+        assert!(!apply(&mut tree, &mut bad, &f.root, b, &opts), "the tree is left alone");
+        assert_eq!(bad.len(), 3);
+
+        f.unlock("lock_a");
+        apply(&mut tree, &mut bad, &f.root, batch(&f.p("lock_a"), rescan), &opts);
+        assert!(!bad.contains(&f.p("lock_a")));
+        assert_eq!(tree.files, 2);
+
+        f.lock("lock_a");
+        let b = batch(&f.p("lock_a/f.bin"), Seen::default());
+        assert!(b.items.is_empty(), "not a deletion: {b:?}");
+        assert!(!b.is_empty(), "an error-only batch is still sent");
+        apply(&mut tree, &mut bad, &f.root, b, &opts);
+        assert_eq!(tree.files, 2);
+        assert!(bad.contains(&f.p("lock_a/f.bin")));
+
+        f.unlock("empty");
+        std::fs::remove_dir(f.p("empty")).unwrap();
+        apply(&mut tree, &mut bad, &f.root, batch(&f.p("empty"), Seen::default()), &opts);
+        assert!(!bad.contains(&f.p("empty")));
+        assert_eq!(bad.len(), 2);
     }
 
     /// A file that stops passing the scan's rules (here: now under the smallest size counted)
@@ -596,9 +642,9 @@ mod tests {
             let until = Instant::now() + Duration::from_secs_f32(secs);
             while Instant::now() < until {
                 if let Ok(b) = rx.recv_timeout(Duration::from_millis(200)) {
-                    assert!(b.iter().all(|(p, _)| !p.to_string_lossy().ends_with(".crdownload") || !p.exists()));
+                    assert!(b.items.iter().all(|(p, _)| !p.to_string_lossy().ends_with(".crdownload") || !p.exists()));
                     taken.store(true, Ordering::Release);
-                    if let Some((_, n)) = b.into_iter().find(|(p, _)| p == want) {
+                    if let Some((_, n)) = b.items.into_iter().find(|(p, _)| p == want) {
                         return n;
                     }
                 }

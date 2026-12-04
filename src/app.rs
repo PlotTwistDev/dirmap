@@ -23,7 +23,7 @@ mod menus;
 use eframe::egui::{
     self, ecolor::Hsva, pos2, vec2, Align2, Color32, FontId, Rect, Sense, Stroke,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::{mpsc, Arc};
@@ -397,9 +397,10 @@ pub struct App {
     help: help::Help,
     /// Where each part of the window was drawn last frame, with its help page, for F1.
     help_regions: Vec<(egui::Rect, &'static str)>,
-    /// Folders and files the last scan couldn't read.
-    scan_errors: u64,
-    /// macOS: the last scan had unreadable items and Filescape lacks Full Disk Access.
+    /// Folders and files in the analysis that couldn't be read, by path: a refresh of part of
+    /// it replaces only that part's (F-060).
+    unreadable: BTreeSet<PathBuf>,
+    /// macOS: the analysis has unreadable items and Filescape lacks Full Disk Access.
     needs_full_disk_access: bool,
     /// The renderer in use, for About.
     renderer: &'static str,
@@ -538,7 +539,7 @@ impl App {
             ctx_copy: None,
             help: Default::default(),
             help_regions: Vec::new(),
-            scan_errors: 0,
+            unreadable: BTreeSet::new(),
             metric,
             diff_metric: metric,
             cloud_ask: None,
@@ -564,7 +565,7 @@ impl App {
             let exts = scan::ext_stats(&tree);
             let m = app.metric;
             let with = app.settings.clone();
-            app.finish_scan(PathBuf::from("synthetic"), tree, exts, 0.0, m, with);
+            app.finish_scan(PathBuf::from("synthetic"), tree, exts, 0.0, m, with, Vec::new());
             return app;
         }
         // DIRMAP_FILTER=pattern starts with the Custom filter set, e.g. for screenshots.
@@ -638,14 +639,36 @@ impl App {
     }
 
     /// `with`: the settings it was scanned with, not the ones now (they may have changed since).
-    fn finish_scan(&mut self, root: PathBuf, tree: Node, exts: Vec<ExtStat>, secs: f32, metric: Metric, with: Settings) {
-        self.adopt_analysis(root, Arc::new(tree), exts, secs, dock::unix_now(), Some(with), metric);
+    /// `unreadable`: what the scan couldn't read.
+    #[allow(clippy::too_many_arguments)]
+    fn finish_scan(&mut self, root: PathBuf, tree: Node, exts: Vec<ExtStat>, secs: f32, metric: Metric, with: Settings, unreadable: Vec<PathBuf>) {
+        self.adopt_analysis(root, Arc::new(tree), exts, secs, dock::unix_now(), Some(with), metric, unreadable.into_iter().collect());
+    }
+
+    /// Items that couldn't be read in the analysis on screen.
+    fn scan_errors(&self) -> u64 {
+        self.unreadable.len() as u64
+    }
+
+    /// The analysis's unreadable items changed: ask again whether Full Disk Access would help.
+    pub(super) fn unreadable_changed(&mut self) {
+        self.needs_full_disk_access = !self.unreadable.is_empty() && crate::elevate::missing_full_disk_access();
     }
 
     /// Make `tree` the analysis on screen. The one it replaces is kept for a while (see
     /// `dock::Past`), so going back to a folder it covers doesn't need a rescan.
     #[allow(clippy::too_many_arguments)]
-    fn adopt_analysis(&mut self, root: PathBuf, mut tree: Arc<Node>, mut exts: Vec<ExtStat>, secs: f32, at: i64, with: Option<Settings>, metric: Metric) {
+    fn adopt_analysis(
+        &mut self,
+        root: PathBuf,
+        mut tree: Arc<Node>,
+        mut exts: Vec<ExtStat>,
+        secs: f32,
+        at: i64,
+        with: Option<Settings>,
+        metric: Metric,
+        unreadable: BTreeSet<PathBuf>,
+    ) {
         // Sorted by another size (the switch moved while it was scanning or put away): re-sort.
         if metric != self.metric {
             let t = Arc::make_mut(&mut tree);
@@ -661,9 +684,13 @@ impl App {
                 at: self.scanned_at,
                 with: self.scanned_with.take(),
                 metric: self.metric,
+                unreadable: std::mem::take(&mut self.unreadable),
             };
             self.dock.remember(past, &root);
         }
+        // Only after the old analysis's list went with it into the past.
+        self.unreadable = unreadable;
+        self.unreadable_changed();
         self.scanned_path = root;
         self.scanned_with = with;
         self.scanned_at = at;
@@ -3167,17 +3194,16 @@ impl eframe::App for App {
             if let Ok((tree, exts)) = job.rx.try_recv() {
                 let job = self.job.take().unwrap();
                 if !job.progress.cancel.load(Ordering::Relaxed) {
-                    self.scan_errors = job.progress.errors.load(Ordering::Relaxed);
-                    self.needs_full_disk_access = self.scan_errors > 0 && crate::elevate::missing_full_disk_access();
+                    let unreadable = job.progress.take_unreadable();
                     let mut tree = tree;
                     let same_rules = job_rules(true, self.scanned_with.as_ref(), &self.settings).scan_key() == job.with.scan_key();
                     if job.merge && same_rules && self.tree.is_some() && job.root.starts_with(&self.scanned_path) {
                         if job.metric != self.metric {
                             scan::set_metric(&mut tree, self.metric);
                         }
-                        self.merge_scan(job.root, tree);
+                        self.merge_scan(job.root, tree, unreadable);
                     } else {
-                        self.finish_scan(job.root, tree, exts, job.started.elapsed().as_secs_f32(), job.metric, job.with);
+                        self.finish_scan(job.root, tree, exts, job.started.elapsed().as_secs_f32(), job.metric, job.with, unreadable);
                     }
                 } else {
                     std::thread::spawn(move || drop(tree));
@@ -3321,11 +3347,11 @@ impl eframe::App for App {
                     if self.selected.is_none() {
                         ui.weak("Click a tile to select it, double-click to open a folder, right-click to zoom out.");
                     }
-                    if self.scan_errors > 0 {
-                        let text = if self.scan_errors == 1 {
+                    if self.scan_errors() > 0 {
+                        let text = if self.scan_errors() == 1 {
                             "1 item couldn't be read.".to_string()
                         } else {
-                            format!("{} items couldn't be read.", group(self.scan_errors))
+                            format!("{} items couldn't be read.", group(self.scan_errors()))
                         };
                         ui.colored_label(ui.visuals().warn_fg_color, text).on_hover_text(
                             "Folders or files Filescape wasn't allowed to open (or that vanished during the scan). \
@@ -3358,7 +3384,7 @@ impl eframe::App for App {
                 }
             });
         });
-        self.help_regions.push((r.response.rect, if self.scan_errors > 0 { topics::UNREADABLE } else { topics::RESULTS }));
+        self.help_regions.push((r.response.rect, if self.scan_errors() > 0 { topics::UNREADABLE } else { topics::RESULTS }));
         if rescan {
             self.path_input = self.scanned_path.shown();
             self.start_scan();
@@ -3983,7 +4009,7 @@ mod refresh_rule_tests {
         assert_eq!(totals(&tree), totals(&scan_with(&root, &old)));
         let file = root.join("b").join("f.bin");
         let opts = options_from(&old, false, Metric::default());
-        let again = menus::reread(&file, &opts);
+        let again = menus::reread(&file, &opts).node();
         menus::put_updates(&mut tree, &root, vec![(file, again)], Metric::default(), &opts);
         assert_eq!(totals(&tree), (2, 2048));
 

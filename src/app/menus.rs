@@ -99,8 +99,8 @@ pub(super) struct Queued {
 struct OpDone {
     error: Option<String>,
     note: Option<String>,
-    /// Fresh state of each affected path: `None` when it no longer exists.
-    updates: Vec<(PathBuf, Option<Node>)>,
+    /// Fresh state of each affected path, and what in it couldn't be read.
+    updates: Updates,
     /// Items to select afterwards (copies whose names were only known once made).
     select: Vec<PathBuf>,
 }
@@ -626,11 +626,11 @@ impl App {
         std::thread::spawn(move || {
             let (r, affected, select) = work();
             let inside = |p: &PathBuf| root.as_ref().is_some_and(|r| p.starts_with(r));
-            let updates = affected.into_iter().filter(inside).map(|p| {
-                let n = reread(&p, &opts);
-                (p, n)
-            });
-            let updates = updates.collect();
+            let mut updates = Updates::default();
+            for p in affected.into_iter().filter(inside) {
+                let r = reread(&p, &opts);
+                updates.add(p, r);
+            }
             let (error, note) = match r {
                 Ok(note) => (None, note),
                 Err(e) => (Some(e), None),
@@ -1295,12 +1295,20 @@ impl App {
 
     /// Put fresh copies of changed items into the tree (or take them out), keeping the
     /// selection, the zoomed folder and the open folders where they were.
-    pub(super) fn apply_updates(&mut self, updates: Vec<(PathBuf, Option<Node>)>) {
-        let Some(tree) = &self.tree else { return };
+    pub(super) fn apply_updates(&mut self, updates: Updates) {
+        if self.tree.is_none() {
+            return;
+        }
         let root = self.scanned_path.clone();
+        // What couldn't be read goes first: a folder that became unreadable (or readable again)
+        // can look just as it did in the tree, and is left out below (F-060).
+        if count_unreadable(&mut self.unreadable, &root, updates.unreadable) {
+            self.unreadable_changed();
+        }
         // Changes noticed on disk often leave an item as it was (a file touched, or written and
         // put back): leave those out, and the tree and map alone when nothing is left.
-        let updates: Vec<_> = updates.into_iter().filter(|(disk, new)| !unchanged(tree, &root, disk, new.as_ref())).collect();
+        let Some(tree) = &self.tree else { return };
+        let updates: Vec<_> = updates.items.into_iter().filter(|(disk, new)| !unchanged(tree, &root, disk, new.as_ref())).collect();
         if updates.is_empty() {
             return;
         }
@@ -1443,26 +1451,117 @@ fn add_line(list: &mut String, line: &str) {
     list.push_str(line);
 }
 
-/// Read one item from disk again, as the scan would see it. `None` if it's gone.
-pub(super) fn reread(path: &Path, opts: &Options) -> Option<Node> {
-    if crate::fsys::remote::is_remote(path) {
-        let m = crate::fsys::remote::meta(path).ok()?;
-        return Some(if m.is_dir && !m.is_link {
-            scan::scan_remote(path, &Progress::default())
-        } else {
-            Node::plain(scan::root_name(path), m.len, m.modified)
-        });
+/// What reading an item again found.
+#[derive(Debug)]
+pub(super) enum Reread {
+    /// It isn't there (or is something the scan skips, such as a link).
+    Gone,
+    /// It may be there, but it couldn't be looked at (no permission to its folder, say). Its
+    /// copy in the tree is left as it is, and it counts as unreadable.
+    Unreadable,
+    /// Its fresh copy, and the items in it that couldn't be read.
+    Found(Node, Vec<PathBuf>),
+}
+
+impl Reread {
+    pub(super) fn node(self) -> Option<Node> {
+        match self {
+            Reread::Found(n, _) => Some(n),
+            _ => None,
+        }
     }
-    let md = std::fs::symlink_metadata(path).ok()?;
+}
+
+/// Changes to put into the analysis: fresh items (`None`: gone), and for each path read again,
+/// everything at or under it that couldn't be read.
+#[derive(Default, Debug)]
+pub(super) struct Updates {
+    pub items: Vec<(PathBuf, Option<Node>)>,
+    pub unreadable: Vec<(PathBuf, Vec<PathBuf>)>,
+}
+
+impl Updates {
+    pub(super) fn add(&mut self, p: PathBuf, r: Reread) {
+        match r {
+            Reread::Gone => self.gone(p),
+            Reread::Unreadable => self.unreadable.push((p.clone(), vec![p])),
+            Reread::Found(n, bad) => {
+                self.unreadable.push((p.clone(), bad));
+                self.items.push((p, Some(n)));
+            }
+        }
+    }
+
+    /// `p` is gone, or the scan's rules leave it out: nothing in it is counted any more.
+    pub(super) fn gone(&mut self, p: PathBuf) {
+        self.unreadable.push((p.clone(), Vec::new()));
+        self.items.push((p, None));
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.items.is_empty() && self.unreadable.is_empty()
+    }
+}
+
+/// `at` was read again and `found` is what couldn't be read in it now: replace what `unreadable`
+/// had at or under `at` with that. Paths compare by their components, so each is kept once.
+/// Says whether anything changed.
+pub(super) fn account(unreadable: &mut BTreeSet<PathBuf>, at: &Path, found: Vec<PathBuf>) -> bool {
+    // Paths sort component by component, so everything under `at` follows it in one run.
+    let old: Vec<PathBuf> = unreadable.range::<Path, _>((std::ops::Bound::Included(at), std::ops::Bound::Unbounded)).take_while(|p| p.starts_with(at)).cloned().collect();
+    let new: BTreeSet<PathBuf> = found.into_iter().filter(|p| p.starts_with(at)).collect();
+    if old.len() == new.len() && old.iter().all(|p| new.contains(p)) {
+        return false;
+    }
+    for p in &old {
+        unreadable.remove(p);
+    }
+    unreadable.extend(new);
+    true
+}
+
+/// Put what refreshes found unreadable into `unreadable`, the list for the analysis of `root`.
+/// Folders go before what's in them. Says whether anything changed.
+pub(super) fn count_unreadable(unreadable: &mut BTreeSet<PathBuf>, root: &Path, mut found: Vec<(PathBuf, Vec<PathBuf>)>) -> bool {
+    found.sort_by_key(|(at, _)| at.components().count());
+    let mut changed = false;
+    for (at, bad) in found.into_iter().filter(|(at, _)| at.starts_with(root)) {
+        changed |= account(unreadable, &at, bad);
+    }
+    changed
+}
+
+/// Read one item from disk again, as the scan would see it.
+pub(super) fn reread(path: &Path, opts: &Options) -> Reread {
+    let gone = |e: &std::io::Error| if e.kind() == std::io::ErrorKind::NotFound { Reread::Gone } else { Reread::Unreadable };
+    if crate::fsys::remote::is_remote(path) {
+        let m = match crate::fsys::remote::meta(path) {
+            Ok(m) => m,
+            Err(e) => return gone(&e),
+        };
+        return if m.is_dir && !m.is_link {
+            let p = Progress::default();
+            let n = scan::scan_remote(path, &p);
+            Reread::Found(n, p.take_unreadable())
+        } else {
+            Reread::Found(Node::plain(scan::root_name(path), m.len, m.modified), Vec::new())
+        };
+    }
+    let md = match std::fs::symlink_metadata(path) {
+        Ok(md) => md,
+        Err(e) => return gone(&e),
+    };
     if md.is_dir() {
-        Some(scan::scan(path, opts, &Progress::default(), &scan::new_live(path)))
+        let p = Progress::default();
+        let n = scan::scan(path, opts, &p, &scan::new_live(path));
+        Reread::Found(n, p.take_unreadable())
     } else if md.is_file() {
         let modified = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(0);
         let (alloc, mut flags) = scan::on_disk(&md, || path.to_path_buf(), scan::cluster_of(path));
         flags |= crate::cloud::root_of(&crate::cloud::known(), path).map_or(0, |r| r.bits());
-        Some(Node { linked: scan::has_links(&md), ..Node::file(scan::root_name(path), md.len(), alloc, flags, modified, opts.metric) })
+        Reread::Found(Node { linked: scan::has_links(&md), ..Node::file(scan::root_name(path), md.len(), alloc, flags, modified, opts.metric) }, Vec::new())
     } else {
-        None
+        Reread::Gone
     }
 }
 
@@ -1642,4 +1741,200 @@ mod tests {
 /// The cloud command a menu action stands for.
 pub(super) fn cloud_action(a: TreeAction) -> crate::cloudops::Action {
     if a == TreeAction::FreeUp { crate::cloudops::Action::FreeUp } else { crate::cloudops::Action::Keep }
+}
+
+/// F-060: what couldn't be read is counted by path, so refreshing part of an analysis replaces
+/// only that part's count. Real folders locked with chmod 000.
+#[cfg(all(test, unix))]
+pub(super) mod unreadable_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// `root` with `ok/f.bin`, `empty/`, and `lock_a/`, `lock_b/` (one file each) locked.
+    /// Unlocks everything and removes it when dropped.
+    pub(in crate::app) struct Fixture {
+        pub root: PathBuf,
+    }
+
+    impl Fixture {
+        pub(in crate::app) fn new(tag: &str) -> Option<Fixture> {
+            let root = std::env::temp_dir().join(format!("filescape-unreadable-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            for d in ["ok", "empty", "lock_a", "lock_b"] {
+                std::fs::create_dir_all(root.join(d)).unwrap();
+            }
+            for d in ["ok", "lock_a", "lock_b"] {
+                std::fs::write(root.join(d).join("f.bin"), vec![1u8; 1024]).unwrap();
+            }
+            let f = Fixture { root: root.canonicalize().unwrap() };
+            f.lock("lock_a");
+            f.lock("lock_b");
+            // Running as root: permissions don't stop anything, so there's nothing to test.
+            if std::fs::read_dir(f.root.join("lock_a")).is_ok() {
+                eprintln!("skipped: locked folders are still readable (running as root?)");
+                return None;
+            }
+            Some(f)
+        }
+
+        pub(in crate::app) fn p(&self, rel: &str) -> PathBuf {
+            self.root.join(rel)
+        }
+
+        pub(in crate::app) fn lock(&self, rel: &str) {
+            std::fs::set_permissions(self.p(rel), std::fs::Permissions::from_mode(0o000)).unwrap();
+        }
+
+        pub(in crate::app) fn unlock(&self, rel: &str) {
+            std::fs::set_permissions(self.p(rel), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        /// A full scan: the tree and what it couldn't read.
+        pub(in crate::app) fn scan(&self, opts: &Options) -> (Node, BTreeSet<PathBuf>) {
+            let p = Progress::default();
+            let n = scan::scan(&self.root, opts, &p, &scan::new_live(&self.root));
+            let bad: BTreeSet<PathBuf> = p.take_unreadable().into_iter().collect();
+            assert_eq!(p.errors.load(Ordering::Relaxed), bad.len() as u64, "every error is named");
+            (n, bad)
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            for d in ["empty", "lock_a", "lock_b", "ok"] {
+                let _ = std::fs::set_permissions(self.p(d), std::fs::Permissions::from_mode(0o755));
+            }
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    /// Refresh Analysis of `folder`, as `merge_scan` puts it in.
+    fn merge(tree: &mut Node, bad: &mut BTreeSet<PathBuf>, root: &Path, folder: &Path, opts: &Options) -> bool {
+        let p = Progress::default();
+        let fresh = scan::scan(folder, opts, &p, &scan::new_live(folder));
+        let u = Updates { items: vec![(folder.to_path_buf(), Some(fresh))], unreadable: vec![(folder.to_path_buf(), p.take_unreadable())] };
+        apply(tree, bad, root, u, opts)
+    }
+
+    /// F5 or a file operation's re-read of `paths`, as `run_op_select` builds its `OpDone`.
+    fn op(tree: &mut Node, bad: &mut BTreeSet<PathBuf>, root: &Path, paths: &[PathBuf], opts: &Options) -> bool {
+        let mut u = Updates::default();
+        for p in paths {
+            u.add(p.clone(), reread(p, opts));
+        }
+        apply(tree, bad, root, u, opts)
+    }
+
+    /// `App::apply_updates` without the App: the count first, then only changed items into
+    /// the tree. Says whether the tree changed.
+    pub(in crate::app) fn apply(tree: &mut Node, bad: &mut BTreeSet<PathBuf>, root: &Path, u: Updates, opts: &Options) -> bool {
+        count_unreadable(bad, root, u.unreadable);
+        let items: Vec<_> = u.items.into_iter().filter(|(d, n)| !unchanged(tree, root, d, n.as_ref())).collect();
+        let any = !items.is_empty();
+        if any {
+            put_updates(tree, root, items, opts.metric, opts);
+        }
+        any
+    }
+
+    fn set(paths: &[PathBuf]) -> BTreeSet<PathBuf> {
+        paths.iter().cloned().collect()
+    }
+
+    #[test]
+    fn refreshing_part_of_an_analysis_replaces_only_that_parts_count() {
+        let Some(f) = Fixture::new("parts") else { return };
+        let opts = Options::default();
+        let (mut tree, mut bad) = f.scan(&opts);
+        assert_eq!(bad, set(&[f.p("lock_a"), f.p("lock_b")]));
+
+        // An unrelated folder, by Refresh Analysis and by F5: still both.
+        merge(&mut tree, &mut bad, &f.root, &f.p("ok"), &opts);
+        op(&mut tree, &mut bad, &f.root, &[f.p("ok"), f.p("ok/f.bin")], &opts);
+        assert_eq!(bad.len(), 2);
+
+        // Unlocked and refreshed: one left, and its file is in the tree now.
+        f.unlock("lock_a");
+        merge(&mut tree, &mut bad, &f.root, &f.p("lock_a"), &opts);
+        assert_eq!(bad, set(&[f.p("lock_b")]));
+        assert_eq!(tree.files, 2);
+        // The same with F5.
+        f.unlock("lock_b");
+        op(&mut tree, &mut bad, &f.root, &[f.p("lock_b")], &opts);
+        assert!(bad.is_empty());
+        assert_eq!(tree.files, 3);
+
+        // Locked again and refreshed: counted again (the files stay out, as a fresh scan has it).
+        f.lock("lock_a");
+        merge(&mut tree, &mut bad, &f.root, &f.p("lock_a"), &opts);
+        f.lock("lock_b");
+        op(&mut tree, &mut bad, &f.root, &[f.p("lock_b")], &opts);
+        assert_eq!(bad, set(&[f.p("lock_a"), f.p("lock_b")]));
+        let (fresh, fresh_bad) = f.scan(&opts);
+        assert_eq!((tree.files, &bad), (fresh.files, &fresh_bad), "the same as a fresh scan");
+
+        // Refreshing the whole analysis replaces the whole list.
+        f.unlock("lock_a");
+        merge(&mut tree, &mut bad, &f.root, &f.root.clone(), &opts);
+        assert_eq!(bad, set(&[f.p("lock_b")]));
+    }
+
+    /// Codex's V-168/A-014 case: an empty folder that becomes unreadable looks just as it did,
+    /// so the tree is left alone, but the count still has to change, both ways.
+    #[test]
+    fn a_folder_that_looks_the_same_still_changes_the_count() {
+        let Some(f) = Fixture::new("same") else { return };
+        let opts = Options::default();
+        let (mut tree, mut bad) = f.scan(&opts);
+        f.lock("empty");
+        let fresh = scan::scan(&f.p("empty"), &opts, &Progress::default(), &scan::new_live(&f.p("empty")));
+        assert!(unchanged(&tree, &f.root, &f.p("empty"), Some(&fresh)), "the folder looks the same");
+        assert!(!merge(&mut tree, &mut bad, &f.root, &f.p("empty"), &opts), "the tree is left alone");
+        assert!(bad.contains(&f.p("empty")) && bad.len() == 3);
+        f.unlock("empty");
+        assert!(!op(&mut tree, &mut bad, &f.root, &[f.p("empty")], &opts));
+        assert_eq!(bad.len(), 2);
+    }
+
+    /// An item that can't be looked at isn't gone: it stays in the tree and is counted. One
+    /// that really is gone takes what was counted in it along.
+    #[test]
+    fn unreadable_is_not_gone() {
+        let Some(f) = Fixture::new("gone") else { return };
+        let opts = Options::default();
+        f.unlock("lock_a");
+        let (mut tree, mut bad) = f.scan(&opts);
+        assert_eq!(tree.files, 2);
+        f.lock("lock_a");
+        let inside = f.p("lock_a/f.bin");
+        assert!(matches!(reread(&inside, &opts), Reread::Unreadable), "permission denied isn't a deletion");
+        assert!(!op(&mut tree, &mut bad, &f.root, std::slice::from_ref(&inside), &opts), "the tree is left alone");
+        assert_eq!(tree.files, 2);
+        assert!(bad.contains(&inside));
+
+        f.unlock("lock_b");
+        std::fs::remove_dir_all(f.p("lock_b")).unwrap();
+        assert!(matches!(reread(&f.p("lock_b"), &opts), Reread::Gone));
+        op(&mut tree, &mut bad, &f.root, &[f.p("lock_b")], &opts);
+        assert_eq!(bad, set(&[inside]));
+    }
+
+    #[test]
+    fn paths_are_kept_once_and_folders_go_first() {
+        let root = PathBuf::from("/r");
+        let mut bad = BTreeSet::new();
+        assert!(account(&mut bad, Path::new("/r/a"), vec![PathBuf::from("/r/a/x/"), PathBuf::from("/r/a/x"), PathBuf::from("/r/a/y")]));
+        assert_eq!(bad.len(), 2);
+        assert!(!account(&mut bad, Path::new("/r/a"), vec![PathBuf::from("/r/a/y"), PathBuf::from("/r/a/x")]), "nothing changed");
+        // A sibling whose name starts the same isn't inside: /r/ab is not under /r/a.
+        bad.insert(PathBuf::from("/r/ab"));
+        account(&mut bad, Path::new("/r/a"), vec![]);
+        assert_eq!(bad, set(&[PathBuf::from("/r/ab")]));
+        // The folder's own result goes first whatever the order given, then the item in it.
+        let mut bad = BTreeSet::new();
+        count_unreadable(&mut bad, &root, vec![(PathBuf::from("/r/a/x"), vec![PathBuf::from("/r/a/x")]), (PathBuf::from("/r/a"), vec![])]);
+        assert_eq!(bad, set(&[PathBuf::from("/r/a/x")]));
+        // Outside the analysis: ignored.
+        assert!(!count_unreadable(&mut bad, &root, vec![(PathBuf::from("/elsewhere"), vec![PathBuf::from("/elsewhere")])]));
+    }
 }

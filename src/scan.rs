@@ -249,12 +249,31 @@ pub struct Progress {
     pub bytes: AtomicU64,
     /// Bytes on disk found so far.
     pub alloc: AtomicU64,
+    /// Items that couldn't be read. `unreadable` names each one.
     pub errors: AtomicU64,
+    /// The folders and files counted in `errors`, so a refresh of part of an analysis can
+    /// replace that part's count instead of the whole analysis's (F-060).
+    pub unreadable: Mutex<Vec<PathBuf>>,
     pub cancel: AtomicBool,
     /// Set once the walk is done and the result is being assembled.
     pub finishing: AtomicBool,
     /// A folder currently being read, for display only.
     pub current: Mutex<PathBuf>,
+}
+
+impl Progress {
+    /// `path` couldn't be read.
+    pub fn failed(&self, path: PathBuf) {
+        self.errors.fetch_add(1, Ordering::Relaxed);
+        if let Ok(mut v) = self.unreadable.lock() {
+            v.push(path);
+        }
+    }
+
+    /// The items that couldn't be read, taken out.
+    pub fn take_unreadable(&self) -> Vec<PathBuf> {
+        self.unreadable.lock().map(|mut v| std::mem::take(&mut *v)).unwrap_or_default()
+    }
 }
 
 /// A folder as the scan sees it while still running. The UI reads these concurrently to show
@@ -447,7 +466,7 @@ pub fn scan_remote(root: &Path, progress: &Progress) -> Node {
         by_dir.insert(rel.to_string(), items.to_vec());
     });
     if walked.is_err() {
-        progress.errors.fetch_add(1, Ordering::Relaxed);
+        progress.failed(root.to_path_buf());
     }
     progress.finishing.store(true, Ordering::Relaxed);
     fn build(name: Box<str>, rel: &str, by_dir: &HashMap<String, Vec<(String, remote::Meta)>>) -> Node {
@@ -510,7 +529,7 @@ fn scan_dir(path: PathBuf, dir: &LiveDir, up: Option<&Chain>, opts: &Options, sf
     let entries: Vec<fs::DirEntry> = match fs::read_dir(&path) {
         Ok(rd) => rd.filter_map(|e| e.ok()).collect(),
         Err(_) => {
-            p.errors.fetch_add(1, Ordering::Relaxed);
+            p.failed(path.clone());
             Vec::new()
         }
     };
@@ -527,7 +546,7 @@ fn scan_dir(path: PathBuf, dir: &LiveDir, up: Option<&Chain>, opts: &Options, sf
             let md = match e.metadata() {
                 Ok(m) => m,
                 Err(_) => {
-                    p.errors.fetch_add(1, Ordering::Relaxed);
+                    p.failed(e.path());
                     return None;
                 }
             };
