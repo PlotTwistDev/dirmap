@@ -134,7 +134,6 @@ impl App {
         let dragging_tab = egui::DragAndDrop::payload::<DragTab>(ui.ctx()).map(|d| d.0.clone());
         let pointer = ui.ctx().pointer_latest_pos();
         let released = ui.input(|i| i.pointer.any_released());
-        let mods = super::drag::drop_keys(ui);
         let pal = style::pal(ui);
         let mut edit_done: Option<(usize, Option<usize>, Option<String>)> = None;
 
@@ -256,15 +255,8 @@ impl App {
             match (slot, &dragging_items, dragging_fav) {
                 (Slot::Into(i), Some(items), _) => {
                     let dest = group.items[i].path.clone();
-                    let op = dnd::op_for(&items.0, &dest, mods, &self.drives);
-                    let v = drag::judge(&items.0, &dest, op, self.drag.writable(&dest, ui.ctx()));
-                    let (look, title, hint) = drag::wording(&items.0, &items.1, &dest, v);
-                    self.drag.offer(ui, rects[i], look, title, hint);
-                    if released
-                        && let drag::Verdict::Go(op) = v
-                    {
-                        egui::DragAndDrop::clear_payload(ui.ctx());
-                        picks.drop = Some((items.0.clone(), dest, op));
+                    if let Some(d) = self.custom_drop(ui, rects[i], items, &dest, released) {
+                        picks.drop = Some(d);
                     }
                 }
                 (Slot::Before(at), Some(items), _) => {

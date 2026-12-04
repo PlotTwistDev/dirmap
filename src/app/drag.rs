@@ -21,6 +21,11 @@
 //! drop and fades on a cancel; none of that when the system asks for less motion
 //! (`crate::motion`).
 //!
+//! A drag with the right mouse button asks what to do when it's let go, as in Explorer: a small
+//! menu at the pointer offers Move here, Copy here, a link here and Cancel. Let go over the folder
+//! the items are already in (its empty part, or among its files), the menu offers Create a copy
+//! here, which duplicates them ("Photos copy").
+//!
 //! Settings → General → Appearance → Drag and drop picks Enhanced (the card), Minimal (a small
 //! label) or System (the system's pointer shapes and a plain tooltip).
 
@@ -171,6 +176,7 @@ pub(super) fn wording(items: &[PathBuf], dirs: &[bool], dest: &Path, v: Verdict)
             match op {
                 DropOp::Copy if remote_to && !remote_from => (Look::Upload, format!("Upload {what} to {to}"), hint),
                 DropOp::Copy if remote_from && !remote_to => (Look::Download, format!("Download {what} to {to}"), hint),
+                DropOp::Copy if in_place(items, dest) => (Look::Copy, format!("Create a copy of {what} here"), hint),
                 DropOp::Copy => (Look::Copy, format!("Copy {what} to {to}"), hint),
                 DropOp::Move => (Look::Move, format!("Move {what} to {to}"), hint),
                 DropOp::Link => (Look::Link, link_title(items, dirs, &to), hint),
@@ -206,6 +212,65 @@ fn link_title(items: &[PathBuf], dirs: &[bool], to: &str) -> String {
         [_] => format!("Make {} {one} of {} in {to}", if one == "alias" { "an" } else { "a" }, noun(items, dirs)),
         _ => format!("Make {} {many} in {to}", group(items.len() as u64)),
     }
+}
+
+/// Every item is already in `dest`: a copy there is a duplicate.
+fn in_place(items: &[PathBuf], dest: &Path) -> bool {
+    !items.is_empty() && items.iter().all(|s| s.parent() == Some(dest))
+}
+
+/// What the menu after a right-button drop offers: each operation that can be done here, with
+/// its wording, and which one a plain drop would have done (shown first and in bold). Empty when
+/// nothing can go here (into itself, an archive, a folder that can't be written to).
+pub(super) fn choices(items: &[PathBuf], dest: &Path, plain: DropOp, writable: Option<bool>) -> Vec<(DropOp, String)> {
+    let can = |op| judge(items, dest, op, writable) == Verdict::Go(op);
+    let here = in_place(items, dest);
+    let remote_to = crate::fsys::remote::is_remote(dest);
+    let remote_from = items.iter().any(|p| crate::fsys::remote::is_remote(p));
+    let mut out = Vec::new();
+    if can(DropOp::Move) {
+        out.push((DropOp::Move, "Move here".to_string()));
+    }
+    // A duplicate on a server isn't offered: the transfer queue doesn't name copies.
+    if can(DropOp::Copy) && !(here && (remote_to || remote_from)) {
+        let words = if here {
+            "Create a copy here"
+        } else if remote_to && !remote_from {
+            "Upload here"
+        } else if remote_from && !remote_to {
+            "Download here"
+        } else {
+            "Copy here"
+        };
+        out.push((DropOp::Copy, words.to_string()));
+    }
+    if can(DropOp::Link) {
+        let (one, many) = link_words();
+        out.push((DropOp::Link, format!("Make {} here", if items.len() == 1 { capital_a(one) } else { many.to_string() })));
+    }
+    if let Some(i) = out.iter().position(|(op, _)| *op == plain) {
+        let first = out.remove(i);
+        out.insert(0, first);
+    }
+    out
+}
+
+/// "an alias", "a shortcut".
+fn capital_a(one: &str) -> String {
+    format!("{} {one}", if one == "alias" { "an" } else { "a" })
+}
+
+/// The card for a right-button drag: the menu's first choice, and that letting go asks.
+fn right_wording(items: &[PathBuf], dirs: &[bool], dest: &Path, choices: &[(DropOp, String)]) -> (Look, String, String) {
+    let op = choices[0].0;
+    let (look, title, _) = wording(items, dirs, dest, Verdict::Go(op));
+    let hint = if choices.len() == 1 { "Let go to confirm".to_string() } else { "Let go to choose what to do".to_string() };
+    (look, title, hint)
+}
+
+/// The drag is with the right (secondary) button: it's held, or was let go this frame.
+pub(super) fn right_button(ctx: &egui::Context) -> bool {
+    ctx.input(|i| i.pointer.secondary_down() || i.pointer.secondary_released())
 }
 
 /// "Hold Ctrl to copy" from "hold Ctrl to copy".
@@ -275,6 +340,18 @@ pub(super) struct Drag {
     leaving: Option<Leaving>,
     /// Files dragged in from another app: the items, which are folders, and their card.
     outside: Option<(Vec<PathBuf>, Vec<bool>, Session)>,
+    /// Items let go with the right button, waiting for a choice from the menu by the pointer.
+    menu: Option<DropMenu>,
+}
+
+/// The menu after a right-button drop (see the module notes).
+struct DropMenu {
+    items: Vec<PathBuf>,
+    dest: PathBuf,
+    at: Pos2,
+    choices: Vec<(DropOp, String)>,
+    /// When it opened, so the release that opened it doesn't close it.
+    since: f64,
 }
 
 /// How long the card takes to lift, fan its stack out, settle into a target and fade when a
@@ -397,14 +474,16 @@ impl App {
     pub(super) fn folder_drop_as(&mut self, ui: &egui::Ui, resp: &egui::Response, dest: &Path, kind: Target) -> Option<fileops::Drop> {
         let items = resp.dnd_hover_payload::<DragItems>()?;
         self.files.drop_claimed = true;
+        let right = right_button(ui.ctx());
         let op = dnd::op_for(&items.0, dest, drop_keys(ui), &self.drives);
         let v = judge(&items.0, dest, op, self.drag.writable(dest, ui.ctx()));
-        if kind == Target::Background && v == Verdict::Same {
+        // Back where they came from with the left button: just letting go. With the right
+        // button it offers a copy here.
+        if kind == Target::Background && v == Verdict::Same && !right {
             self.drag.offer = None;
             return None;
         }
-        let (look, title, hint) = wording(&items.0, &items.1, dest, v);
-        self.drag.offer(ui, resp.rect, look, title, hint);
+        let v = self.offer_drop(ui, resp.rect, &items, dest, op, v, right);
         // Held over a folder: it opens after a moment, so items can go deeper without letting go.
         if kind == Target::Folder && v != Verdict::IntoSelf {
             let t = self.drag.hold(dest, ui.input(|i| i.time));
@@ -414,7 +493,88 @@ impl App {
             }
         }
         let dropped = resp.dnd_release_payload::<DragItems>()?;
-        self.dropped(dropped.0.clone(), dest, v)
+        self.let_go(ui, &dropped, dest, op, v, right)
+    }
+
+    /// Offer a drop on `rect`: the plain wording, or for a right-button drag what letting go will
+    /// ask. Returns the verdict (a right-button drop back into the items' own folder can go:
+    /// it's a copy).
+    fn offer_drop(&mut self, ui: &egui::Ui, rect: Rect, items: &DragItems, dest: &Path, op: DropOp, v: Verdict, right: bool) -> Verdict {
+        let choices = if right { choices(&items.0, dest, op, self.drag.writable(dest, ui.ctx())) } else { Vec::new() };
+        let (look, title, hint) = if choices.is_empty() { wording(&items.0, &items.1, dest, v) } else { right_wording(&items.0, &items.1, dest, &choices) };
+        self.drag.offer(ui, rect, look, title, hint);
+        if choices.is_empty() { v } else { Verdict::Go(choices[0].0) }
+    }
+
+    /// Items let go on `dest`: with the right button, the menu of what to do; otherwise as
+    /// [`Self::dropped`].
+    fn let_go(&mut self, ui: &egui::Ui, items: &DragItems, dest: &Path, op: DropOp, v: Verdict, right: bool) -> Option<fileops::Drop> {
+        if right {
+            let choices = choices(&items.0, dest, op, self.drag.writable(dest, ui.ctx()));
+            let at = ui.ctx().pointer_latest_pos()?;
+            if !choices.is_empty() {
+                self.drag.menu = Some(DropMenu { items: items.0.clone(), dest: dest.to_path_buf(), at, choices, since: ui.input(|i| i.time) });
+            }
+            return None;
+        }
+        self.dropped(items.0.clone(), dest, v)
+    }
+
+    /// A drop target with its own idea of when it's let go (a favourite in the sidebar): offers
+    /// the drop, and returns what to do once `released`.
+    pub(super) fn custom_drop(&mut self, ui: &egui::Ui, rect: Rect, items: &DragItems, dest: &Path, released: bool) -> Option<fileops::Drop> {
+        let right = right_button(ui.ctx());
+        let op = dnd::op_for(&items.0, dest, drop_keys(ui), &self.drives);
+        let v = judge(&items.0, dest, op, self.drag.writable(dest, ui.ctx()));
+        let v = self.offer_drop(ui, rect, items, dest, op, v, right);
+        if !released || !(right || matches!(v, Verdict::Go(_))) {
+            return None;
+        }
+        egui::DragAndDrop::clear_payload(ui.ctx());
+        self.let_go(ui, items, dest, op, v, right)
+    }
+
+    /// The menu after a right-button drop, by where the items were let go; does what's picked.
+    fn drop_menu(&mut self, ctx: &egui::Context) {
+        let Some(m) = &self.drag.menu else { return };
+        let now = ctx.input(|i| i.time);
+        let since = m.since;
+        let mut picked = None;
+        let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let area = egui::Area::new(egui::Id::new("drop-menu")).order(egui::Order::Foreground).fixed_pos(m.at + vec2(2.0, 2.0)).constrain(true);
+        let r = area.show(ctx, |ui| {
+            egui::Frame::menu(ui.style()).show(ui, |ui| {
+                ui.set_width(180.0);
+                // Buttons as in a menu: no frame until hovered.
+                ui.style_mut().visuals.button_frame = false;
+                for (i, (op, words)) in m.choices.iter().enumerate() {
+                    let text = egui::RichText::new(words.as_str());
+                    // What a plain drop would have done, in bold, as in Explorer.
+                    let text = if i == 0 { text.strong() } else { text };
+                    if ui.add(egui::Button::new(text).min_size(vec2(ui.available_width(), 0.0))).clicked() {
+                        picked = Some(*op);
+                    }
+                }
+                ui.separator();
+                if ui.add(egui::Button::new("Cancel").min_size(vec2(ui.available_width(), 0.0))).clicked() {
+                    close = true;
+                }
+            });
+        });
+        // A press anywhere else closes it (not the release that opened it).
+        let pressed_away = ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !r.response.rect.contains(p)));
+        if pressed_away && now > since {
+            close = true;
+        }
+        if let Some(op) = picked {
+            let m = self.drag.menu.take().expect("menu shown");
+            match op {
+                DropOp::Link => self.make_links(m.items, m.dest),
+                op => self.files_transfer(m.items, m.dest, op),
+            }
+        } else if close {
+            self.drag.menu = None;
+        }
     }
 
     /// A drop let go: links are made here; moves and copies go back to the view.
@@ -469,15 +629,15 @@ impl App {
     /// only while the pointer is over it. Folders here don't open by themselves; the map zooms.
     pub(super) fn area_drop(&mut self, ui: &egui::Ui, rect: Rect, dest: &Path) -> Option<fileops::Drop> {
         let items = egui::DragAndDrop::payload::<DragItems>(ui.ctx())?;
+        let right = right_button(ui.ctx());
         let op = dnd::op_for(&items.0, dest, drop_keys(ui), &self.drives);
         let v = judge(&items.0, dest, op, self.drag.writable(dest, ui.ctx()));
-        let (look, title, hint) = wording(&items.0, &items.1, dest, v);
-        self.drag.offer(ui, rect, look, title, hint);
+        let v = self.offer_drop(ui, rect, &items, dest, op, v, right);
         if !ui.input(|i| i.pointer.any_released()) {
             return None;
         }
         let items = egui::DragAndDrop::take_payload::<DragItems>(ui.ctx())?;
-        self.dropped(items.0.clone(), dest, v)
+        self.let_go(ui, &items, dest, op, v, right)
     }
 
     /// The offer this frame, if any, and whether it takes the drop (for a target that draws its
@@ -494,6 +654,7 @@ impl App {
         let look = self.view().drag_look;
         self.draw_leaving(ctx, now, dark, look);
         self.outside_drop(ctx, now, dark, look);
+        self.drop_menu(ctx);
         let Some(items) = egui::DragAndDrop::payload::<DragItems>(ctx) else {
             if self.drag.session.is_some() {
                 self.drag.end(now, false);
@@ -985,6 +1146,25 @@ mod tests {
         assert_eq!(t, "Cannot move a folder into itself");
         let (l, t, _) = wording(&items, &dirs, Path::new("/srv"), Verdict::Locked);
         assert_eq!((l, t.as_str()), (Look::Locked, "Destination is read-only"));
+    }
+
+    #[test]
+    fn right_drops_offer_a_copy_in_place() {
+        let items = vec![p("/x/Photos")];
+        let ops = |dest: &str, plain| choices(&items, Path::new(dest), plain, Some(true));
+        // Back into its own folder: a duplicate (or a link), no move.
+        let here = ops("/x", DropOp::Move);
+        assert_eq!(here[0], (DropOp::Copy, "Create a copy here".to_string()));
+        assert!(here.iter().all(|(op, _)| *op != DropOp::Move));
+        // Elsewhere: what a plain drop does comes first.
+        let there = ops("/y", DropOp::Copy);
+        assert_eq!(there[0], (DropOp::Copy, "Copy here".to_string()));
+        assert!(there.iter().any(|(op, w)| *op == DropOp::Move && w == "Move here"));
+        // Nowhere to go: into itself, or a folder that can't be written to.
+        assert!(ops("/x/Photos/2024", DropOp::Move).is_empty());
+        assert!(choices(&items, Path::new("/y"), DropOp::Move, Some(false)).is_empty());
+        let (l, t, _) = wording(&items, &[true], Path::new("/x"), Verdict::Go(DropOp::Copy));
+        assert_eq!((l, t.as_str()), (Look::Copy, "Create a copy of Photos here"));
     }
 
     #[test]

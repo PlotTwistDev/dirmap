@@ -2218,7 +2218,8 @@ impl App {
         }
 
         // A drag that starts on a selected segment carries the selection.
-        if resp.drag_started_by(egui::PointerButton::Primary) && !self.map_in_dock {
+        // Either button: the right one asks what to do when it's let go.
+        if (resp.drag_started_by(egui::PointerButton::Primary) || resp.drag_started_by(egui::PointerButton::Secondary)) && !self.map_in_dock {
             let origin = ui.input(|i| i.pointer.press_origin());
             let at = origin.and_then(|p| {
                 let d = p - center;
@@ -2646,8 +2647,8 @@ impl App {
             self.map.zoom_wheel(&tree, dir * camera::NOTCH * 2.0 * feel.sensitivity, at, bounds, &feel);
         }
         // A drag that starts on a selected tile carries the selection, like a drag in the file
-        // manager; anywhere else it pans.
-        if first_pass && resp.drag_started_by(egui::PointerButton::Primary) && !self.map_in_dock && !self.map.dragging {
+        // manager; anywhere else it pans. With the right button, letting go asks what to do.
+        if first_pass && (resp.drag_started_by(egui::PointerButton::Primary) || resp.drag_started_by(egui::PointerButton::Secondary)) && !self.map_in_dock && !self.map.dragging {
             let origin = ui.input(|i| i.pointer.press_origin());
             if let Some((rel, _)) = origin.and_then(|p| self.map.hit(&tree, bounds, p)) {
                 let mut abs = self.map.root().unwrap_or(&[]).to_vec();

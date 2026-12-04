@@ -110,6 +110,10 @@ Drag items onto a folder, a folder in the path, a tab or an empty part of the vi
 there. Hold **Alt** (**⌥** on a Mac) when you let go to copy them instead. Dragging an item
 that's part of the selection drags the whole selection.
 
+Drag with the right mouse button to choose when you let go: a menu offers **Move here**, **Copy
+here**, a link (shortcut, alias) here and **Cancel**. Let go in the items' own folder, on empty
+space or among its files, for **Create a copy here**, which duplicates them (`Photos copy`).
+
 ### Things to know
 
 - **Ctrl+Z** (**⌘Z** on a Mac) undoes the last copy, move, rename, new item or **Move to Trash**,
