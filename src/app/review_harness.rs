@@ -68,6 +68,8 @@ struct Driver {
     circles: Vec<(Pos2, f32, egui::Color32)>,
     /// Stroked paths painted last frame: bounding box, point count, solid stroke colour.
     paths: Vec<(Rect, usize, egui::Color32)>,
+    /// Untextured meshes painted last frame: bounds, triangle count.
+    meshes: Vec<(Rect, usize)>,
 }
 
 /// What `collect_shapes` gathers from one frame's shapes.
@@ -80,6 +82,7 @@ struct Shapes {
     images: Vec<(Rect, Rect, egui::TextureId)>,
     circles: Vec<(Pos2, f32, egui::Color32)>,
     paths: Vec<(Rect, usize, egui::Color32)>,
+    meshes: Vec<(Rect, usize)>,
 }
 
 /// One piece of painted text: its words, on-screen rectangle (clipped) and colour.
@@ -116,6 +119,12 @@ fn collect_shapes(shape: &egui::epaint::Shape, clip: Rect, out: &mut Shapes) {
             let r = m.calc_bounds();
             if r.intersect(clip).area() > 0.0 {
                 out.images.push((r, clip, m.texture_id));
+            }
+        }
+        Shape::Mesh(m) if !m.indices.is_empty() => {
+            let r = m.calc_bounds();
+            if r.intersect(clip).area() > 0.0 {
+                out.meshes.push((r, m.indices.len() / 3));
             }
         }
         Shape::Circle(c) if c.fill.a() > 0 && clip.contains(c.center) => {
@@ -175,6 +184,7 @@ impl Driver {
             cursor: egui::CursorIcon::Default,
             circles: Vec::new(),
             paths: Vec::new(),
+            meshes: Vec::new(),
         }
     }
 
@@ -219,6 +229,7 @@ impl Driver {
         self.images = shapes.images;
         self.circles = shapes.circles;
         self.paths = shapes.paths;
+        self.meshes = shapes.meshes;
         self.cursor = out.platform_output.cursor_icon;
         for cmd in &out.platform_output.commands {
             if let egui::OutputCommand::CopyText(t) = cmd {
@@ -5873,6 +5884,588 @@ fn review_t3_camera() {
         serde_json::to_string_pretty(&v).unwrap(),
     )
     .unwrap();
+    let failed: Vec<&serde_json::Value> = checks.iter().filter(|c| c["ok"] == false).collect();
+    eprintln!("{} checks, {} failed", checks.len(), failed.len());
+    assert!(ok, "failed: {failed:#?}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// T-0003 sunburst (GS-053, MV-108..110, MV-113..119), on the real `App::ui`.
+//
+// The fixture (agent-collab research/T-0003/claude-turn36/run.sh) is built under <root>/sb from
+// these sizes. Every file is whole 4096-byte blocks of random data, so on disk = logical. The
+// expected angles, rings, omissions, centre texts and navigation targets below come from these
+// numbers and the documentation (docs/src/views/sunburst.md), not from the app's own layout.
+
+const SB_HUGE: u64 = 10_240_000; // sb/huge.bin
+const SB_DEEP: u64 = 409_600; // sb/d1/d2/d3/d4/d5/d6/d7/deep.bin
+const SB_F2: u64 = 204_800; // sb/d1/d2/f2.bin
+const SB_A: u64 = 204_800; // sb/<SB_LONG>/a.bin
+const SB_B: u64 = 102_400; // sb/<SB_LONG>/b.bin
+const SB_KEEP: u64 = 8_192; // sb/keep.bin: 0.26 degrees, kept
+const SB_TINY: u64 = 4_096; // sb/tiny.bin: 0.13 degrees, left out
+const SB_LONG: &str = "a-rather-long-folder-name-for-the-centre-circle";
+
+/// 1024-based size text as the docs describe it ("10.7 MB"), written here independently.
+fn sb_human(b: u64) -> String {
+    let units = ["B", "KB", "MB", "GB"];
+    let mut v = b as f64;
+    let mut u = 0;
+    while v >= 1024.0 && u < units.len() - 1 {
+        v /= 1024.0;
+        u += 1;
+    }
+    if u == 0 { format!("{b} B") } else { format!("{v:.1} {}", units[u]) }
+}
+
+fn sb_kind(k: super::MapKind) -> &'static str {
+    if k == super::MapKind::Treemap { "Treemap" } else { "Sunburst" }
+}
+
+/// The chart's geometry on screen: centre, hole radius, outer radius, ring width.
+#[derive(Clone, Copy, Debug)]
+struct SunGeom {
+    rect: Rect,
+    c: Pos2,
+    hole: f32,
+    radius: f32,
+    ring_w: f32,
+    /// Radius of the painted middle circle (hole - 1 expected).
+    disc: f32,
+}
+
+impl SunGeom {
+    /// Middle of ring `ring` (1 = innermost) at angle `a`, clockwise from 12 o'clock.
+    fn at(&self, ring: u16, a: f32) -> Pos2 {
+        let r = self.hole + (ring as f32 - 0.5) * self.ring_w;
+        self.c + Vec2::new(a.sin(), -a.cos()) * r
+    }
+}
+
+impl Driver {
+    /// The sunburst's painter rectangle is the backdrop fill (grey 30 in the dark theme) with the
+    /// middle circle (grey 55, or 80 when hovered and not at the top) at its centre. Outer radius
+    /// and hole follow the layout's stated rule (min side / 2 - 10, hole 0.17 of it); the hover
+    /// checks then test that rule against where the app says each item is.
+    fn sun_geom(&self, rings: u16) -> Option<SunGeom> {
+        let mid = [egui::Color32::from_gray(55), egui::Color32::from_gray(80)];
+        self.fills
+            .iter()
+            .filter(|(_, c)| *c == egui::Color32::from_gray(30))
+            .filter_map(|(r, _)| {
+                let c = r.center();
+                let disc = self
+                    .circles
+                    .iter()
+                    .find(|(p, _, f)| (*p - c).length() < 0.01 && mid.contains(f))?;
+                let radius = (r.width().min(r.height()) / 2.0 - 10.0).max(30.0);
+                let hole = radius * 0.17;
+                Some(SunGeom { rect: *r, c, hole, radius, ring_w: (radius - hole) / rings as f32, disc: disc.1 })
+            })
+            .max_by(|a, b| a.rect.area().total_cmp(&b.rect.area()))
+    }
+
+    fn sun_hover(&mut self, pos: Pos2) -> Option<String> {
+        self.pending.push(Event::PointerMoved(pos));
+        self.step();
+        self.step();
+        self.app.hover_status.clone()
+    }
+
+    /// Names of the segments the app laid out, per ring, in order.
+    fn sun_rings(&self) -> Vec<Vec<String>> {
+        let Some(sun) = self.app.sun.as_ref() else { return Vec::new() };
+        let tree = self.app.shown_tree().unwrap();
+        let zroot = tree.at(&sun.zoom).unwrap();
+        let max = sun.segs.iter().map(|s| s.ring).max().unwrap_or(0) as usize;
+        let mut v = vec![Vec::new(); max];
+        for s in &sun.segs {
+            v[s.ring as usize - 1].push(zroot.at(&s.path).unwrap().name.to_string());
+        }
+        v
+    }
+
+    /// Text painted with its centre within 3 pt of `at`.
+    fn painted_near(&self, at: Pos2) -> Vec<Paint> {
+        self.painted.iter().filter(|p| (p.rect.center() - at).length() < 3.0).cloned().collect()
+    }
+
+    fn view_switch(&mut self, name: &str) {
+        let n = self.find(Some("RadioButton"), name);
+        self.note("click", &format!("view switch {name}"));
+        self.click_at(n.rect.unwrap().center(), Modifiers::NONE);
+        self.settle(Duration::from_millis(300));
+    }
+}
+
+/// T-0003 coverage: the sunburst view, driven by real pointer events on the real `App::ui`.
+#[test]
+#[ignore = "drives the real app; needs DIRMAP_REVIEW_HARNESS=<scratch folder> and the review sandbox"]
+fn review_t3_sunburst() {
+    use std::f32::consts::TAU;
+    let Ok(root) = std::env::var("DIRMAP_REVIEW_HARNESS") else {
+        return;
+    };
+    let root = PathBuf::from(root);
+    assert!(
+        root.to_string_lossy().contains("/collab-scratch/filescape/"),
+        "refusing to run outside the scratch sandbox"
+    );
+    let sb = root.join("sb");
+    let out = root.join("harness-out");
+    std::fs::create_dir_all(&out).unwrap();
+    let mut checks: Vec<serde_json::Value> = Vec::new();
+    let mut ok = true;
+    macro_rules! check {
+        ($id:expr, $what:expr, $cond:expr, $seen:expr) => {{
+            let c: bool = $cond;
+            eprintln!("CHECK {} {} {}: {}", if c { "ok  " } else { "FAIL" }, $id, $what, $seen);
+            checks.push(serde_json::json!({"row": $id, "check": $what, "ok": c, "seen": $seen}));
+            ok &= c;
+            c
+        }};
+    }
+    // Expected layout at the top, from the fixture sizes alone.
+    let d1 = SB_DEEP + SB_F2;
+    let long = SB_A + SB_B;
+    let total = SB_HUGE + d1 + long + SB_KEEP + SB_TINY;
+    let ang = |b: u64| b as f32 / total as f32 * TAU;
+    let (h0, h1) = (0.0, ang(SB_HUGE));
+    let (d0, d1e) = (h1, h1 + ang(d1));
+    let (l0, l1) = (d1e, d1e + ang(long));
+    let (k0, k1) = (l1, l1 + ang(SB_KEEP));
+    let tiny_mid = (k1 + TAU) / 2.0;
+    let d_mid = (d0 + d1e) / 2.0;
+    // Inside d1 at ring 3: d3 (the deep chain) first, then f2.bin.
+    let d3_end = d0 + ang(SB_DEEP);
+    let f2_mid = (d3_end + d1e) / 2.0;
+    let d3_mid = (d0 + d3_end) / 2.0;
+    let a_mid = l0 + ang(SB_A) / 2.0;
+    // With d1 or d1/d2 as the centre, d3 (and d4 beneath it) takes the first 409600/614400 of
+    // the turn, f2.bin the rest: the middle of d3's span.
+    let in_d3 = TAU * (SB_DEEP as f32 / d1 as f32) / 2.0;
+    let full = |rel: &str| {
+        let p = if rel.is_empty() { sb.clone() } else { sb.join(rel) };
+        format!("{}  ·  ", p.display())
+    };
+    let chain = |k: usize| (1..=k).map(|i| format!("d{i}")).collect::<Vec<_>>().join("/");
+
+    let mut d = Driver::new(sb.clone());
+    // A tall window, so the rings are wide enough for horizontal names (MV-114).
+    d.screen = Vec2::new(1280.0, 1500.0);
+    d.wait_for("backup notice", Duration::from_secs(20), |d| d.has_label("OK"));
+    d.settle(Duration::from_millis(500));
+    d.click(Some("Button"), "OK");
+    d.wait_for("analysis finished", Duration::from_secs(60), |d| d.analysis_done());
+    d.idle();
+    let tree = d.tree();
+    check!(
+        "setup",
+        "scan total equals the fixture's sizes; 1024-based units; treemap shown at the top",
+        tree.size == total
+            && crate::scan::human(1024) == "1.0 KB"
+            && d.app.map_kind == super::MapKind::Treemap
+            && d.app.zoom.is_empty()
+            && d.app.settings.show_labels,
+        format!("scan {} want {total}; kind {}", tree.size, sb_kind(d.app.map_kind))
+    );
+
+    // ---- GS-053 / MV-108: the View switch's Sunburst button shows the ring chart ----
+    let none_before = d.sun_geom(6).is_none();
+    d.view_switch("Sunburst");
+    let g = d.sun_geom(6);
+    let rings_painted = g.map_or(0, |g| {
+        d.meshes.iter().filter(|(r, _)| g.rect.expand(1.0).contains_rect(*r)).map(|m| m.1).sum::<usize>()
+    });
+    check!(
+        "GS-053",
+        "clicking View: Sunburst (RadioButton) switches the map to the ring chart",
+        none_before && d.app.map_kind == super::MapKind::Sunburst && g.is_some() && rings_painted > 0,
+        format!("chart before {}; kind {}; geometry {g:?}; ring triangles painted {rings_painted}", !none_before, sb_kind(d.app.map_kind))
+    );
+    let g = g.expect("sunburst geometry");
+    d.dump(&out, "s01-sunburst");
+
+    // ---- MV-109: centre circle with the folder's name and total size ----
+    let name_at = d.painted_near(g.c - Vec2::new(0.0, 8.0));
+    let size_at = d.painted_near(g.c + Vec2::new(0.0, 9.0));
+    check!(
+        "MV-109",
+        "top: middle circle (radius hole-1) shows 'sb' and the fixture total in 1024-based units",
+        (g.disc - (g.hole - 1.0)).abs() < 0.01
+            && name_at.iter().any(|p| p.text == "sb")
+            && size_at.iter().any(|p| p.text == sb_human(total)),
+        format!(
+            "disc r {:.2} hole {:.2}; name {:?}; size {:?} want {}",
+            g.disc,
+            g.hole,
+            name_at.iter().map(|p| &p.text).collect::<Vec<_>>(),
+            size_at.iter().map(|p| &p.text).collect::<Vec<_>>(),
+            sb_human(total)
+        )
+    );
+
+    // ---- MV-110: one ring per level, six at most ----
+    let rings = d.sun_rings();
+    let mut hov = Vec::new();
+    for k in 1..=6u16 {
+        hov.push(d.sun_hover(g.at(k, d_mid)));
+    }
+    let beyond = d.sun_hover(g.c + Vec2::new(d_mid.sin(), -d_mid.cos()) * (g.radius + 4.0));
+    let hov_ok = (1..=6).all(|k| hov[k - 1].as_deref().is_some_and(|s| s.starts_with(&full(&chain(k)))));
+    check!(
+        "MV-110",
+        "pointer on rings 1..6 at d1's angle names d1, d1/d2 ... d1/../d6; d7 and deep.bin (levels 7, 8) are not drawn",
+        rings.len() == 6
+            && hov_ok
+            && beyond.is_none()
+            && !rings.iter().flatten().any(|n| n == "d7" || n == "deep.bin"),
+        format!("rings {}: {rings:?}; hover {hov:?}; just outside {beyond:?}", rings.len())
+    );
+
+    // ---- MV-113: segments under about 0.2 degrees are left out ----
+    let keep = d.sun_hover(g.at(1, (k0 + k1) / 2.0));
+    let gap = d.sun_hover(g.at(1, tiny_mid));
+    let huge = d.sun_hover(g.at(1, (h0 + h1) / 2.0));
+    let long_h = d.sun_hover(g.at(1, (l0 + l1) / 2.0));
+    check!(
+        "MV-113",
+        "ring 1 is huge.bin, d1, the long folder, keep.bin (0.26 deg); tiny.bin (0.13 deg) is left out and its place is an empty gap",
+        rings.first().is_some_and(|r| *r == ["huge.bin", "d1", SB_LONG, "keep.bin"])
+            && keep.as_deref().is_some_and(|s| s.starts_with(&full("keep.bin")))
+            && gap.is_none()
+            && huge.as_deref().is_some_and(|s| s.starts_with(&full("huge.bin")))
+            && long_h.as_deref().is_some_and(|s| s.starts_with(&full(SB_LONG))),
+        format!(
+            "ring 1 {:?}; keep {:.3} deg {keep:?}; tiny {:.3} deg gap {gap:?}; huge {huge:?}",
+            rings.first(),
+            (k1 - k0).to_degrees(),
+            ang(SB_TINY).to_degrees()
+        )
+    );
+
+    // ---- MV-115 hover: the status bar shows the item's path and size ----
+    let status_d2 = hov[1].clone().unwrap_or_default();
+    d.sun_hover(g.at(2, d_mid));
+    let shown = d.has_label(&status_d2);
+    check!(
+        "MV-115",
+        "hover: the status bar (AccessKit label) shows the hovered item's full path and size",
+        status_d2.starts_with(&full("d1/d2")) && status_d2.contains(&sb_human(d1)) && shown,
+        format!("status {status_d2:?}; on screen {shown}")
+    );
+
+    // ---- MV-114: names on segments with room ----
+    let hmid = (h0 + h1) / 2.0;
+    let label_at = g.at(1, hmid);
+    let on_map = |d: &Driver, t: &str| d.painted.iter().filter(|p| p.text == t && g.rect.contains(p.rect.center())).cloned().collect::<Vec<_>>();
+    let huge_lab = on_map(&d, "huge.bin");
+    let keep_lab = on_map(&d, "keep.bin");
+    let placed = huge_lab.iter().any(|p| (p.rect.center() - label_at).length() < 3.0);
+    // Display > File names on tiles, clicked, turns them off; clicked again, on.
+    let display = d
+        .nodes
+        .iter()
+        .find(|n| n.text().contains("Display") && n.rect.is_some_and(|r| r.bottom() <= g.rect.top()))
+        .cloned();
+    let mut off = usize::MAX;
+    let mut back_on = 0;
+    if let Some(n) = display {
+        d.click_at(n.rect.unwrap().center(), Modifiers::NONE);
+        d.settle(Duration::from_millis(300));
+        if let Some(cb) = d.find_opt(Some("CheckBox"), "File names on tiles") {
+            d.click_at(cb.rect.unwrap().center(), Modifiers::NONE);
+            d.settle(Duration::from_millis(300));
+            off = on_map(&d, "huge.bin").len();
+            let cb = d.find_opt(Some("CheckBox"), "File names on tiles").unwrap();
+            d.click_at(cb.rect.unwrap().center(), Modifiers::NONE);
+            d.settle(Duration::from_millis(300));
+        }
+        d.key(Key::Escape, Modifiers::NONE);
+        d.settle(Duration::from_millis(300));
+        back_on = on_map(&d, "huge.bin").len();
+    }
+    check!(
+        "MV-114",
+        "File names on: huge.bin's name is written in the middle of its segment, keep.bin (no room) has none; off via Display hides it, on again shows it",
+        placed && keep_lab.is_empty() && off == 0 && back_on >= 1 && d.app.settings.show_labels,
+        format!(
+            "huge.bin at {:?} want {label_at:?}; keep.bin labels {}; after off {off}; back on {back_on}",
+            huge_lab.iter().map(|p| p.rect.center()).collect::<Vec<_>>(),
+            keep_lab.len()
+        )
+    );
+
+    // ---- MV-115 click selects (file manager shows it), double-click centres ----
+    let g = d.sun_geom(6).unwrap();
+    d.click_at(g.at(2, a_mid), Modifiers::NONE);
+    d.settle(Duration::from_millis(400));
+    let sel = d.app.selected.clone();
+    let want_a = d.path_of(&format!("{SB_LONG}/a.bin"));
+    let fm_here = d.names_of(&d.app.browser.folder);
+    // "The file manager opens to show it": its folder, and a.bin written inside its panel.
+    let fm_rect = d.app.browser.rect.expect("file manager on screen");
+    let fm_sel = d.painted.iter().filter(|p| p.text == "a.bin" && fm_rect.contains(p.rect.center())).count();
+    let selc = d.app.view().selection_color;
+    let g = d.sun_geom(6).unwrap();
+    let outlined = d.paths.iter().filter(|(r, _, c)| *c == selc && g.rect.contains_rect(*r)).count();
+    check!(
+        "MV-115",
+        "click on a.bin's segment selects it; the file manager shows its folder with a.bin selected; the segment is outlined",
+        sel.as_ref() == Some(&want_a) && fm_here == SB_LONG && fm_sel >= 1 && outlined >= 1 && d.app.zoom.is_empty(),
+        format!("selected {sel:?} want {want_a:?}; file manager {fm_here:?} {fm_sel:?}; outlines {outlined}; centre {:?}", d.app.zoom)
+    );
+    d.settle(Duration::from_millis(600));
+    // Selecting opens the side pane, so the map is narrower now: measure the chart again.
+    let g = d.sun_geom(6).unwrap();
+    d.double_click_at(g.at(2, a_mid));
+    d.settle(Duration::from_millis(300));
+    let z_long = d.app.zoom.clone();
+    let g1 = d.sun_geom(1).unwrap();
+    let name_at = d.painted_near(g1.c - Vec2::new(0.0, 8.0));
+    let size_at = d.painted_near(g1.c + Vec2::new(0.0, 9.0));
+    let trunc = name_at.iter().find(|p| p.text.ends_with('…')).cloned();
+    let trunc_ok = trunc.as_ref().is_some_and(|p| {
+        let stem = p.text.trim_end_matches('…');
+        !stem.is_empty() && SB_LONG.starts_with(stem) && stem.len() < SB_LONG.len() && p.rect.width() <= g1.hole * 1.7 + 0.5
+    });
+    check!(
+        "MV-115",
+        "double-click on a file's segment (a.bin) makes its folder the centre",
+        z_long == d.path_of(SB_LONG) && d.sun_rings() == vec![vec!["a.bin".to_string(), "b.bin".to_string()]],
+        format!("centre {:?}; rings {:?}", d.names_of(&z_long), d.sun_rings())
+    );
+    check!(
+        "MV-109",
+        "a long folder name is shortened with … to fit inside the middle circle; its total below",
+        trunc_ok && size_at.iter().any(|p| p.text == sb_human(long)),
+        format!(
+            "name {trunc:?} (fits {:.1}); size {:?} want {}",
+            g1.hole * 1.7,
+            size_at.iter().map(|p| &p.text).collect::<Vec<_>>(),
+            sb_human(long)
+        )
+    );
+
+    // ---- MV-117: right-click goes up; click in the middle goes up ----
+    d.right_click_at(g1.at(1, 1.0));
+    d.settle(Duration::from_millis(300));
+    let z_after_right = d.app.zoom.clone();
+    let g = d.sun_geom(6).unwrap();
+    d.right_click_at(g.at(1, hmid));
+    d.settle(Duration::from_millis(300));
+    let z_right_top = d.app.zoom.clone();
+    // Double-click a folder segment: d2 on ring 2.
+    let g = d.sun_geom(6).unwrap();
+    // egui counts a click within 0.6 s of the one before last as a triple click, which is not a
+    // double click: wait first (the right-clicks above were just now).
+    d.settle(Duration::from_millis(700));
+    d.double_click_at(g.at(2, d_mid));
+    d.settle(Duration::from_millis(400));
+    let z_d2 = d.app.zoom.clone();
+    let fm_d2 = d.names_of(&d.app.browser.folder);
+    check!(
+        "MV-115",
+        "double-click on a folder's segment (d2, ring 2) makes it the centre; the file manager follows",
+        z_d2 == d.path_of("d1/d2") && fm_d2 == "d1/d2",
+        format!("centre {:?}; file manager {fm_d2:?}", d.names_of(&z_d2))
+    );
+    let g = d.sun_geom(6).unwrap();
+    let mid_status = d.sun_hover(g.c);
+    let lit = d.circles.iter().any(|(p, _, f)| (*p - g.c).length() < 0.01 && *f == egui::Color32::from_gray(80));
+    d.click_at(g.c, Modifiers::NONE);
+    d.settle(Duration::from_millis(300));
+    let z_mid1 = d.app.zoom.clone();
+    d.settle(Duration::from_millis(600));
+    d.click_at(g.c, Modifiers::NONE);
+    d.settle(Duration::from_millis(300));
+    let z_mid2 = d.app.zoom.clone();
+    d.settle(Duration::from_millis(600));
+    d.click_at(g.c, Modifiers::NONE);
+    d.settle(Duration::from_millis(300));
+    let z_mid3 = d.app.zoom.clone();
+    let top_status = d.sun_hover(g.c);
+    let top_lit = d.circles.iter().any(|(p, _, f)| (*p - g.c).length() < 0.01 && *f == egui::Color32::from_gray(80));
+    check!(
+        "MV-117",
+        "right-click goes up a level (none at the top); clicking the middle goes up a level each time (none at the top), with its hint and highlight",
+        z_after_right.is_empty()
+            && z_right_top.is_empty()
+            && mid_status.as_deref() == Some(&*format!("{}  ·  click to go up a level", sb.join("d1/d2").display()))
+            && lit
+            && z_mid1 == d.path_of("d1")
+            && z_mid2.is_empty()
+            && z_mid3.is_empty()
+            && !top_lit
+            && top_status.as_deref().is_some_and(|s| s.ends_with("click to go up a level")),
+        format!(
+            "right-click from the long folder -> {z_after_right:?}, at the top -> {z_right_top:?}; middle hint {mid_status:?} lit {lit}; middle clicks -> {:?}, {:?}, {:?}; top lit {top_lit}",
+            d.names_of(&z_mid1), z_mid2, z_mid3
+        )
+    );
+
+    // ---- MV-116: wheel forward into the top-level folder under the pointer, back up a level ----
+    let g = d.sun_geom(6).unwrap();
+    d.wheel(g.at(4, d_mid), 1.0);
+    d.settle(Duration::from_millis(200));
+    let w1 = d.app.zoom.clone();
+    // Now d1 is the centre: d4 is on ring 3, under d2 (the top-level folder of this view).
+    let g = d.sun_geom(6).unwrap();
+    d.wheel(g.at(3, in_d3), 1.0);
+    d.settle(Duration::from_millis(200));
+    let w2 = d.app.zoom.clone();
+    let g = d.sun_geom(6).unwrap();
+    d.wheel(g.at(1, 1.0), -1.0);
+    d.settle(Duration::from_millis(200));
+    let w3 = d.app.zoom.clone();
+    d.wheel(g.at(1, 1.0), -1.0);
+    d.settle(Duration::from_millis(200));
+    let w4 = d.app.zoom.clone();
+    d.wheel(g.at(1, 1.0), -1.0);
+    d.settle(Duration::from_millis(200));
+    let w5 = d.app.zoom.clone();
+    let g = d.sun_geom(6).unwrap();
+    d.wheel(g.at(1, hmid), 1.0);
+    d.settle(Duration::from_millis(200));
+    let w6 = d.app.zoom.clone();
+    check!(
+        "MV-116",
+        "wheel forward over d4 (ring 4) enters d1, the top-level folder under the pointer, not d4; again enters d2; wheel back goes up one level each notch, none at the top; forward over a file (huge.bin) does nothing",
+        w1 == d.path_of("d1")
+            && w2 == d.path_of("d1/d2")
+            && w3 == d.path_of("d1")
+            && w4.is_empty()
+            && w5.is_empty()
+            && w6.is_empty(),
+        format!(
+            "{:?} -> {:?} -> back {:?} -> {:?} -> {:?}; over huge.bin {:?}",
+            d.names_of(&w1),
+            d.names_of(&w2),
+            d.names_of(&w3),
+            w4,
+            w5,
+            w6
+        )
+    );
+
+    // ---- MV-118: Zoom to selection / Up / Whole map in the sunburst; Back/Forward treemap only ----
+    let g = d.sun_geom(6).unwrap();
+    d.click_at(g.at(3, f2_mid), Modifiers::NONE);
+    d.settle(Duration::from_millis(400));
+    let sel_f2 = d.app.selected.clone();
+    d.settle(Duration::from_millis(300));
+    d.click(Some("Button"), ZOOM_SEL);
+    d.settle(Duration::from_millis(300));
+    let zs1 = d.app.zoom.clone();
+    // Centre d1/d2: ring 1 is d3 then f2.bin, ring 2 d4.
+    let g = d.sun_geom(6).unwrap();
+    d.click_at(g.at(2, in_d3), Modifiers::NONE);
+    d.settle(Duration::from_millis(400));
+    let sel_d4 = d.app.selected.clone();
+    d.settle(Duration::from_millis(300));
+    d.click(Some("Button"), ZOOM_SEL);
+    d.settle(Duration::from_millis(300));
+    let zs2 = d.app.zoom.clone();
+    d.click(Some("Button"), UP);
+    d.settle(Duration::from_millis(300));
+    let zu = d.app.zoom.clone();
+    d.click(Some("Button"), WHOLE);
+    d.settle(Duration::from_millis(300));
+    let zw = d.app.zoom.clone();
+    check!(
+        "MV-118",
+        "sunburst: Zoom to selection centres a selected file's folder (f2.bin -> d1/d2) and a selected folder (d4); Up goes up one level; Whole map returns to the top",
+        sel_f2 == Some(d.path_of("d1/d2/f2.bin"))
+            && zs1 == d.path_of("d1/d2")
+            && sel_d4 == Some(d.path_of("d1/d2/d3/d4"))
+            && zs2 == d.path_of("d1/d2/d3/d4")
+            && zu == d.path_of("d1/d2/d3")
+            && zw.is_empty(),
+        format!(
+            "selected {:?}; zoom to sel -> {:?}; selected {:?}; zoom to sel -> {:?}; Up -> {:?}; Whole map -> {zw:?}",
+            sel_f2.as_deref().map(|p| d.names_of(p)),
+            d.names_of(&zs1),
+            sel_d4.as_deref().map(|p| d.names_of(p)),
+            d.names_of(&zs2),
+            d.names_of(&zu)
+        )
+    );
+
+    // ---- MV-119 / GS-053: the treemap and the sunburst share the folder shown ----
+    d.settle(Duration::from_millis(700));
+    let g = d.sun_geom(6).unwrap();
+    d.double_click_at(g.at(2, d_mid));
+    d.settle(Duration::from_millis(400));
+    let sun_at = d.app.zoom.clone();
+    d.view_switch("Treemap");
+    d.idle();
+    let tm_kind = d.app.map_kind;
+    let tm_place = d.place();
+    let tm_full = d.app.map.camera.is_full();
+    let tm_root = d.app.map.root().map(|r| r.to_vec());
+    let no_chart = d.sun_geom(6).is_none();
+    // Move on the treemap: its Up button.
+    d.click(Some("Button"), UP);
+    d.idle();
+    let tm_up = d.app.zoom.clone();
+    let back_tm = d.find(Some("Button"), BACK);
+    let can_back = d.app.map.can_go_back();
+    d.view_switch("Sunburst");
+    let g = d.sun_geom(6).unwrap();
+    let sun_name = d.painted_near(g.c - Vec2::new(0.0, 8.0));
+    let back_sun = d.find(Some("Button"), BACK);
+    let fwd_sun = d.find(Some("Button"), FORWARD);
+    let still_back = d.app.map.can_go_back();
+    let focus_menu = d
+        .nodes
+        .iter()
+        .filter(|n| n.role == "Button" && n.text() == "⏷")
+        .filter_map(|n| n.rect)
+        .any(|r| {
+            let z = d.find(Some("Button"), ZOOM_SEL).rect.unwrap();
+            (r.left() - z.right()).abs() < 4.0 && (r.center().y - z.center().y).abs() < 6.0
+        });
+    d.click_at(back_sun.rect.unwrap().center(), Modifiers::NONE);
+    d.settle(Duration::from_millis(400));
+    let after_back = d.app.zoom.clone();
+    let fm = d.names_of(&d.app.browser.folder);
+    check!(
+        "MV-119",
+        "the folder centred in the sunburst (d1/d2) is the folder on the treemap after switching; the treemap's Up (to d1) is the sunburst's centre after switching back; the file manager follows",
+        sun_at == d.path_of("d1/d2")
+            && tm_kind == super::MapKind::Treemap
+            && no_chart
+            && tm_place.zoom == sun_at
+            && tm_root.as_ref() == Some(&sun_at)
+            && tm_full
+            && tm_up == d.path_of("d1")
+            && sun_name.iter().any(|p| p.text == "d1")
+            && fm == "d1",
+        format!(
+            "sunburst {:?}; treemap kind {} folder {:?} root {tm_root:?} whole folder {tm_full}; chart gone {no_chart}; treemap Up -> {:?}; sunburst centre {:?}; file manager {fm:?}",
+            d.names_of(&sun_at),
+            sb_kind(tm_kind),
+            d.names_of(&tm_place.zoom),
+            d.names_of(&tm_up),
+            sun_name.iter().map(|p| &p.text).collect::<Vec<_>>()
+        )
+    );
+    check!(
+        "MV-118",
+        "Back/Forward work on the treemap only: Back enabled on the treemap after a move; in the sunburst Back and Forward are disabled (history kept) and the focus ⏷ menu is absent; clicking Back there changes nothing",
+        !back_tm.disabled && can_back && back_sun.disabled && fwd_sun.disabled && still_back && !focus_menu && after_back == d.path_of("d1"),
+        format!(
+            "treemap Back disabled {} (history {can_back}); sunburst Back disabled {} Forward disabled {} (history {still_back}); focus menu {focus_menu}; after Back click {:?}",
+            back_tm.disabled,
+            back_sun.disabled,
+            fwd_sun.disabled,
+            d.names_of(&after_back)
+        )
+    );
+    d.dump(&out, "s02-end");
+
+    let v = serde_json::json!({"ok": ok, "checks": checks, "log": d.log});
+    std::fs::write(out.join("result.json"), serde_json::to_string_pretty(&v).unwrap()).unwrap();
     let failed: Vec<&serde_json::Value> = checks.iter().filter(|c| c["ok"] == false).collect();
     eprintln!("{} checks, {} failed", checks.len(), failed.len());
     assert!(ok, "failed: {failed:#?}");
