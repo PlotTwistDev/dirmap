@@ -592,12 +592,8 @@ mod tests {
         let (taken, gap, stop) = (Arc::new(AtomicBool::new(true)), Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)));
         let (d, t, g, s) = (dir.clone(), taken.clone(), gap.clone(), stop.clone());
         let th = std::thread::spawn(move || run(d, tree, opts, tx, t, g, s, || {}));
-        std::thread::sleep(Duration::from_millis(400));
-
-        std::fs::write(dir.join("sub").join("new.bin"), vec![0u8; 5000]).unwrap();
-        std::fs::write(dir.join("film.mp4.crdownload"), vec![0u8; 100]).unwrap();
-        let wait = |rx: &mpsc::Receiver<Batch>, want: &Path| -> Option<Node> {
-            let until = Instant::now() + Duration::from_secs(8);
+        let wait_for = |rx: &mpsc::Receiver<Batch>, want: &Path, secs: f32| -> Option<Node> {
+            let until = Instant::now() + Duration::from_secs_f32(secs);
             while Instant::now() < until {
                 if let Ok(b) = rx.recv_timeout(Duration::from_millis(200)) {
                     assert!(b.iter().all(|(p, _)| !p.to_string_lossy().ends_with(".crdownload") || !p.exists()));
@@ -609,6 +605,18 @@ mod tests {
             }
             None
         };
+        let wait = |rx: &mpsc::Receiver<Batch>, want: &Path| wait_for(rx, want, 8.0);
+        // The system only reports changes made after the watch has started, which under load
+        // can take well over the 400 ms this test used to sleep: write a marker until it's seen.
+        let ready = (0..10).any(|i| {
+            let marker = dir.join(format!("ready-{i}"));
+            std::fs::write(&marker, b"x").unwrap();
+            wait_for(&rx, &marker, 3.0).is_some()
+        });
+        assert!(ready, "watching started");
+
+        std::fs::write(dir.join("sub").join("new.bin"), vec![0u8; 5000]).unwrap();
+        std::fs::write(dir.join("film.mp4.crdownload"), vec![0u8; 100]).unwrap();
         let n = wait(&rx, &dir.join("sub").join("new.bin")).expect("new file noticed");
         assert_eq!(n.logical, 5000);
 
