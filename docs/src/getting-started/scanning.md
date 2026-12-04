@@ -57,7 +57,9 @@ things on disk, select it in the file manager and press **F5** (**Refresh Select
 folder is read again. Refreshing the top item of the scan rescans everything.
 
 If you change a setting that affects what a scan finds (for example the scan exclusions), the
-status bar shows **Scan settings changed. Rescan**; click **Rescan** to apply it.
+status bar shows **Scan settings changed. Rescan**; click **Rescan** to apply it. Until then,
+everything that updates the analysis (**F5**, **⟳ Refresh Analysis** and changes noticed on disk)
+keeps using the settings it was scanned with, so one analysis never mixes the two.
 
 ## What gets counted
 

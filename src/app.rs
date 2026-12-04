@@ -102,6 +102,8 @@ struct Job {
     /// Refreshing a folder inside the current analysis: swap the result into the tree instead
     /// of replacing it.
     merge: bool,
+    /// The settings the scan's rules come from, recorded with its result (see [`job_rules`]).
+    with: Settings,
 }
 
 /// Which files the maps show; everything else is blanked out. Doesn't need a rescan.
@@ -561,7 +563,8 @@ impl App {
             let tree = treemap::synthetic(n, 5);
             let exts = scan::ext_stats(&tree);
             let m = app.metric;
-            app.finish_scan(PathBuf::from("synthetic"), tree, exts, 0.0, m);
+            let with = app.settings.clone();
+            app.finish_scan(PathBuf::from("synthetic"), tree, exts, 0.0, m, with);
             return app;
         }
         // DIRMAP_FILTER=pattern starts with the Custom filter set, e.g. for screenshots.
@@ -595,25 +598,8 @@ impl App {
         if self.dialog.open { &self.dialog.draft } else { &self.settings }
     }
 
-    fn scan_options(&self) -> Options {
-        self.options_for(&self.settings)
-    }
-
     fn options_for(&self, s: &Settings) -> Options {
-        let lines = |t: &str| t.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect::<Vec<_>>();
-        let now = chrono::Utc::now().timestamp();
-        Options {
-            one_file_system: s.one_file_system && !self.force_all_fs,
-            skip_hidden: s.skip_hidden,
-            exclude_folders: lines(&s.exclude_folders),
-            exclude_files: lines(&s.exclude_files),
-            include_files: lines(&s.include_files),
-            min_file_size: s.min_file_size,
-            min_modified: if s.max_age_days > 0 { now - s.max_age_days as i64 * 86_400 } else { 0 },
-            threads: s.threads,
-            metric: self.metric,
-            cloud_mounts: s.cloud_mounts,
-        }
+        options_from(s, self.force_all_fs, self.metric)
     }
 
     fn start_scan(&mut self) {
@@ -635,7 +621,10 @@ impl App {
         let progress = Arc::new(Progress::default());
         let live = scan::new_live(&path);
         let (tx, rx) = mpsc::channel();
-        let (p, l, opts, root) = (progress.clone(), live.clone(), self.scan_options(), path.clone());
+        // A refresh inside the analysis keeps the analysis's own rules (Rich's Q-025 decision).
+        let merge = merge && self.tree.is_some() && path.starts_with(&self.scanned_path);
+        let with = job_rules(merge, self.scanned_with.as_ref(), &self.settings);
+        let (p, l, opts, root) = (progress.clone(), live.clone(), self.options_for(&with), path.clone());
         std::thread::spawn(move || {
             let tree = if crate::fsys::remote::is_remote(&root) { scan::scan_remote(&root, &p) } else { scan::scan(&root, &opts, &p, &l) };
             // Summarise here too, so the window doesn't stall when a big scan lands.
@@ -645,12 +634,12 @@ impl App {
         self.live_open.clear();
         self.live_order.clear();
         self.live_open.insert(Arc::as_ptr(&live) as usize);
-        self.job = Some(Job { root: path, progress, live, rx, started: Instant::now(), expected: None, merge, metric: self.metric });
+        self.job = Some(Job { root: path, progress, live, rx, started: Instant::now(), expected: None, merge, metric: self.metric, with });
     }
 
-    fn finish_scan(&mut self, root: PathBuf, tree: Node, exts: Vec<ExtStat>, secs: f32, metric: Metric) {
-        let with = Some(self.settings.clone());
-        self.adopt_analysis(root, Arc::new(tree), exts, secs, dock::unix_now(), with, metric);
+    /// `with`: the settings it was scanned with, not the ones now (they may have changed since).
+    fn finish_scan(&mut self, root: PathBuf, tree: Node, exts: Vec<ExtStat>, secs: f32, metric: Metric, with: Settings) {
+        self.adopt_analysis(root, Arc::new(tree), exts, secs, dock::unix_now(), Some(with), metric);
     }
 
     /// Make `tree` the analysis on screen. The one it replaces is kept for a while (see
@@ -3181,13 +3170,14 @@ impl eframe::App for App {
                     self.scan_errors = job.progress.errors.load(Ordering::Relaxed);
                     self.needs_full_disk_access = self.scan_errors > 0 && crate::elevate::missing_full_disk_access();
                     let mut tree = tree;
-                    if job.merge && self.tree.is_some() && job.root.starts_with(&self.scanned_path) {
+                    let same_rules = job_rules(true, self.scanned_with.as_ref(), &self.settings).scan_key() == job.with.scan_key();
+                    if job.merge && same_rules && self.tree.is_some() && job.root.starts_with(&self.scanned_path) {
                         if job.metric != self.metric {
                             scan::set_metric(&mut tree, self.metric);
                         }
                         self.merge_scan(job.root, tree);
                     } else {
-                        self.finish_scan(job.root, tree, exts, job.started.elapsed().as_secs_f32(), job.metric);
+                        self.finish_scan(job.root, tree, exts, job.started.elapsed().as_secs_f32(), job.metric, job.with);
                     }
                 } else {
                     std::thread::spawn(move || drop(tree));
@@ -3806,6 +3796,35 @@ pub(crate) fn ext_color(ext: &str, rank: usize, style: TileStyle) -> Color32 {
     }
 }
 
+/// The scan rules `s` gives (sizes sorted and totalled by `metric`). `force_all_fs`: this scan
+/// was asked to cross into other drives whatever the setting says.
+fn options_from(s: &Settings, force_all_fs: bool, metric: Metric) -> Options {
+    let lines = |t: &str| t.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect::<Vec<_>>();
+    let now = chrono::Utc::now().timestamp();
+    Options {
+        one_file_system: s.one_file_system && !force_all_fs,
+        skip_hidden: s.skip_hidden,
+        exclude_folders: lines(&s.exclude_folders),
+        exclude_files: lines(&s.exclude_files),
+        include_files: lines(&s.include_files),
+        min_file_size: s.min_file_size,
+        min_modified: if s.max_age_days > 0 { now - s.max_age_days as i64 * 86_400 } else { 0 },
+        threads: s.threads,
+        metric,
+        cloud_mounts: s.cloud_mounts,
+    }
+}
+
+/// The settings a scan takes its rules from. A refresh of a folder inside the analysis (`merge`)
+/// uses the rules the analysis was scanned with, as F5 and live updates do, so one analysis never
+/// mixes results from different rules; a new scan uses the current settings.
+fn job_rules(merge: bool, scanned_with: Option<&Settings>, current: &Settings) -> Settings {
+    match scanned_with {
+        Some(w) if merge => w.clone(),
+        _ => current.clone(),
+    }
+}
+
 #[cfg(test)]
 mod filter_tests {
     use super::*;
@@ -3904,4 +3923,79 @@ fn window_handle(cc: &eframe::CreationContext) -> isize {
     }
     let _ = cc;
     0
+}
+
+/// Rich's Q-025 decision (F-061): refreshing part of an analysis keeps the rules it was scanned
+/// with; only a new scan (or Rescan) takes up changed settings.
+#[cfg(test)]
+mod refresh_rule_tests {
+    use super::*;
+    use std::path::Path;
+
+    /// Two folders, each holding one 1024-byte file.
+    fn fixture(tag: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("dirmap-refresh-rules-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for d in ["a", "b"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+            std::fs::write(root.join(d).join("f.bin"), vec![7u8; 1024]).unwrap();
+        }
+        root
+    }
+
+    fn scan_with(path: &Path, s: &Settings) -> Node {
+        scan::scan(path, &options_from(s, false, Metric::default()), &Progress::default(), &scan::new_live(path))
+    }
+
+    /// A refresh of `folder` started the way `start_scan_of` starts one, swapped in the way
+    /// `merge_scan` does.
+    fn refresh(tree: &mut Node, root: &Path, folder: &Path, analysis: &Settings, now: &Settings) {
+        let with = job_rules(true, Some(analysis), now);
+        let fresh = scan_with(folder, &with);
+        let opts = options_from(analysis, false, Metric::default());
+        menus::put_updates(tree, root, vec![(folder.to_path_buf(), Some(fresh))], Metric::default(), &opts);
+    }
+
+    fn totals(n: &Node) -> (u64, u64) {
+        (n.files, n.logical)
+    }
+
+    #[test]
+    fn refreshing_keeps_the_rules_the_analysis_was_scanned_with() {
+        let root = fixture("keep");
+        let old = Settings::default();
+        assert_eq!(old.min_file_size, 0);
+        let new = Settings { min_file_size: 4096, ..Settings::default() };
+        assert!(old.scan_key() != new.scan_key(), "the change needs a rescan");
+
+        let mut tree = scan_with(&root, &old);
+        assert_eq!(totals(&tree), (2, 2048));
+        assert_eq!(totals(&scan_with(&root, &new)), (0, 0), "a scan under the new rules finds nothing");
+
+        // Refresh Analysis on one folder after the settings changed: still the old rules,
+        // so the analysis isn't half old rules and half new.
+        refresh(&mut tree, &root, &root.join("a"), &old, &new);
+        assert_eq!(totals(&tree), (2, 2048));
+
+        // Refresh Analysis on the top folder: the old rules again, and so the same as a fresh
+        // scan under them, and a later F5 of one file agrees with it.
+        refresh(&mut tree, &root, &root, &old, &new);
+        assert_eq!(totals(&tree), totals(&scan_with(&root, &old)));
+        let file = root.join("b").join("f.bin");
+        let opts = options_from(&old, false, Metric::default());
+        let again = menus::reread(&file, &opts);
+        menus::put_updates(&mut tree, &root, vec![(file, again)], Metric::default(), &opts);
+        assert_eq!(totals(&tree), (2, 2048));
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_new_scan_uses_the_current_settings() {
+        let old = Settings::default();
+        let new = Settings { min_file_size: 4096, ..Settings::default() };
+        assert!(job_rules(false, Some(&old), &new).scan_key() == new.scan_key(), "Scan and Rescan take up the change");
+        assert!(job_rules(true, None, &new).scan_key() == new.scan_key(), "no recorded rules: the current ones, as F5 does");
+        assert!(job_rules(true, Some(&old), &new).scan_key() == old.scan_key());
+    }
 }
