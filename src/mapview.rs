@@ -1581,6 +1581,30 @@ impl MapView {
 }
 
 /// The view of a set's own world that matches `view` of the scene's world.
+/// Review driver only (agent-collab T-0003): what the current scene holds.
+#[cfg(test)]
+#[derive(Clone, Debug)]
+pub(crate) struct ReviewSet {
+    pub detail: bool,
+    pub id: u64,
+    pub cover: DRect,
+    pub world: DRect,
+    pub ppu: f64,
+    pub tiles: usize,
+}
+
+#[cfg(test)]
+impl MapView {
+    /// The current scene's built tile sets (base first) and whether a base or detail build is
+    /// still running on a builder thread.
+    pub(crate) fn review_sets(&self) -> (Vec<ReviewSet>, bool, bool) {
+        let Some(s) = &self.scene else { return (Vec::new(), false, false) };
+        let one = |t: &TileSet, detail: bool| ReviewSet { detail, id: t.id, cover: t.cover, world: t.world, ppu: t.ppu, tiles: t.instances.len() };
+        let sets = s.base.iter().map(|t| one(t, false)).chain(s.detail.iter().map(|t| one(t, true))).collect();
+        (sets, s.base_job.is_some(), s.detail_job.is_some())
+    }
+}
+
 fn set_view(set: &TileSet, scene_world: &DRect, view: &DRect) -> DRect {
     if set.world == *scene_world {
         *view

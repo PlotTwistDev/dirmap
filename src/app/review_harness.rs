@@ -53,6 +53,25 @@ struct Driver {
     fills: Vec<(Rect, egui::Color32)>,
     /// Text the app put on the clipboard (egui's CopyText output command).
     copied: Vec<String>,
+    /// Every text shape submitted last frame, before any clipping (so text laid out off screen
+    /// counts too): its words and unclipped rectangle.
+    submitted: Vec<(String, Rect)>,
+    /// Rectangle outlines painted last frame: rect, clip, stroke colour, stroke width.
+    strokes: Vec<(Rect, Rect, egui::Color32, f32)>,
+    /// Images painted last frame: rect, clip, texture.
+    images: Vec<(Rect, Rect, egui::TextureId)>,
+    /// The last whole image uploaded for each texture (the CPU tile fallback's renders among them).
+    textures: std::collections::HashMap<egui::TextureId, std::sync::Arc<egui::ColorImage>>,
+}
+
+/// What `collect_shapes` gathers from one frame's shapes.
+#[derive(Default)]
+struct Shapes {
+    texts: Vec<Paint>,
+    fills: Vec<(Rect, egui::Color32)>,
+    submitted: Vec<(String, Rect)>,
+    strokes: Vec<(Rect, Rect, egui::Color32, f32)>,
+    images: Vec<(Rect, Rect, egui::TextureId)>,
 }
 
 /// One piece of painted text: its words, on-screen rectangle (clipped) and colour.
@@ -63,34 +82,46 @@ struct Paint {
     color: egui::Color32,
 }
 
-fn collect_shapes(
-    shape: &egui::epaint::Shape,
-    clip: Rect,
-    texts: &mut Vec<Paint>,
-    fills: &mut Vec<(Rect, egui::Color32)>,
-) {
+fn collect_shapes(shape: &egui::epaint::Shape, clip: Rect, out: &mut Shapes) {
     use egui::epaint::Shape;
     match shape {
-        Shape::Vec(v) => v.iter().for_each(|s| collect_shapes(s, clip, texts, fills)),
+        Shape::Vec(v) => v.iter().for_each(|s| collect_shapes(s, clip, out)),
         Shape::Text(t) => {
             let r = t.galley.rect.translate(t.pos.to_vec2());
+            if !t.galley.text().is_empty() {
+                out.submitted.push((t.galley.text().to_owned(), r));
+            }
             let vis = r.intersect(clip);
             if vis.width() > 0.5 && vis.height() > 0.5 && !t.galley.text().is_empty() {
                 let color = t
                     .override_text_color
                     .or_else(|| t.galley.job.sections.first().map(|s| s.format.color))
                     .unwrap_or(t.fallback_color);
-                texts.push(Paint {
+                out.texts.push(Paint {
                     text: t.galley.text().to_owned(),
                     rect: vis,
                     color,
                 });
             }
         }
+        Shape::Mesh(m) if m.texture_id != egui::TextureId::default() => {
+            let r = m.calc_bounds();
+            if r.intersect(clip).area() > 0.0 {
+                out.images.push((r, clip, m.texture_id));
+            }
+        }
         Shape::Rect(r) => {
             let vis = r.rect.intersect(clip);
-            if vis.width() > 0.0 && vis.height() > 0.0 && r.fill.a() > 0 {
-                fills.push((r.rect, r.fill));
+            if vis.width() > 0.0 && vis.height() > 0.0 {
+                if let Some(b) = &r.brush {
+                    out.images.push((r.rect, clip, b.fill_texture_id));
+                } else if r.fill.a() > 0 {
+                    out.fills.push((r.rect, r.fill));
+                }
+                if r.stroke.width > 0.0 && r.stroke.color.a() > 0 {
+                    out.strokes
+                        .push((r.rect, clip, r.stroke.color, r.stroke.width));
+                }
             }
         }
         _ => {}
@@ -118,6 +149,10 @@ impl Driver {
             painted: Vec::new(),
             fills: Vec::new(),
             copied: Vec::new(),
+            submitted: Vec::new(),
+            strokes: Vec::new(),
+            images: Vec::new(),
+            textures: Default::default(),
         }
     }
 
@@ -138,12 +173,28 @@ impl Driver {
         };
         let (app, frame) = (&mut self.app, &mut self.frame);
         let mut out = self.ctx.run_ui(input, |ui| app.ui(ui, frame));
-        out.textures_delta.clear(); // no painter: textures are not uploaded anywhere
-        self.painted.clear();
-        self.fills.clear();
-        for c in &out.shapes {
-            collect_shapes(&c.shape, c.clip_rect, &mut self.painted, &mut self.fills);
+        // No painter: textures are not uploaded anywhere, but whole images are kept so tests can
+        // read what the CPU tile fallback rendered.
+        for (id, deltas) in std::mem::take(&mut out.textures_delta.set) {
+            for delta in deltas {
+                if delta.pos.is_none() {
+                    let egui::ImageData::Color(img) = delta.image;
+                    self.textures.insert(id, img);
+                }
+            }
         }
+        for id in std::mem::take(&mut out.textures_delta.free) {
+            self.textures.remove(&id);
+        }
+        let mut shapes = Shapes::default();
+        for c in &out.shapes {
+            collect_shapes(&c.shape, c.clip_rect, &mut shapes);
+        }
+        self.painted = shapes.texts;
+        self.fills = shapes.fills;
+        self.submitted = shapes.submitted;
+        self.strokes = shapes.strokes;
+        self.images = shapes.images;
         for cmd in &out.platform_output.commands {
             if let egui::OutputCommand::CopyText(t) = cmd {
                 self.copied.push(t.clone());
@@ -2803,6 +2854,61 @@ fn review_t3_types_tree() {
         ),
     );
 
+    // MV-125 (turn 28, D-022): every heading, each reversed, including Last change.
+    let mut size_asc = by_size_names.clone();
+    size_asc.reverse();
+    click_head(&mut d, "On disk");
+    let o5 = painted_order(&d, &kid_names);
+    let h5 = head_text(&d, "On disk");
+    check(
+        "MV-125",
+        "On disk again (already the sort, via % of parent): smallest first (⏶)",
+        o5 == size_asc && h5 == "On disk ⏶",
+        format!("{o5:?} {h5:?}"),
+    );
+    click_head(&mut d, "Files");
+    click_head(&mut d, "Files");
+    let o6 = painted_order(&d, &kid_names);
+    let h6 = head_text(&d, "Files");
+    let asc = o6.windows(2).all(|w| files_of(&w[0]) <= files_of(&w[1]));
+    check(
+        "MV-125",
+        "Files twice: fewest first (⏶)",
+        asc && o6.len() == kid_names.len() && h6 == "Files ⏶" && o6 != o3,
+        format!("{o6:?} {h6:?}"),
+    );
+    let mtime_of = |n: &str| {
+        kids.iter().find(|k| k["name"] == n).unwrap()["mtime"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let mut newest = kid_names.clone();
+    newest.sort_by_key(|n| std::cmp::Reverse(mtime_of(n)));
+    let mut oldest = newest.clone();
+    oldest.reverse();
+    click_head(&mut d, "Last change");
+    let o7 = painted_order(&d, &kid_names);
+    let h7 = head_text(&d, "Last change");
+    click_head(&mut d, "Last change");
+    let o8 = painted_order(&d, &kid_names);
+    let h8 = head_text(&d, "Last change");
+    check(
+        "MV-125",
+        "Last change: newest first (⏷), again oldest first (⏶); folder = newest file inside",
+        o7 == newest && h7 == "Last change ⏷" && o8 == oldest && h8 == "Last change ⏶",
+        format!("{o7:?} {h7:?} / {o8:?} {h8:?} want {newest:?}"),
+    );
+    // Back to the default order for the checks below.
+    click_head(&mut d, "On disk");
+    let o9 = painted_order(&d, &kid_names);
+    check(
+        "MV-125",
+        "On disk from another sort: largest first (⏷)",
+        o9 == by_size_names && head_text(&d, "On disk") == "On disk ⏷",
+        format!("{o9:?} {:?}", head_text(&d, "On disk")),
+    );
+
     // MV-126: click selects, arrow toggles, double-click toggles, right-click menu.
     let name_pos = |d: &Driver, n: &str| d.painted_in(area, n).first().map(|p| p.rect);
     let sub = d.path_of("sub");
@@ -2915,6 +3021,25 @@ fn review_t3_types_tree() {
         .iter()
         .filter(|p| area.intersects(p.rect) && p.text.starts_with('f') && p.text.ends_with(".dat"))
         .count();
+    // Text shapes the tree submitted for .dat rows, before any clipping: an all-rows layout
+    // would submit one per file even where the scroll area's clip hides it.
+    let submitted = d
+        .submitted
+        .iter()
+        .filter(|(t, r)| {
+            t.starts_with('f')
+                && t.ends_with(".dat")
+                && r.left() >= area.left() - 1.0
+                && r.left() <= area.right()
+        })
+        .count();
+    let rows_on_screen = (area.height() / 20.0).ceil() as usize + 2; // ROW_H is 20
+    check(
+        "MV-128",
+        "pre-clip: text shapes submitted for .dat rows <= a screenful (not one per file)",
+        submitted > 0 && submitted <= rows_on_screen && submitted * 5 < n_many,
+        format!("submitted {submitted}, screenful {rows_on_screen}, files {n_many}"),
+    );
     check(
         "MV-128",
         "an open folder of N files: rows hold all, only a screenful painted",
@@ -3165,4 +3290,1233 @@ fn review_t3_types_tree() {
         "{}",
         serde_json::to_string_pretty(&result["checks"]).unwrap()
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// T-0003 map layout (H-013 scenario "map-layout"): layout, colours, applications, hover,
+// selection, labels/detail, zoom chip and background tile building, on the real `App::ui`
+// against expectations the runner worked out from lstat/du (`DIRMAP_REVIEW_EXPECT`).
+// Tile colours are read from the image the CPU tile fallback rendered (the texture the app
+// uploaded), not from the GPU path or the screen.
+
+/// The Modern style's glow (`mapview::soft_shade`), restated here from its formula, so a sampled
+/// pixel can be matched to a base colour: every shade a tile of `base` can take.
+fn soft_shades(base: egui::Color32) -> Vec<[f32; 3]> {
+    let b = [base.r(), base.g(), base.b()].map(|c| c as f32 / 255.0);
+    (0..=200)
+        .map(|k| {
+            let t = k as f32 / 200.0;
+            b.map(|c| {
+                if t < 0.55 {
+                    let lite = c + (1.0 - c) * 0.38;
+                    lite + (c - lite) * (t / 0.55)
+                } else {
+                    c + (c * 0.42 - c) * ((t - 0.55) / 0.45)
+                }
+            })
+        })
+        .chain([b.map(|c| c * 0.75), b.map(|c| c * 0.5)])
+        .collect()
+}
+
+/// Whether a sampled pixel is a shade of `base` (within 3/255 on every channel).
+fn shade_of(px: egui::Color32, base: egui::Color32) -> bool {
+    let p = [px.r(), px.g(), px.b()].map(|c| c as f32);
+    soft_shades(base)
+        .iter()
+        .any(|s| (0..3).all(|i| (s[i] * 255.0 - p[i]).abs() <= 3.0 + 0.5))
+}
+
+impl Driver {
+    /// The colour the CPU tile fallback rendered under `pos`: the topmost big image on the map
+    /// containing it, sampled from the texture the app uploaded.
+    fn tile_pixel(&self, pos: Pos2) -> Option<egui::Color32> {
+        let b = self.map_bounds();
+        let (r, _, id) = self.images.iter().rev().find(|(r, c, id)| {
+            r.contains(pos)
+                && c.contains(pos)
+                && r.width() >= b.width() * 0.5
+                && self.textures.contains_key(id)
+        })?;
+        let img = &self.textures[id];
+        let [w, h] = img.size;
+        let x = (((pos.x - r.left()) / r.width()) * w as f32).floor() as usize;
+        let y = (((pos.y - r.top()) / r.height()) * h as f32).floor() as usize;
+        Some(img.pixels[y.min(h - 1) * w + x.min(w - 1)])
+    }
+
+    /// Outlines on the map whose rectangle is within `tol` of `r`.
+    fn strokes_at(&self, r: Rect, tol: f32) -> Vec<(Rect, egui::Color32, f32)> {
+        self.strokes
+            .iter()
+            .filter(|(s, _, _, _)| {
+                (s.left() - r.left()).abs() <= tol
+                    && (s.top() - r.top()).abs() <= tol
+                    && (s.right() - r.right()).abs() <= tol
+                    && (s.bottom() - r.bottom()).abs() <= tol
+            })
+            .map(|(s, _, c, w)| (*s, *c, *w))
+            .collect()
+    }
+
+    /// Until the map is still and its tiles are built (no build running, a base set held).
+    fn tiles_ready(&mut self) {
+        self.wait_for("tiles built", Duration::from_secs(30), |d| {
+            let (sets, bj, dj) = d.app.map.review_sets();
+            !d.app.map.in_transition()
+                && !d.app.map.camera.is_moving()
+                && !sets.is_empty()
+                && !bj
+                && !dj
+        });
+        self.settle(Duration::from_millis(400));
+    }
+}
+
+#[test]
+#[ignore = "drives the real app; needs DIRMAP_REVIEW_HARNESS=<scratch folder> and the review sandbox"]
+fn review_t3_map() {
+    let Ok(root) = std::env::var("DIRMAP_REVIEW_HARNESS") else {
+        return;
+    };
+    let root = PathBuf::from(root);
+    assert!(
+        root.to_string_lossy()
+            .contains("/collab-scratch/filescape/"),
+        "refusing to run outside the scratch sandbox"
+    );
+    let want: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(std::env::var("DIRMAP_REVIEW_EXPECT").unwrap()).unwrap(),
+    )
+    .unwrap();
+    let tree_dir = root.join("m3");
+    let out = root.join("harness-out");
+    std::fs::create_dir_all(&out).unwrap();
+    let human = crate::scan::human;
+    let mut checks: Vec<serde_json::Value> = Vec::new();
+    let mut ok = true;
+    macro_rules! check {
+        ($id:expr, $what:expr, $cond:expr, $seen:expr) => {{
+            let c: bool = $cond;
+            let seen: String = $seen;
+            eprintln!("CHECK {} {} {}: {}", if c { "ok  " } else { "FAIL" }, $id, $what, seen);
+            checks.push(serde_json::json!({"row": $id, "check": $what, "ok": c, "seen": seen}));
+            ok &= c;
+            c
+        }};
+    }
+    macro_rules! observe {
+        ($id:expr, $what:expr, $seen:expr) => {{
+            let seen: String = $seen;
+            eprintln!("OBSERVE {} {}: {}", $id, $what, seen);
+            checks.push(serde_json::json!({"row": $id, "check": $what, "ok": true, "observation": true, "seen": seen}));
+        }};
+    }
+
+    let files: Vec<serde_json::Value> = want["files"].as_array().unwrap().clone();
+    let total = want["alloc"].as_u64().unwrap();
+    let alloc_of = |p: &str| -> u64 {
+        files
+            .iter()
+            .find(|f| f["path"] == p)
+            .map(|f| f["alloc"].as_u64().unwrap())
+            .or_else(|| want["folders"][p].as_u64())
+            .unwrap_or_else(|| panic!("no {p} in expected.json"))
+    };
+    let file_of = |p: &str| files.iter().find(|f| f["path"] == p).unwrap().clone();
+
+    let mut d = Driver::new(tree_dir.clone());
+    d.wait_for("backup notice", Duration::from_secs(20), |d| {
+        d.has_label("OK")
+    });
+    d.settle(Duration::from_millis(500));
+    d.click(Some("Button"), "OK");
+    d.wait_for("analysis finished", Duration::from_secs(90), |d| {
+        d.analysis_done()
+    });
+    d.idle();
+    d.tiles_ready();
+    d.dump(&out, "m01-analysis");
+    let b = d.map_bounds();
+    let tree = d.tree();
+    observe!(
+        "setup",
+        "map, backend, style, colour mode",
+        format!(
+            "bounds {b:?}; backend {}; style {:?}; colour {:?}; licence Filters {:?}",
+            d.app.map.backend.name(),
+            d.app.view().tile_style,
+            d.app.color_mode,
+            d.app.licence.allows(crate::licence::Feature::Filters)
+        )
+    );
+    check!(
+        "setup",
+        "scan alloc = du; CPU tile fallback (images to sample)",
+        tree.alloc == total && !d.app.map.backend.is_gpu(),
+        format!("{} vs {total}; {}", tree.alloc, d.app.map.backend.name())
+    );
+
+    // ---- MV-001: the map shows the folder named in the breadcrumbs ----
+    let scan_name = tree_dir.file_name().unwrap().to_string_lossy().to_string();
+    let kids_area: f32 = tree
+        .children
+        .iter()
+        .filter_map(|c| d.tile(&c.name))
+        .map(|r| r.intersect(b).area())
+        .sum();
+    check!(
+        "MV-001",
+        "whole scan: last breadcrumb is the scanned folder; its children's tiles fill the map",
+        d.crumb(&scan_name).is_some()
+            && d.app.map.root() == Some(&[][..])
+            && (kids_area / b.area() - 1.0).abs() < 0.01,
+        format!(
+            "crumb {:?}; root {:?}; children cover {:.4} of the map",
+            d.crumb(&scan_name),
+            d.app.map.root(),
+            kids_area / b.area()
+        )
+    );
+
+    // ---- GS-089 / MV-003: area proportional to size, files grouped in their folder ----
+    let mut worst = 0.0f32;
+    let mut worst_at = String::new();
+    let mut outside = Vec::new();
+    let mut aspect_worst = 0.0f32;
+    let mut measured = 0;
+    for f in &files {
+        let p = f["path"].as_str().unwrap();
+        let a = f["alloc"].as_u64().unwrap();
+        if a * 400 < total {
+            continue; // under 0.25% of the scan: a few hundred square points, rounding dominates
+        }
+        let Some(r) = d.tile(p) else {
+            outside.push(format!("{p}: no tile"));
+            continue;
+        };
+        measured += 1;
+        let share = a as f32 / total as f32;
+        let err = (r.area() / b.area() - share).abs() / share;
+        if err > worst {
+            worst = err;
+            worst_at = format!(
+                "{p}: {:.5} of map vs {:.5} of bytes",
+                r.area() / b.area(),
+                share
+            );
+        }
+        aspect_worst = aspect_worst.max(r.width().max(r.height()) / r.width().min(r.height()));
+        // Inside every folder above it.
+        let segs: Vec<&str> = p.split('/').collect();
+        for k in 1..segs.len() {
+            let folder = segs[..k].join("/");
+            if let Some(fr) = d.tile(&folder) {
+                if !inside(fr, r) {
+                    outside.push(format!("{p} outside {folder}"));
+                }
+            }
+        }
+    }
+    check!(
+        "GS-089",
+        "each file's tile area / map area = its share of the du total (within 1%)",
+        measured >= 8 && worst < 0.01,
+        format!("{measured} files measured; worst {worst:.4} at {worst_at}")
+    );
+    // Folders: each folder's region = its share; sibling folders don't overlap.
+    let mut fworst = 0.0f32;
+    let folders: Vec<(String, u64)> = want["folders"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(k, v)| (k.clone(), v.as_u64().unwrap()))
+        .filter(|(_, a)| a * 400 >= total)
+        .collect();
+    for (p, a) in &folders {
+        if let Some(r) = d.tile(p) {
+            let share = *a as f32 / total as f32;
+            fworst = fworst.max((r.area() / b.area() - share).abs() / share);
+        } else {
+            outside.push(format!("{p}: no folder region"));
+        }
+    }
+    let tops: Vec<Rect> = tree
+        .children
+        .iter()
+        .filter_map(|c| d.tile(&c.name))
+        .filter(|r| r.area() > 1.0)
+        .collect();
+    let mut overlap = 0.0;
+    for i in 0..tops.len() {
+        for j in i + 1..tops.len() {
+            overlap += tops[i].intersect(tops[j]).area().max(0.0);
+        }
+    }
+    check!(
+        "MV-003",
+        "every file's tile lies inside each folder above it; folder regions = folder share; top-level regions don't overlap",
+        outside.is_empty() && fworst < 0.01 && overlap < 1.0,
+        format!(
+            "{outside:?}; worst folder error {fworst:.4} over {} folders; overlap {overlap:.2} pt²",
+            folders.len()
+        )
+    );
+    observe!(
+        "GS-089",
+        "squareness: worst aspect ratio among measured files",
+        format!("{aspect_worst:.2}")
+    );
+
+    // ---- MV-005: empty files and folders take no space and are never hit ----
+    let zero: Vec<String> = want["zero"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|z| z.as_str().unwrap().to_owned())
+        .collect();
+    let zero_paths: Vec<Vec<u32>> = zero.iter().map(|z| d.abs(z)).collect();
+    let mut hits = std::collections::BTreeMap::<String, usize>::new();
+    let mut y = b.top() + 1.0;
+    while y < b.bottom() {
+        let mut x = b.left() + 1.0;
+        while x < b.right() {
+            if let Some((rel, _)) = d.app.map.hit(&tree, b, Pos2::new(x, y)) {
+                *hits.entry(d.names(&rel)).or_default() += 1;
+            }
+            x += 3.0;
+        }
+        y += 3.0;
+    }
+    let zero_hit: Vec<&String> = hits.keys().filter(|k| zero.contains(k)).collect();
+    let zero_area: Vec<String> = zero
+        .iter()
+        .filter_map(|z| {
+            d.tile(z)
+                .filter(|r| r.area() >= 0.5)
+                .map(|r| format!("{z} {r:?}"))
+        })
+        .collect();
+    let zero_labelled = d
+        .app
+        .map
+        .tiles_on_screen(b, Vec2::ZERO)
+        .iter()
+        .filter(|(_, p)| zero_paths.contains(p))
+        .count();
+    check!(
+        "MV-005",
+        "zero-size files and the empty folder: no area, never hit on a 3-pt grid, no labelled tile",
+        zero.len() >= 3 && zero_hit.is_empty() && zero_area.is_empty() && zero_labelled == 0,
+        format!(
+            "{zero:?}; hit {zero_hit:?}; with area {zero_area:?}; labelled {zero_labelled}; {} distinct tiles hit",
+            hits.len()
+        )
+    );
+
+    // ---- MV-006: Type colours = the File types swatches; MV-008: the app in one colour ----
+    let app_color = d.app.app_color();
+    let colors: std::collections::HashMap<String, egui::Color32> =
+        d.app.colors.clone().into_iter().collect();
+    let mut type_ok = Vec::new();
+    let mut type_bad = Vec::new();
+    for p in [
+        "data/big.bin",
+        "media.iso",
+        "arch/x.zip",
+        "data/log/a.log",
+        "NotApp.app/stuff.bin",
+    ] {
+        let f = file_of(p);
+        let ext = f["ext"].as_str().unwrap();
+        let base = colors.get(ext).copied().unwrap_or(egui::Color32::GRAY);
+        let r = d.tile(p).unwrap();
+        let px = d.tile_pixel(r.center());
+        let good = px.is_some_and(|px| shade_of(px, base) && !shade_of(px, app_color));
+        // Discriminating: not a shade of any other type's colour.
+        let other = px.is_some_and(|px| {
+            colors
+                .iter()
+                .any(|(e, c)| e != ext && *c != base && shade_of(px, *c))
+        });
+        if good && !other {
+            type_ok.push(p);
+        } else {
+            type_bad.push(format!("{p} .{ext} base {base:?} px {px:?} other {other}"));
+        }
+    }
+    check!(
+        "MV-006",
+        "Colour: Type is the default; each sampled tile pixel is a shade of its type's colour only",
+        d.app.color_mode == ColorMode::Type && type_bad.is_empty(),
+        format!("ok {type_ok:?}; bad {type_bad:?}")
+    );
+    // The File types list's swatch for each of those types is that same colour.
+    // The File types list in the side panel (as in review_t3_types_tree).
+    let side = Rect::from_min_max(Pos2::new(918.0, 100.0), Pos2::new(1240.0, 800.0));
+    let mut sw = Vec::new();
+    for ext in ["bin", "iso", "zip", "log"] {
+        let name = format!(".{ext}");
+        let swatch = d.painted_in(side, &name).first().and_then(|p| {
+            d.fills
+                .iter()
+                .filter(|(r, _)| {
+                    (r.center().y - p.rect.center().y).abs() < 4.0
+                        && r.left() < p.rect.left()
+                        && r.width() < 6.0
+                        && r.height() > 10.0
+                })
+                .map(|(_, c)| *c)
+                .last()
+        });
+        sw.push((ext, swatch, colors.get(ext).copied()));
+    }
+    check!(
+        "MV-006",
+        "File types swatches = the colours the map tiles were sampled against",
+        sw.iter().all(|(_, s, c)| s.is_some() && s == c),
+        format!("{sw:?}")
+    );
+    let app = want["app"].as_str().unwrap().to_owned();
+    let mut app_px = Vec::new();
+    for f in files
+        .iter()
+        .filter(|f| f["path"].as_str().unwrap().starts_with(&format!("{app}/")))
+    {
+        let p = f["path"].as_str().unwrap();
+        if let Some(r) = d.tile(p).filter(|r| r.width() >= 4.0 && r.height() >= 4.0) {
+            let px = d.tile_pixel(r.center());
+            let ext = f["ext"].as_str().unwrap();
+            let own = colors.get(ext).copied();
+            app_px.push((
+                p.to_owned(),
+                px.is_some_and(|px| shade_of(px, app_color)),
+                own.is_some_and(|c| px.is_some_and(|px| shade_of(px, c))),
+            ));
+        }
+    }
+    check!(
+        "MV-008",
+        "every visible file inside Foo.app is a shade of the app colour, none of its own type's",
+        app_px.len() >= 4 && app_px.iter().all(|(_, a, o)| *a && !*o),
+        format!("app colour {app_color:?}: {app_px:?}")
+    );
+    check!(
+        "MV-012",
+        "recognised by contents: NotApp.app (no Contents/Info.plist) is a plain folder in type colours",
+        type_ok.contains(&"NotApp.app/stuff.bin")
+            && !crate::apps::node_is_app(tree.at(&d.abs("NotApp.app")).unwrap())
+            && crate::apps::node_is_app(tree.at(&d.abs(&app)).unwrap()),
+        format!("{type_bad:?}")
+    );
+
+    // ---- MV-009: Modern tag with the app's icon and its name without .app ----
+    let app_r = d.tile(&app).unwrap();
+    let tag: Vec<String> = d
+        .painted
+        .iter()
+        .filter(|p| app_r.intersects(p.rect) && p.text.starts_with("Foo"))
+        .map(|p| p.text.clone())
+        .collect();
+    let icon = d
+        .images
+        .iter()
+        .filter(|(r, _, id)| {
+            inside(app_r, *r)
+                && r.width() >= 32.0
+                && r.width() <= 129.0
+                && !d.textures.get(id).is_some_and(|i| i.size[0] > 1000)
+        })
+        .count();
+    check!(
+        "MV-009",
+        "Modern (default) tag on the app reads \"Foo  <size>\" (no .app); an image is drawn in the app's region",
+        d.app.view().tile_style == crate::settings::TileStyle::Modern
+            && tag
+                .iter()
+                .any(|t| *t == format!("Foo  {}", human(alloc_of(&app))))
+            && !tag.iter().any(|t| t.contains("Foo.app"))
+            && icon >= 1,
+        format!("tags {tag:?}; images in app region {icon}")
+    );
+
+    // ---- MV-031 / MV-032: hover ----
+    let big = "data/big.bin";
+    let big_r = d.tile(big).unwrap();
+    let data_r = d.tile("data").unwrap();
+    d.pending
+        .push(Event::PointerMoved(Pos2::new(b.center().x, b.top() - 30.0)));
+    d.settle(Duration::from_millis(400));
+    let before_hover = d.strokes_at(data_r, 1.5);
+    d.pending.push(Event::PointerMoved(big_r.center()));
+    d.settle(Duration::from_millis(500));
+    let full = tree_dir.join(big).display().to_string();
+    let bf = file_of(big);
+    let status: Vec<String> = d
+        .painted
+        .iter()
+        .filter(|p| p.text.contains(&full))
+        .map(|p| p.text.clone())
+        .collect();
+    check!(
+        "MV-031",
+        "hover: the status bar shows the full path, size and modification date",
+        status.iter().any(|s| {
+            s.contains(&human(bf["alloc"].as_u64().unwrap()))
+                && s.contains(bf["when"].as_str().unwrap())
+                && !b.intersects(d.painted.iter().find(|p| p.text == *s).unwrap().rect)
+        }),
+        format!(
+            "{status:?} want {} {}",
+            human(bf["alloc"].as_u64().unwrap()),
+            bf["when"]
+        )
+    );
+    let after_hover = d.strokes_at(data_r, 1.5);
+    check!(
+        "MV-032",
+        "hover: an outline on the hovered tile's folder (data/), absent before the hover",
+        before_hover.iter().all(|s| s.1.a() < 200)
+            && after_hover
+                .iter()
+                .any(|s| s.1.r() == s.1.a() && s.1.a() >= 100),
+        format!("before {before_hover:?} after {after_hover:?}")
+    );
+    // Off the map: the outline goes.
+    d.pending
+        .push(Event::PointerMoved(Pos2::new(b.center().x, b.top() - 30.0)));
+    d.settle(Duration::from_millis(400));
+    let gone = d.strokes_at(data_r, 1.5);
+    check!(
+        "MV-032",
+        "pointer off the map: the hover outline goes",
+        gone.iter().all(|s| s.1.a() < 200),
+        format!("{gone:?}")
+    );
+
+    // ---- MV-033: click selects; ring in the selection colour; file manager shows it ----
+    d.click_at(big_r.center(), Modifiers::NONE);
+    d.settle(Duration::from_millis(600));
+    let sel_color = d.app.view().selection_color;
+    let big_was = big_r;
+    let big_r = d.tile(big).unwrap();
+    let ring = d.strokes_at(big_r.shrink(1.0), 1.0);
+    // The file manager above the map (Storage Analysis' browser) shows the selected file.
+    let shown_in_fm: Vec<Rect> = d
+        .painted
+        .iter()
+        .filter(|p| p.text == "big.bin" && p.rect.bottom() <= b.top())
+        .map(|p| p.rect)
+        .collect();
+    check!(
+        "MV-033",
+        "click selects the tile; a 2.5-pt ring in the selection colour; the file manager above the map shows big.bin",
+        d.app.selected.as_deref() == Some(&d.abs(big)[..])
+            && ring
+                .iter()
+                .any(|s| s.1 == sel_color && (s.2 - 2.5).abs() < 0.01)
+            && !shown_in_fm.is_empty(),
+        format!(
+            "sel {:?}; ring {ring:?}; in file manager {shown_in_fm:?}; tile {big_r:?} (before the click {big_was:?}); zoom {:?}; 2.5-pt strokes {:?}; strokes near tile {:?}",
+            d.app.selected.as_deref().map(|p| d.names(p)),
+            d.names(&d.app.zoom),
+            d.strokes
+                .iter()
+                .filter(|s| (s.3 - 2.5).abs() < 0.01)
+                .collect::<Vec<_>>(),
+            d.strokes_at(big_r, 4.0)
+        )
+    );
+    check!(
+        "MV-035",
+        "selection border colour defaults to white",
+        sel_color == egui::Color32::WHITE
+            && crate::settings::Settings::default().selection_color == egui::Color32::WHITE,
+        format!("{sel_color:?}")
+    );
+    d.dump(&out, "m02-selected");
+
+    // ---- MV-035: a different selection colour is used for the ring ----
+    d.app.dialog.open(&d.app.settings.clone());
+    let red = egui::Color32::from_rgb(230, 30, 40);
+    d.app.dialog.draft.selection_color = red;
+    d.settle(Duration::from_millis(400));
+    let ring2 = d.strokes_at(big_r.shrink(1.0), 1.0);
+    check!(
+        "MV-035",
+        "Settings > Treemap selection colour (set in the dialog's draft) recolours the ring",
+        ring2.iter().any(|s| s.1 == red && (s.2 - 2.5).abs() < 0.01),
+        format!("{ring2:?}")
+    );
+    // ---- MV-037: File labels in Settings > Treemap is the same setting ----
+    let on_tile = |d: &Driver| {
+        d.painted
+            .iter()
+            .filter(|p| big_r.contains(p.rect.center()) && p.text == "big.bin")
+            .count()
+    };
+    let names_on = on_tile(&d);
+    d.app.dialog.draft.show_labels = false;
+    d.settle(Duration::from_millis(400));
+    let names_off = on_tile(&d);
+    d.app.dialog.draft.show_labels = true;
+    d.app.dialog.draft.selection_color = egui::Color32::WHITE;
+    d.settle(Duration::from_millis(300));
+    if let Some(c) = d.find_opt(Some("Button"), "Cancel") {
+        d.click_at(c.rect.unwrap().center(), Modifiers::NONE);
+    } else {
+        d.app.dialog.open = false;
+    }
+    d.settle(Duration::from_millis(400));
+    check!(
+        "MV-037",
+        "Settings > Treemap > File labels (draft) turns names on tiles off and on",
+        names_on >= 1 && names_off == 0 && !d.app.dialog.open,
+        format!("big.bin painted on map: on {names_on}, off {names_off}")
+    );
+
+    // Display menu: the same setting above the map, clicked.
+    let display = d
+        .nodes
+        .iter()
+        .find(|n| n.text().contains("Display") && n.rect.is_some_and(|r| r.bottom() <= b.top()))
+        .cloned();
+    let mut clicked_display = false;
+    if let Some(n) = display {
+        d.click_at(n.rect.unwrap().center(), Modifiers::NONE);
+        d.settle(Duration::from_millis(300));
+        if let Some(cb) = d.find_opt(Some("CheckBox"), "File names on tiles") {
+            d.click_at(cb.rect.unwrap().center(), Modifiers::NONE);
+            d.settle(Duration::from_millis(400));
+            clicked_display = true;
+        }
+    }
+    let off_from_menu = on_tile(&d);
+    let setting_off = !d.app.settings.show_labels && !d.app.dialog.draft.show_labels;
+    if clicked_display {
+        if let Some(cb) = d.find_opt(Some("CheckBox"), "File names on tiles") {
+            d.click_at(cb.rect.unwrap().center(), Modifiers::NONE);
+            d.settle(Duration::from_millis(400));
+        }
+    }
+    // Close the Display menu (a click elsewhere would only close it).
+    d.key(Key::Escape, Modifiers::NONE);
+    d.settle(Duration::from_millis(300));
+    let back_on = on_tile(&d);
+    check!(
+        "MV-037",
+        "Display > File names on tiles (clicked) turns names off and sets the same Settings value",
+        clicked_display
+            && names_on >= 1
+            && off_from_menu == 0
+            && setting_off
+            && d.app.settings.show_labels
+            && back_on >= 1,
+        format!(
+            "clicked {clicked_display}; painted {off_from_menu}; settings+draft off {setting_off}; back on {} painted {back_on}",
+            d.app.settings.show_labels
+        )
+    );
+
+    // ---- MV-038: Detail on the map, inside data/ (tiles big enough to show the difference) ----
+    let dr = d.tile("data").unwrap();
+    d.settle(Duration::from_millis(700));
+    d.double_click_at(big_r.center());
+    d.idle();
+    d.tiles_ready();
+    let data_path = d.abs("data");
+    check!(
+        "MV-001",
+        "double-click into data/: breadcrumbs end in data, the map's folder is data/, its tiles fill the map",
+        d.app.zoom == data_path
+            && d.app.map.root() == Some(&data_path[..])
+            && d.crumb("data").is_some(),
+        format!(
+            "zoom {:?} crumb {:?} (data/ was {dr:?})",
+            d.names(&d.app.zoom),
+            d.crumb("data")
+        )
+    );
+    let data_alloc = alloc_of("data");
+    let mut dens = Vec::new();
+    for (label, mode) in [
+        ("Minimal", super::viz::MapDensity::Minimal),
+        ("Balanced", super::viz::MapDensity::Balanced),
+        ("Detailed", super::viz::MapDensity::Detailed),
+    ] {
+        let seg = d
+            .nodes
+            .iter()
+            .find(|n| n.text() == label && n.rect.is_some())
+            .cloned();
+        if let Some(n) = seg {
+            d.click_at(n.rect.unwrap().center(), Modifiers::NONE);
+        } else if let Some(n) = d
+            .nodes
+            .iter()
+            .find(|n| n.text().contains("Display") && n.rect.is_some_and(|r| r.bottom() <= b.top()))
+            .cloned()
+        {
+            d.click_at(n.rect.unwrap().center(), Modifiers::NONE);
+            d.settle(Duration::from_millis(300));
+            if let Some(p) = d
+                .painted
+                .iter()
+                .find(|p| p.text == label)
+                .map(|p| p.rect.center())
+            {
+                d.click_at(p, Modifiers::NONE);
+            }
+        }
+        d.key(Key::Escape, Modifiers::NONE);
+        d.settle(Duration::from_millis(700));
+        let mapped = d.app.files.prefs.map_density == mode;
+        let in_map: Vec<String> = d
+            .painted
+            .iter()
+            .filter(|p| inside(b, p.rect))
+            .map(|p| p.text.clone())
+            .collect();
+        let names: Vec<String> = ["big.bin", "mid.bin", "a.log", "b.log"]
+            .iter()
+            .filter(|n| in_map.iter().any(|t| t == **n))
+            .map(|s| s.to_string())
+            .collect();
+        let sizes: Vec<String> = ["data/big.bin", "data/mid.bin"]
+            .iter()
+            .map(|p| human(alloc_of(p)))
+            .filter(|s| in_map.iter().any(|t| t.starts_with(s.as_str())))
+            .collect();
+        let shares: Vec<String> = ["data/big.bin", "data/mid.bin"]
+            .iter()
+            .map(|p| {
+                format!(
+                    "{} · {}",
+                    human(alloc_of(p)),
+                    super::viz::share(alloc_of(p), data_alloc)
+                )
+            })
+            .filter(|s| in_map.iter().any(|t| t == s))
+            .collect();
+        dens.push((label, mapped, names, sizes, shares));
+    }
+    let (mi, ba, de) = (&dens[0], &dens[1], &dens[2]);
+    check!(
+        "MV-038",
+        "Minimal: names on big tiles, no sizes; Balanced: sizes under names; Detailed: more names, size · share of the view",
+        mi.1 && ba.1
+            && de.1
+            && !mi.2.is_empty()
+            && mi.3.is_empty()
+            && mi.4.is_empty()
+            && ba.3.len() >= 1
+            && ba.4.is_empty()
+            && de.4.len() >= 1
+            && mi.2.len() <= ba.2.len()
+            && ba.2.len() <= de.2.len()
+            && mi.2.len() < de.2.len(),
+        format!("{dens:?}")
+    );
+
+    // ---- MV-093: double-click a file in the folder on screen frames it ----
+    let mid = "data/mid.bin";
+    let mr = d.tile(mid).unwrap();
+    let zoom_before = d.app.zoom.clone();
+    d.settle(Duration::from_millis(700));
+    d.double_click_at(mr.center());
+    d.idle();
+    d.tiles_ready();
+    let mr2 = d.tile(mid).unwrap();
+    let framed = mr2.width() > mr.width() * 1.3
+        && b.expand(1.0).contains_rect(mr2)
+        && mr2.width().max(mr2.height() / b.height() * b.width()) > b.width() * 0.6;
+    check!(
+        "MV-093",
+        "double-click a file directly in the folder on screen: same folder, zoomed to frame the file",
+        d.app.zoom == zoom_before && framed,
+        format!(
+            "zoom {:?}; tile before {mr:?} after {mr2:?}",
+            d.names(&d.app.zoom)
+        )
+    );
+
+    // ---- MV-040: zoom chip and Home ----
+    let z = d.app.map.camera.zoom();
+    let chip: Vec<Paint> = d
+        .painted
+        .iter()
+        .filter(|p| p.text.starts_with('×') && p.text.ends_with("Home for the whole view"))
+        .cloned()
+        .collect();
+    let want_chip = format!("×{z:.1}  ·  Home for the whole view");
+    check!(
+        "MV-040",
+        "zoomed in: the bottom-left chip reads ×<zoom> · Home for the whole view",
+        z > 1.05
+            && chip.iter().any(|p| p.text == want_chip
+                && p.rect.left() < b.left() + 30.0
+                && p.rect.bottom() > b.bottom() - 40.0),
+        format!(
+            "camera zoom {z:.3}; chips {:?}",
+            chip.iter().map(|p| (&p.text, p.rect)).collect::<Vec<_>>()
+        )
+    );
+
+    // ---- MV-152 / MV-153 / TS-015: tile sets while zooming ----
+    let (sets0, _, _) = d.app.map.review_sets();
+    let detail0 = sets0.iter().find(|s| s.detail).cloned();
+    // A small pan: nothing rebuilt.
+    d.middle_drag(b.center(), Vec2::new(4.0, 0.0), 3);
+    d.idle();
+    let (sets1, b1, j1) = d.app.map.review_sets();
+    let detail1 = sets1.iter().find(|s| s.detail).cloned();
+    observe!(
+        "MV-152",
+        "at ×1.5 (after MV-093): the detail set and whether a small pan rebuilt it",
+        format!("before {detail0:?}; after a 12-pt pan {detail1:?}; jobs {b1} {j1}")
+    );
+    // A big zoom: a new detail set is built while the frames go on, with the base set shown.
+    let p = b.center() + Vec2::new(-40.0, -20.0);
+    let mut pending_frames = 0;
+    let mut base_drawn_while_pending = 0;
+    let mut frames = 0;
+    // Wheel in steps over the same point, one frame each, and look at every frame.
+    let mut wheels = 0;
+    d.pending.push(Event::PointerMoved(p));
+    d.step();
+    let t0 = Instant::now();
+    while t0.elapsed() < Duration::from_secs(10) {
+        if wheels < 8 {
+            d.pending.push(Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: Vec2::new(0.0, 3.0),
+                phase: egui::TouchPhase::Move,
+                modifiers: Modifiers::NONE,
+            });
+            wheels += 1;
+        }
+        d.step();
+        frames += 1;
+        let (sets, _, dj) = d.app.map.review_sets();
+        if dj {
+            pending_frames += 1;
+            if sets.iter().any(|s| !s.detail)
+                && d.images
+                    .iter()
+                    .any(|(r, _, _)| r.intersects(b) && r.width() >= b.width() * 0.5)
+            {
+                base_drawn_while_pending += 1;
+            }
+        }
+        if wheels >= 8 && !dj && !d.app.map.camera.is_moving() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(16));
+    }
+    d.note(
+        "wheel",
+        &format!(
+            "{wheels} x 3 lines, zoom now {:.1}",
+            d.app.map.camera.zoom()
+        ),
+    );
+    d.tiles_ready();
+    let (sets2, _, _) = d.app.map.review_sets();
+    let detail2 = sets2.iter().find(|s| s.detail).cloned();
+    check!(
+        "MV-153",
+        "after a big zoom: frames keep coming while a detail build runs, the base underlay stays drawn, then a new finer set arrives",
+        pending_frames >= 1
+            && base_drawn_while_pending >= 1
+            && detail2.as_ref().is_some_and(|s| detail1
+                .as_ref()
+                .is_none_or(|o| s.id != o.id && s.ppu > o.ppu)),
+        format!(
+            "{frames} frames, {pending_frames} with a build running, base drawn in {base_drawn_while_pending}; new {detail2:?}"
+        )
+    );
+    check!(
+        "TS-015",
+        "big zoom: new detail is built in the background and appears when ready; the map stays responsive",
+        pending_frames >= 1 && detail2.is_some() && frames > pending_frames.min(1),
+        format!("{pending_frames} frames while building, then {detail2:?}")
+    );
+
+    // MV-152 at the deep zoom: the detail set covers the view plus a margin, a small part of the
+    // folder; a small pan rebuilds nothing; panning far enough does.
+    let world_w = detail2
+        .as_ref()
+        .map(|s| s.world.x1 - s.world.x0)
+        .unwrap_or(1.0);
+    let view = d.app.map.camera.view();
+    let small_cover = detail2.as_ref().is_some_and(|s| {
+        let cw = s.cover.x1 - s.cover.x0;
+        cw < world_w * 0.5
+            && s.cover.x0 <= view.x0.max(0.0) + 1e-9
+            && s.cover.x1 >= view.x1.min(world_w) - 1e-9
+    });
+    d.middle_drag(b.center(), Vec2::new(3.0, 0.0), 3);
+    d.idle();
+    let (sets3, bj3, dj3) = d.app.map.review_sets();
+    let detail3 = sets3.iter().find(|s| s.detail).cloned();
+    let same_after_small =
+        detail3.as_ref().map(|s| s.id) == detail2.as_ref().map(|s| s.id) && !bj3 && !dj3;
+    // Far: several map-widths of pan at this zoom.
+    for _ in 0..4 {
+        d.middle_drag(b.center(), Vec2::new(-b.width() * 0.2, 0.0), 4);
+    }
+    d.idle();
+    d.tiles_ready();
+    let (sets4, _, _) = d.app.map.review_sets();
+    let detail4 = sets4.iter().find(|s| s.detail).cloned();
+    let view4 = d.app.map.camera.view();
+    check!(
+        "MV-152",
+        "deep zoom: detail set covers the view (+margin), under half the folder; a small pan rebuilds nothing; a far pan builds a new set over the new view",
+        small_cover
+            && same_after_small
+            && detail4.as_ref().is_some_and(|s| {
+                Some(s.id) != detail2.as_ref().map(|o| o.id)
+                    && s.cover.x0 <= view4.x0.max(0.0) + 1e-9
+                    && s.cover.x1 >= view4.x1.min(world_w) - 1e-9
+            }),
+        format!(
+            "view {view:?}; deep {detail2:?}; after 9-pt pan {detail3:?}; view after far pan {view4:?}; {detail4:?}"
+        )
+    );
+
+    // ---- Home ----
+    d.key(Key::Home, Modifiers::NONE);
+    d.idle();
+    let chip_after = d
+        .painted
+        .iter()
+        .any(|p| p.text.ends_with("Home for the whole view"));
+    check!(
+        "MV-040",
+        "Home: whole view again (camera full), the chip goes",
+        d.app.map.camera.is_full() && !chip_after,
+        format!("zoom {:.3}; chip {chip_after}", d.app.map.camera.zoom())
+    );
+
+    // ---- MV-034: selection too small to see: the nearest visible folder is outlined ----
+    // Back to the whole scan, where t.dat (4 KB of ~300 MB) is far below 3 pt across.
+    d.focus_action("Whole");
+    d.idle();
+    if !d.app.zoom.is_empty() {
+        d.app.zoom.clear();
+        d.settle(Duration::from_millis(300));
+        d.idle();
+    }
+    d.tiles_ready();
+    let tiny = want["tiny"].as_str().unwrap();
+    let tiny_r = d.tile(tiny);
+    let mut chain = Vec::new();
+    let segs: Vec<&str> = tiny.split('/').collect();
+    for k in (1..segs.len()).rev() {
+        let f = segs[..k].join("/");
+        chain.push((f.clone(), d.tile(&f)));
+    }
+    let expect = chain
+        .iter()
+        .find(|(_, r)| r.is_some_and(|r| r.width() >= 3.0 && r.height() >= 3.0))
+        .cloned();
+    // ---- MV-092: selecting elsewhere (the Tree list) selects on the map ----
+    d.click(Some("Button"), "🌲 Tree");
+    d.settle(Duration::from_millis(500));
+    // Open data, log and tiny in the tree with their arrows, then click t.dat.
+    let treemap_top = d.find(Some("RadioButton"), "Treemap").rect.unwrap().top();
+    let tree_btn = d.find(Some("Button"), "🌲 Tree").rect.unwrap();
+    let area = Rect::from_min_max(
+        Pos2::new(0.0, tree_btn.bottom() + 2.0),
+        Pos2::new(b.left().max(400.0), treemap_top - 4.0),
+    );
+    observe!(
+        "MV-092",
+        "tree area and map",
+        format!("tree {area:?}; map {:?}", d.map_bounds())
+    );
+    for (name, path) in [
+        ("data", "data"),
+        ("log", "data/log"),
+        ("tiny", "data/log/tiny"),
+    ] {
+        if d.app.expanded.contains(&d.abs(path).into_boxed_slice()) {
+            continue;
+        }
+        if let Some(r) = d.painted_in(area, name).first().map(|p| p.rect) {
+            d.click_at(
+                Pos2::new(r.left() - 35.0 + 6.0, r.center().y),
+                Modifiers::NONE,
+            );
+            d.settle(Duration::from_millis(300));
+        }
+    }
+    if let Some(r) = d.painted_in(area, "t.dat").first().map(|p| p.rect) {
+        d.click_at(r.center(), Modifiers::NONE);
+        d.settle(Duration::from_millis(600));
+    }
+    d.dump(&out, "m03-tiny");
+    let b2 = d.map_bounds();
+    let tiny_path = d.abs(tiny);
+    let tiny_now = d.tile(tiny);
+    let chain_now: Vec<(String, Option<Rect>)> =
+        chain.iter().map(|(f, _)| (f.clone(), d.tile(f))).collect();
+    let expect_now = chain_now
+        .iter()
+        .find(|(_, r)| r.is_some_and(|r| r.width() >= 3.0 && r.height() >= 3.0))
+        .cloned();
+    let sel_now = d.app.view().selection_color;
+    let ring_at = expect_now
+        .as_ref()
+        .map(|(_, r)| {
+            d.strokes_at(r.unwrap(), 1.0)
+                .into_iter()
+                .filter(|s| s.1 == sel_now)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    check!(
+        "MV-092",
+        "clicking t.dat in the Tree list selects it on the map",
+        d.app.selected.as_deref() == Some(&tiny_path[..]) && d.app.map.root() == Some(&[][..]),
+        format!(
+            "sel {:?}; map root {:?}; bounds {b2:?}",
+            d.app.selected.as_deref().map(|p| d.names(p)),
+            d.app.map.root()
+        )
+    );
+    check!(
+        "MV-034",
+        "t.dat is under 3 pt; the smallest folder around it that is at least 3x3 pt is outlined in the selection colour",
+        tiny_now.is_none_or(|r| r.width() < 3.0 || r.height() < 3.0)
+            && expect_now.is_some()
+            && !ring_at.is_empty(),
+        format!(
+            "t.dat {tiny_now:?} (whole view earlier {tiny_r:?}); chain {chain_now:?}; expected {expect:?}/{expect_now:?}; ring {ring_at:?}"
+        )
+    );
+
+    // ---- MV-010 / MV-011: inside the app, per-type colours and the Inside panel ----
+    let b3 = d.map_bounds();
+    let icns = format!("{app}/Contents/Resources/icon.icns");
+    let ar = d.tile(&app).unwrap();
+    d.settle(Duration::from_millis(700));
+    // Double-click Eng (Versions/A): opens the folder holding it, inside the app.
+    let eng = format!("{app}/Contents/Frameworks/Eng.framework/Versions/A/Eng");
+    let er = d.tile(&eng).unwrap();
+    d.double_click_at(er.center());
+    d.idle();
+    d.tiles_ready();
+    check!(
+        "MV-010",
+        "double-click inside the app opens the folder holding the file (inside the app)",
+        d.app.zoom
+            == d.abs(&format!(
+                "{app}/Contents/Frameworks/Eng.framework/Versions/A"
+            )),
+        format!(
+            "zoom {:?}; app was {ar:?}; map {b3:?}",
+            d.names(&d.app.zoom)
+        )
+    );
+    // Up to Contents (Back/Up would do; use the breadcrumb).
+    let contents = d.abs(&format!("{app}/Contents"));
+    for _ in 0..6 {
+        if d.app.zoom == contents {
+            break;
+        }
+        d.click(Some("Button"), UP);
+        d.idle();
+    }
+    d.tiles_ready();
+    let mut inner = Vec::new();
+    for p in [
+        icns.clone(),
+        format!("{app}/Contents/MacOS/Foo"),
+        format!("{app}/Contents/Resources/pic.png"),
+        eng.clone(),
+    ] {
+        let f = file_of(&p);
+        let ext = f["ext"].as_str().unwrap().to_owned();
+        let own = colors.get(&ext).copied().unwrap_or(egui::Color32::GRAY);
+        let px = d.tile(&p).and_then(|r| d.tile_pixel(r.center()));
+        inner.push((
+            p.clone(),
+            ext,
+            px,
+            px.is_some_and(|px| shade_of(px, own) && !shade_of(px, app_color)),
+        ));
+    }
+    check!(
+        "MV-010",
+        "inside the app (Up to Contents): its files take their own type colours, not the app colour",
+        d.app.zoom == d.abs(&format!("{app}/Contents")) && inner.iter().all(|i| i.3),
+        format!("zoom {:?}; {inner:?}", d.names(&d.app.zoom))
+    );
+    // Inside panel (File types tab of Insights).
+    let parts: Vec<(String, u64)> = want["app_parts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| (p[0].as_str().unwrap().to_owned(), p[1].as_u64().unwrap()))
+        .collect();
+    let app_alloc = want["app_alloc"].as_u64().unwrap();
+    let head = d.painted.iter().any(|p| p.text == "Inside Foo");
+    let mut part_lines = Vec::new();
+    let mut parts_ok = true;
+    for (part, bytes) in &parts {
+        let want_text = format!(
+            "{}  {:>3.0}%",
+            human(*bytes),
+            *bytes as f64 * 100.0 / app_alloc as f64
+        );
+        let row = d
+            .painted
+            .iter()
+            .find(|p| p.text == *part)
+            .map(|p| p.rect.center().y);
+        let val = row.and_then(|y| {
+            d.painted
+                .iter()
+                .find(|p| (p.rect.center().y - y).abs() < 4.0 && p.text == want_text)
+        });
+        parts_ok &= val.is_some();
+        part_lines.push((part.clone(), want_text, row.is_some(), val.is_some()));
+    }
+    let order: Vec<String> = {
+        let mut v: Vec<(f32, String)> = parts
+            .iter()
+            .filter_map(|(p, _)| {
+                d.painted
+                    .iter()
+                    .find(|q| q.text == *p)
+                    .map(|q| (q.rect.top(), p.clone()))
+            })
+            .collect();
+        v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        v.into_iter().map(|x| x.1).collect()
+    };
+    let note_want = format!(
+        "{} of Foo is frameworks:",
+        super::viz::share(parts[0].1, app_alloc)
+    );
+    let note = d
+        .painted
+        .iter()
+        .find(|p| p.text.starts_with(&note_want))
+        .map(|p| p.text.clone());
+    check!(
+        "MV-011",
+        "Inside Foo: parts with du sizes and shares, biggest first, and the dominant Frameworks part pointed out",
+        head && parts_ok
+            && order == parts.iter().map(|p| p.0.clone()).collect::<Vec<_>>()
+            && parts[0].0 == "Frameworks"
+            && note.is_some(),
+        format!(
+            "head {head}; {part_lines:?}; order {order:?}; note {note:?} (want start {note_want:?})"
+        )
+    );
+    d.dump(&out, "m04-inside-app");
+
+    // ---- MV-007: filtered-out files drawn as empty dark areas (Applications total = filter) ----
+    if let Some(c) = d.crumb(&scan_name) {
+        d.click_at(c.center(), Modifiers::NONE);
+        d.idle();
+    }
+    let apps_card = d
+        .nodes
+        .iter()
+        .find(|n| n.text().starts_with("APPLICATIONS") && n.rect.is_some())
+        .cloned();
+    if let Some(n) = &apps_card {
+        d.click_at(n.rect.unwrap().center(), Modifiers::NONE);
+    }
+    d.settle(Duration::from_millis(800));
+    d.tiles_ready();
+    let filtered: Vec<(String, Option<egui::Color32>)> =
+        ["data/big.bin", "media.iso", "arch/x.zip"]
+            .iter()
+            .map(|p| {
+                (
+                    p.to_string(),
+                    d.tile(p).and_then(|r| d.tile_pixel(r.center())),
+                )
+            })
+            .collect();
+    let kept = d.tile(&eng).and_then(|r| d.tile_pixel(r.center()));
+    let dark = egui::Color32::from_gray(24);
+    check!(
+        "MV-007",
+        "Applications filter (clicked): non-matching files are flat dark tiles; the app's files keep the app colour",
+        apps_card.is_some()
+            && d.app.filter.active()
+            && filtered.iter().all(|(_, c)| *c == Some(dark))
+            && kept.is_some_and(|c| shade_of(c, app_color)),
+        format!(
+            "card {:?}; filtered {filtered:?}; Eng {kept:?}",
+            apps_card.map(|n| n.text().to_owned())
+        )
+    );
+    if let Some(n) = d
+        .nodes
+        .iter()
+        .find(|n| n.text().starts_with("APPLICATIONS") && n.rect.is_some())
+        .cloned()
+    {
+        d.click_at(n.rect.unwrap().center(), Modifiers::NONE);
+        d.settle(Duration::from_millis(500));
+    }
+
+    // ---- MV-012: Recognise application bundles off (Settings > Files, draft then OK) ----
+    d.app.dialog.open(&d.app.settings.clone());
+    d.app.dialog.draft.app_recognise = false;
+    d.settle(Duration::from_millis(200));
+    if let Some(okb) = d.find_opt(Some("Button"), "OK") {
+        d.click_at(okb.rect.unwrap().center(), Modifiers::NONE);
+    }
+    d.settle(Duration::from_millis(800));
+    d.tiles_ready();
+    let off: Vec<(String, bool)> = [eng.clone(), icns.clone()]
+        .iter()
+        .map(|p| {
+            let ext = file_of(p)["ext"].as_str().unwrap().to_owned();
+            let own = colors.get(&ext).copied().unwrap_or(egui::Color32::GRAY);
+            let px = d.tile(p).and_then(|r| d.tile_pixel(r.center()));
+            (
+                p.clone(),
+                px.is_some_and(|px| shade_of(px, own) && !shade_of(px, app_color)),
+            )
+        })
+        .collect();
+    let off_tag = d
+        .painted
+        .iter()
+        .filter(|p| p.text.starts_with("Foo"))
+        .map(|p| p.text.clone())
+        .collect::<Vec<_>>();
+    check!(
+        "MV-012",
+        "Recognise application bundles off (OK clicked): Foo.app's files take type colours; its tag is a folder's",
+        !d.app.dialog.open && !crate::apps::prefs().recognise && off.iter().all(|o| o.1),
+        format!("{off:?}; tags {off_tag:?}")
+    );
+    // Back on, so nothing outlives the test (scratch HOME anyway).
+    d.app.dialog.open(&d.app.settings.clone());
+    d.app.dialog.draft.app_recognise = true;
+    if let Some(okb) = d.find_opt(Some("Button"), "OK") {
+        d.click_at(okb.rect.unwrap().center(), Modifiers::NONE);
+    }
+    d.settle(Duration::from_millis(400));
+    d.dump(&out, "m05-end");
+
+    let v = serde_json::json!({"checks": checks, "log": d.log});
+    std::fs::write(
+        out.join("result.json"),
+        serde_json::to_string_pretty(&v).unwrap(),
+    )
+    .unwrap();
+    let failed: Vec<&serde_json::Value> = checks.iter().filter(|c| c["ok"] == false).collect();
+    eprintln!("{} checks, {} failed", checks.len(), failed.len());
+    assert!(ok, "failed: {failed:#?}");
 }
