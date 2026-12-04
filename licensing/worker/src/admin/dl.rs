@@ -255,7 +255,7 @@ async fn switch_card<D: Db, N: Net>(cx: &Ctx<'_, D, N>, a: &A<'_>, msg: Option<&
     };
     format!(
         "<div class=\"card\" id=\"switch\"><b>Downloads switch</b>{m}{state}{form}\
-         <p class=\"mute\" style=\"font-size:13px;margin:8px 0 0\">Takes effect within a minute. While paused, a browser marked for internal testing (below) can still download, so a fixed build can be checked first. This switch covers every dl.filescape.app link: the website, the app's update notice and customer accounts. Someone who already has a direct downloads.filescape.app address, or uses the GitHub releases page, can still get the files.</p></div>"
+         <p class=\"mute\" style=\"font-size:13px;margin:8px 0 0\">Takes effect within a minute, for every browser, including ones marked for internal testing. To check a fixed build while paused, use its versioned address on downloads.filescape.app. This switch covers every dl.filescape.app link: the website, the app's update notice and customer accounts. Someone who already has a direct downloads.filescape.app address, or uses the GitHub releases page, can still get the files.</p></div>"
     )
 }
 

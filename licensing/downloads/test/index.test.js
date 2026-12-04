@@ -249,12 +249,12 @@ test("while paused, every download link shows the paused page and nothing is rec
   assert.ok((await (await call(e, req("/macos"))).resp.text()).includes(PAUSED_TEXT));
 });
 
-test("a browser marked for internal testing can still download while paused", async () => {
+test("a browser marked for internal testing is paused too", async () => {
   const e = env();
   pauseIn(e, true);
   const { resp, rows } = await call(e, req("/macos", { cookie: "theme=dark; fs_internal=1", "cf-connecting-ip": "198.51.100.21" }));
-  assert.equal(resp.status, 302);
-  assert.equal(rows[0].kind, "internal");
+  assert.equal(resp.status, 503);
+  assert.equal(rows.length, 0);
 });
 
 test("turning downloads back on, and /status for the website", async () => {

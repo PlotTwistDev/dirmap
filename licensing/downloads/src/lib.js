@@ -353,7 +353,7 @@ export async function switchState(env, now) {
   return pause;
 }
 
-/** Whether this browser was marked for internal testing on the admin site (it can still download while paused). */
+/** Whether this browser was marked for internal testing on the admin site. */
 export function isInternal(request) {
   return /(?:^|;\s*)fs_internal=1(?:;|$)/.test(request.headers.get("cookie") ?? "");
 }
@@ -415,10 +415,10 @@ export const handler = {
     if (request.method !== "GET" && request.method !== "HEAD") return plain(405, "Method not allowed.", { allow: "GET, HEAD" });
     const link = parseLink(url);
     if (!link) return plain(404, "There's no such Filescape download. See https://filescape.app/#download");
-    // Paused on the admin site: a page saying so instead of the file (not counted). A browser
-    // marked for internal testing still gets the file, so a fixed build can be checked first.
+    // Paused on the admin site: a page saying so instead of the file (not counted), for everyone,
+    // browsers marked for internal testing included, so pausing always looks the same.
     const sw = await switchState(env, Date.now());
-    if (sw.paused && !isInternal(request)) return pausedPage(sw, request.method);
+    if (sw.paused) return pausedPage(sw, request.method);
     // HEAD (link checkers, `curl -I`) gets the same answer but isn't counted.
     if (request.method === "GET" && env.DB) ctx.waitUntil(record(env, request, link, url, Date.now()));
     // 302, not 301, and never cached, so every click comes back here to be counted. The file
