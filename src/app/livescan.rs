@@ -382,7 +382,7 @@ mod tests {
     fn apply_seen(tree: &mut Node, root: &Path, changed: &[PathBuf], seen: Seen, opts: &Options) {
         let todo = changed.iter().map(|p| (p.clone(), seen)).collect();
         let batch: Batch = reread_all(root, todo, opts).into_iter().filter(|(d, n)| !super::super::menus::unchanged(tree, root, d, n.as_ref())).collect();
-        super::super::menus::put_updates(tree, root, batch, opts.metric);
+        super::super::menus::put_updates(tree, root, batch, opts.metric, opts);
     }
 
     fn totals(n: &Node) -> (u64, u64, u64) {
@@ -511,6 +511,53 @@ mod tests {
                 assert_eq!(at(&tree), at(&fresh), "{m:?}: folder {d}");
             }
             std::fs::remove_dir_all(&dir).ok();
+        }
+    }
+
+    /// A hard-linked file changed through one name so that the scan's rules now leave it out
+    /// (shorter than the smallest size counted, or older than the oldest date counted) leaves
+    /// the tree under every name, though only the changed name is noticed (F-058).
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_file_the_rules_now_leave_out_leaves_under_all_names() {
+        type Change = fn(&Path);
+        let shrink: Change = |a| std::fs::write(a, vec![1u8; 1024]).unwrap();
+        let age: Change = |a| {
+            let f = std::fs::File::options().write(true).open(a).unwrap();
+            f.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000)).unwrap();
+        };
+        let cases: [(&str, Options, Change); 2] = [
+            ("size", Options { min_file_size: 4096, ..Options::default() }, shrink),
+            ("date", Options { min_modified: 1_500_000_000, ..Options::default() }, age),
+        ];
+        for (tag, opts, change) in cases {
+            for m in [scan::Metric::Disk, scan::Metric::Logical] {
+                let dir = scratch(&format!("linked-out-{tag}-{m:?}"));
+                let (d1, d2) = (dir.join("d1"), dir.join("d2"));
+                std::fs::create_dir(&d1).unwrap();
+                std::fs::create_dir(&d2).unwrap();
+                let (a, b) = (d1.join("a.bin"), d2.join("b.bin"));
+                std::fs::write(&a, vec![5u8; 65536]).unwrap();
+                let f = std::fs::File::options().write(true).open(&a).unwrap();
+                f.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(2_000_000_000)).unwrap();
+                drop(f);
+                std::fs::hard_link(&a, &b).unwrap();
+                std::fs::write(d2.join("other.bin"), vec![3u8; 8192]).unwrap();
+                let opts = Options { metric: m, ..opts.clone() };
+                let mut tree = scan_of(&dir, &opts);
+                assert_eq!(tree.files, 3, "{tag} {m:?}: two names and other.bin");
+
+                change(&a);
+                apply(&mut tree, &dir, std::slice::from_ref(&a), &opts);
+                let fresh = scan_of(&dir, &opts);
+                assert_eq!(fresh.files, 1, "{tag} {m:?}");
+                assert_eq!((totals(&tree), tree.size), (totals(&fresh), fresh.size), "{tag} {m:?}: after changing {a:?}");
+                for d in ["d1", "d2"] {
+                    let at = |t: &Node| t.children.iter().find(|c| &*c.name == d).map(|n| (n.files, n.logical, n.alloc, n.children.len())).unwrap();
+                    assert_eq!(at(&tree), at(&fresh), "{tag} {m:?}: folder {d}");
+                }
+                std::fs::remove_dir_all(&dir).ok();
+            }
         }
     }
 

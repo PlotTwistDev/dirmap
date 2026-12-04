@@ -724,9 +724,11 @@ pub fn has_links(_md: &fs::Metadata) -> bool {
 /// changed under all of them. Reads the metadata of files marked [`Node::linked`] again, and of
 /// files whose size is in `also` (sizes of names that just got another name: the older name
 /// isn't marked yet), and gives every name the file's current length and modification time.
-/// Each file keeps its space on the name that had it, if that's still there.
+/// A name whose new length or time the scan's rules `opts` now leave out comes out of the tree,
+/// as a fresh scan would leave it out. Each file keeps its space on the name that had it, if
+/// that's still there.
 #[cfg(unix)]
-pub fn relink(tree: &mut Node, root: &Path, also: &[u64], m: Metric) {
+pub fn relink(tree: &mut Node, root: &Path, also: &[u64], m: Metric, opts: &Options) {
     use std::collections::HashMap;
     use std::os::unix::fs::MetadataExt;
     fn find(n: &Node, at: &mut Vec<u32>, disk: &mut PathBuf, also: &[u64], out: &mut Vec<(Vec<u32>, PathBuf, bool)>) {
@@ -759,33 +761,65 @@ pub fn relink(tree: &mut Node, root: &Path, also: &[u64], m: Metric) {
         }
         files.entry(key).or_default().push((at, md, had));
     }
-    // What each name gets: (space on disk, still linked, length, modified).
-    type Got = (u64, bool, u64, i64);
+    // What each name gets: (space on disk, still linked, length, modified), or `None` when the
+    // scan's rules now leave it out (too small or too old: the length and time are the file's,
+    // so every name of it, unless a name rule kept the others out to begin with).
+    type Got = Option<(u64, bool, u64, i64)>;
     let mut set: HashMap<Vec<u32>, Got> = HashMap::new();
+    let view: &Node = tree;
     for key in order {
         let names = &files[&key];
-        let keep = names.iter().position(|n| n.2).unwrap_or(0);
-        for (i, (at, md, _)) in names.iter().enumerate() {
-            let alloc = if i == keep { on_disk(md, PathBuf::new, 0).0 } else { 0 };
-            set.insert(at.clone(), (alloc, has_links(md), md.len(), mtime(md)));
+        let out = |at: &Vec<u32>, md: &fs::Metadata| {
+            let name = node_name(view, at);
+            opts.file_excluded(&name, md.len(), mtime(md))
+        };
+        let kept: Vec<_> = names.iter().filter(|(at, md, _)| !out(at, md)).collect();
+        let keep = kept.iter().position(|n| n.2).unwrap_or(0);
+        for (at, _, _) in names.iter().filter(|(at, md, _)| out(at, md)) {
+            set.insert(at.clone(), None);
         }
+        for (i, (at, md, _)) in kept.into_iter().enumerate() {
+            let alloc = if i == keep { on_disk(md, PathBuf::new, 0).0 } else { 0 };
+            set.insert(at.clone(), Some((alloc, has_links(md), md.len(), mtime(md))));
+        }
+    }
+    fn node_name(tree: &Node, at: &[u32]) -> String {
+        let mut n = tree;
+        for &i in at {
+            n = &n.children[i as usize];
+        }
+        n.name.to_string()
     }
     fn put(n: &mut Node, at: &mut Vec<u32>, set: &HashMap<Vec<u32>, Got>, m: Metric) -> bool {
         let mut changed = false;
+        let mut gone = Vec::new();
         for i in 0..n.children.len() {
             at.push(i as u32);
             let c = &mut n.children[i];
             if c.is_dir {
                 changed |= put(c, at, set, m);
-            } else if let Some(&(alloc, linked, logical, modified)) = set.get(at.as_slice()) {
-                c.linked = linked;
-                if (c.alloc, c.logical, c.modified) != (alloc, logical, modified) {
-                    (c.alloc, c.logical, c.modified) = (alloc, logical, modified);
-                    c.size = m.pick(logical, alloc, c.flags);
-                    changed = true;
+            } else if let Some(got) = set.get(at.as_slice()) {
+                match *got {
+                    None => gone.push(i),
+                    Some((alloc, linked, logical, modified)) => {
+                        c.linked = linked;
+                        if (c.alloc, c.logical, c.modified) != (alloc, logical, modified) {
+                            (c.alloc, c.logical, c.modified) = (alloc, logical, modified);
+                            c.size = m.pick(logical, alloc, c.flags);
+                            changed = true;
+                        }
+                    }
                 }
             }
             at.pop();
+        }
+        if !gone.is_empty() {
+            let mut i = 0;
+            n.children.retain(|_| {
+                i += 1;
+                !gone.contains(&(i - 1))
+            });
+            changed = true;
         }
         if changed {
             sort_children(&mut n.children);
@@ -799,7 +833,7 @@ pub fn relink(tree: &mut Node, root: &Path, also: &[u64], m: Metric) {
 }
 
 #[cfg(not(unix))]
-pub fn relink(_tree: &mut Node, _root: &Path, _also: &[u64], _m: Metric) {}
+pub fn relink(_tree: &mut Node, _root: &Path, _also: &[u64], _m: Metric, _opts: &Options) {}
 
 /// The allocation unit of the drive holding `path` (Windows rounds every file up to it).
 #[cfg(windows)]

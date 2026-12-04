@@ -1305,7 +1305,9 @@ impl App {
             return;
         }
         let metric = self.metric;
-        self.rework_tree(false, |tree| put_updates(tree, &root, updates, metric));
+        // The rules the tree was scanned with, as the watch reads changes with.
+        let opts = self.options_for(self.scanned_with.as_ref().unwrap_or(&self.settings));
+        self.rework_tree(false, |tree| put_updates(tree, &root, updates, metric, &opts));
     }
 
     /// Change the tree with `f`, keeping the user's place: zoom, selection and open folders are
@@ -1464,9 +1466,10 @@ pub(super) fn reread(path: &Path, opts: &Options) -> Option<Node> {
     }
 }
 
-/// Put fresh copies of changed items into `tree` (scanned from `root`, sizes shown by `m`), or
-/// take them out. Hard-linked files among them are counted once across the tree again.
-pub(super) fn put_updates(tree: &mut Node, root: &Path, updates: Vec<(PathBuf, Option<Node>)>, m: scan::Metric) {
+/// Put fresh copies of changed items into `tree` (scanned from `root` with the rules `opts`,
+/// sizes shown by `m`), or take them out. Hard-linked files among them are counted once across
+/// the tree again, and their other names leave it if the rules now leave the file out.
+pub(super) fn put_updates(tree: &mut Node, root: &Path, updates: Vec<(PathBuf, Option<Node>)>, m: scan::Metric, opts: &Options) {
     // Sizes of names read with other names: an older name of the same file may not be marked.
     let mut also = Vec::new();
     let mut links = false;
@@ -1495,7 +1498,7 @@ pub(super) fn put_updates(tree: &mut Node, root: &Path, updates: Vec<(PathBuf, O
     if links {
         also.sort_unstable();
         also.dedup();
-        scan::relink(tree, root, &also, m);
+        scan::relink(tree, root, &also, m, opts);
     }
 }
 
