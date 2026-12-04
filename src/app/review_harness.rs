@@ -62,6 +62,10 @@ struct Driver {
     images: Vec<(Rect, Rect, egui::TextureId)>,
     /// The last whole image uploaded for each texture (the CPU tile fallback's renders among them).
     textures: std::collections::HashMap<egui::TextureId, std::sync::Arc<egui::ColorImage>>,
+    /// The mouse cursor the app asked for last frame.
+    cursor: egui::CursorIcon,
+    /// Filled circles painted last frame: centre, radius, fill.
+    circles: Vec<(Pos2, f32, egui::Color32)>,
 }
 
 /// What `collect_shapes` gathers from one frame's shapes.
@@ -72,6 +76,7 @@ struct Shapes {
     submitted: Vec<(String, Rect)>,
     strokes: Vec<(Rect, Rect, egui::Color32, f32)>,
     images: Vec<(Rect, Rect, egui::TextureId)>,
+    circles: Vec<(Pos2, f32, egui::Color32)>,
 }
 
 /// One piece of painted text: its words, on-screen rectangle (clipped) and colour.
@@ -109,6 +114,9 @@ fn collect_shapes(shape: &egui::epaint::Shape, clip: Rect, out: &mut Shapes) {
             if r.intersect(clip).area() > 0.0 {
                 out.images.push((r, clip, m.texture_id));
             }
+        }
+        Shape::Circle(c) if c.fill.a() > 0 && clip.contains(c.center) => {
+            out.circles.push((c.center, c.radius, c.fill));
         }
         Shape::Rect(r) => {
             let vis = r.rect.intersect(clip);
@@ -153,6 +161,8 @@ impl Driver {
             strokes: Vec::new(),
             images: Vec::new(),
             textures: Default::default(),
+            cursor: egui::CursorIcon::Default,
+            circles: Vec::new(),
         }
     }
 
@@ -195,6 +205,8 @@ impl Driver {
         self.submitted = shapes.submitted;
         self.strokes = shapes.strokes;
         self.images = shapes.images;
+        self.circles = shapes.circles;
+        self.cursor = out.platform_output.cursor_icon;
         for cmd in &out.platform_output.commands {
             if let egui::OutputCommand::CopyText(t) = cmd {
                 self.copied.push(t.clone());
@@ -4736,6 +4748,944 @@ fn review_t3_types_virt() {
     );
 
     let v = serde_json::json!({"checks": checks, "log": d.log});
+    std::fs::write(
+        out.join("result.json"),
+        serde_json::to_string_pretty(&v).unwrap(),
+    )
+    .unwrap();
+    let failed: Vec<&serde_json::Value> = checks.iter().filter(|c| c["ok"] == false).collect();
+    eprintln!("{} checks, {} failed", checks.len(), failed.len());
+    assert!(ok, "failed: {failed:#?}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// T-0003 P-043 scenario camera-focus (MV-081..087, MV-100, MV-103, MV-104, TS-010), on the real
+// `App::ui` with real egui wheel, pinch, key and pointer events. Camera numbers are read from the
+// app's own camera; expected zooms are worked out here from the documented constants
+// (camera::NOTCH per notch, egui's 40 points per line and 1/200 Cmd+scroll zoom speed).
+
+impl Driver {
+    /// The world point (camera coordinates) under the screen point `p` now.
+    fn world_at(&self, p: Pos2) -> (f64, f64) {
+        let b = self.map_bounds();
+        let (vw, vh) = self.app.map.camera.viewport();
+        self.app.map.camera.to_world(
+            ((p.x - b.min.x) / b.width()) as f64 * vw,
+            ((p.y - b.min.y) / b.height()) as f64 * vh,
+        )
+    }
+
+    /// How far, in screen points, the world point `w` has moved away from under `p`.
+    fn drift_pts(&self, p: Pos2, w: (f64, f64)) -> f64 {
+        let now = self.world_at(p);
+        let scale = self.app.map.camera.scale();
+        ((now.0 - w.0).hypot(now.1 - w.1)) * scale
+    }
+
+    /// Run frames until the camera stops, tracking the largest drift of `w` from under `p`.
+    fn track(&mut self, p: Pos2, w: (f64, f64)) -> (f64, usize) {
+        let mut worst = self.drift_pts(p, w);
+        let mut frames = 0;
+        while self.app.map.camera.is_moving() && frames < 900 {
+            self.step();
+            worst = worst.max(self.drift_pts(p, w));
+            frames += 1;
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        self.idle();
+        (worst.max(self.drift_pts(p, w)), frames)
+    }
+
+    fn wheel_with(&mut self, pos: Pos2, lines: f32, m: Modifiers) {
+        self.note("wheel", &format!("{m:?}+{lines}@{:.0},{:.0}", pos.x, pos.y));
+        self.pending.push(Event::ModifiersChanged(m));
+        self.pending.push(Event::PointerMoved(pos));
+        self.step();
+        self.pending.push(Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: Vec2::new(0.0, lines),
+            phase: egui::TouchPhase::Move,
+            modifiers: m,
+        });
+        self.step();
+    }
+
+    fn pinch(&mut self, pos: Pos2, factor: f32) {
+        self.note("pinch", &format!("{factor}@{:.0},{:.0}", pos.x, pos.y));
+        self.pending.push(Event::PointerMoved(pos));
+        self.step();
+        self.pending.push(Event::Zoom(factor));
+        self.step();
+    }
+
+    /// Where a pan by `(dx, dy)` screen points from `v0` should leave the view, in screen points
+    /// moved: the camera keeps the view inside the map (`camera::clamp_view`).
+    fn pan_expect(&self, v0: crate::treemap::DRect, dx: f64, dy: f64) -> (f64, f64) {
+        let s = self.app.map.camera.viewport().0 / v0.w();
+        let world = self.app.map.camera.world();
+        let to = crate::camera::clamp_view(
+            &world,
+            crate::treemap::DRect::new(
+                v0.x0 - dx / s,
+                v0.y0 - dy / s,
+                v0.x1 - dx / s,
+                v0.y1 - dy / s,
+            ),
+        );
+        ((to.x0 - v0.x0) * s, (to.y0 - v0.y0) * s)
+    }
+
+    fn zoom_now(&self) -> f64 {
+        self.app.map.camera.zoom()
+    }
+
+    /// Change navigation settings in the Settings window's draft (state), then click its OK.
+    fn set_nav(&mut self, smooth: bool, sensitivity: f32) -> bool {
+        self.note(
+            "settings",
+            &format!("smooth {smooth} sensitivity {sensitivity}"),
+        );
+        self.app.dialog.open(&self.app.settings.clone());
+        self.app.dialog.draft.smooth_zoom = smooth;
+        self.app.dialog.draft.zoom_sensitivity = sensitivity;
+        self.settle(Duration::from_millis(300));
+        let found = if let Some(okb) = self.find_opt(Some("Button"), "OK") {
+            self.click_at(okb.rect.unwrap().center(), Modifiers::NONE);
+            true
+        } else {
+            false
+        };
+        self.settle(Duration::from_millis(400));
+        found
+            && !self.app.dialog.open
+            && self.app.settings.smooth_zoom == smooth
+            && self.app.settings.zoom_sensitivity == sensitivity
+    }
+
+    /// A drag with `button` of `steps` moves by `by`, about 16 ms apart; `hold` waits before the
+    /// release so there is no fling. Returns, per move, (map dragging, cursor, carrying files).
+    fn drag_with(
+        &mut self,
+        button: PointerButton,
+        from: Pos2,
+        by: Vec2,
+        steps: usize,
+        hold: bool,
+    ) -> Vec<(bool, egui::CursorIcon, bool)> {
+        self.note(
+            "drag",
+            &format!(
+                "{button:?} {steps}x{by:?}@{:.0},{:.0} hold {hold}",
+                from.x, from.y
+            ),
+        );
+        self.pending.push(Event::PointerMoved(from));
+        self.step();
+        self.pending.push(Event::PointerButton {
+            pos: from,
+            button,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        });
+        self.step();
+        let mut seen = Vec::new();
+        for k in 1..=steps {
+            self.pending.push(Event::PointerMoved(from + by * k as f32));
+            self.step();
+            seen.push((
+                self.app.map.dragging,
+                self.cursor,
+                egui::DragAndDrop::has_payload_of_type::<super::browser::DragItems>(&self.ctx),
+            ));
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        if hold {
+            std::thread::sleep(Duration::from_millis(150));
+            self.step();
+        }
+        self.pending.push(Event::PointerButton {
+            pos: from + by * steps as f32,
+            button,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        });
+        self.step();
+        seen
+    }
+}
+
+#[test]
+#[ignore = "drives the real app; needs DIRMAP_REVIEW_HARNESS=<scratch folder> and the review sandbox"]
+fn review_t3_camera() {
+    let Ok(root) = std::env::var("DIRMAP_REVIEW_HARNESS") else {
+        return;
+    };
+    let root = PathBuf::from(root);
+    assert!(
+        root.to_string_lossy()
+            .contains("/collab-scratch/filescape/"),
+        "refusing to run outside the scratch sandbox"
+    );
+    let tree_dir = root.join("t3");
+    let out = root.join("harness-out");
+    std::fs::create_dir_all(&out).unwrap();
+    let mut checks: Vec<serde_json::Value> = Vec::new();
+    let mut ok = true;
+    macro_rules! check {
+        ($id:expr, $what:expr, $cond:expr, $seen:expr) => {{
+            let c: bool = $cond;
+            eprintln!("CHECK {} {} {}: {}", if c { "ok  " } else { "FAIL" }, $id, $what, $seen);
+            checks.push(serde_json::json!({"row": $id, "check": $what, "ok": c, "seen": $seen}));
+            ok &= c;
+            c
+        }};
+    }
+    let near = |a: f64, b: f64, rel: f64| (a / b - 1.0).abs() < rel;
+    let n = crate::camera::NOTCH;
+    // Drift allowed for "the point under the pointer stays put", in screen points.
+    const STILL: f64 = 0.01;
+
+    let mut d = Driver::new(tree_dir.clone());
+    d.wait_for("backup notice", Duration::from_secs(20), |d| {
+        d.has_label("OK")
+    });
+    d.settle(Duration::from_millis(500));
+    d.click(Some("Button"), "OK");
+    d.wait_for("analysis finished", Duration::from_secs(60), |d| {
+        d.analysis_done()
+    });
+    d.idle();
+    d.dump(&out, "c01-analysis");
+    let feel = d.app.feel();
+    check!(
+        "setup",
+        "whole scan on the map, defaults: smooth zoom on, sensitivity 1, nothing selected or locked",
+        d.app.zoom.is_empty()
+            && d.app.map.camera.is_full()
+            && feel.smooth
+            && feel.sensitivity == 1.0
+            && d.app.selected.is_none()
+            && d.app.focus_lock.is_none(),
+        format!("{feel:?} selected {:?}", d.app.selected)
+    );
+    let b = d.map_bounds();
+    let p = b.min + Vec2::new(b.width() * 0.27, b.height() * 0.63);
+    let q = b.min + Vec2::new(b.width() * 0.71, b.height() * 0.31);
+
+    // ---- TS-010: which part has the keys (Help: whichever was clicked last) ----
+    // Nothing clicked yet: the file manager has the keys, so + over the map does nothing.
+    d.pending.push(Event::PointerMoved(p));
+    d.step();
+    let fm_first = d.app.browser.focused;
+    d.key(Key::Plus, Modifiers::NONE);
+    d.idle();
+    let z_launch = d.zoom_now();
+    // A click on the map gives it the keys (it also selects a tile; cleared again, state).
+    d.click_at(p, Modifiers::NONE);
+    d.settle(Duration::from_millis(400));
+    let map_has = !d.app.browser.focused;
+    d.note("state", "clear the selection");
+    d.app.selected = None;
+    d.settle(Duration::from_millis(600));
+    d.idle();
+    check!(
+        "TS-010",
+        "before any click the file manager has the keys (+ over the map does nothing); a click on the map gives them to the map",
+        fm_first
+            && z_launch == 1.0
+            && map_has
+            && d.app.map.camera.is_full()
+            && d.app.selected.is_none(),
+        format!(
+            "file manager focused at launch {fm_first}; zoom after + {z_launch}; map has keys after a map click {map_has}"
+        )
+    );
+    let b = d.map_bounds();
+    let p = b.min + Vec2::new(b.width() * 0.27, b.height() * 0.63);
+    let q = b.min + Vec2::new(b.width() * 0.71, b.height() * 0.31);
+
+    // ---- MV-081 wheel zoom anchored under the pointer, on every frame ----
+    let w0 = d.world_at(p);
+    d.wheel(p, 2.0);
+    let (drift, frames) = d.track(p, w0);
+    let z = d.zoom_now();
+    check!(
+        "MV-081",
+        "2 wheel notches: zoom e^(2*NOTCH), the world point under the pointer fixed on every frame",
+        near(z, (2.0 * n).exp(), 1e-3) && drift < STILL && frames > 3,
+        format!(
+            "zoom {z:.5} want {:.5}; worst drift {drift:.2e} pt over {frames} animated frames",
+            (2.0 * n).exp()
+        )
+    );
+    d.key(Key::Home, Modifiers::NONE);
+    d.idle();
+    // The pointer moves while the zoom is still going: the point under it *now* stays put.
+    d.wheel(p, 3.0);
+    let moving = d.app.map.camera.is_moving();
+    d.pending.push(Event::PointerMoved(q));
+    d.step();
+    let wq = d.world_at(q);
+    let (drift_q, frames_q) = d.track(q, wq);
+    let z = d.zoom_now();
+    check!(
+        "MV-081",
+        "pointer moved mid-zoom: zoom still e^(3*NOTCH), now anchored at the new pointer position",
+        moving && near(z, (3.0 * n).exp(), 1e-3) && drift_q < STILL && frames_q > 3,
+        format!(
+            "moving at the move {moving}; zoom {z:.5}; drift at new pointer {drift_q:.2e} pt over {frames_q} frames"
+        )
+    );
+    d.wheel(q, -3.0);
+    d.idle();
+    check!(
+        "MV-085",
+        "3 notches back out from e^(3*NOTCH): exactly the whole folder",
+        d.app.map.camera.is_full() && d.app.map.camera.view() == d.app.map.camera.world(),
+        format!("zoom {:.6}", d.zoom_now())
+    );
+
+    // ---- MV-084 fast wheel spins accumulate into one zoom ----
+    d.key(Key::Home, Modifiers::NONE);
+    d.idle();
+    let before = d.place();
+    d.pending.push(Event::PointerMoved(p));
+    d.step();
+    let w0 = d.world_at(p);
+    let mut heading = Vec::new();
+    let mut moving_all = true;
+    for _ in 0..5 {
+        d.pending.push(Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: Vec2::new(0.0, 1.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+        });
+        d.step();
+        moving_all &= d.app.map.camera.is_moving();
+        let c = &d.app.map.camera;
+        heading.push(c.world().w() / c.heading().w());
+        std::thread::sleep(Duration::from_millis(16));
+    }
+    let z_mid = d.zoom_now();
+    let (drift, frames) = d.track(p, w0);
+    let z = d.zoom_now();
+    let want5 = (5.0 * n).exp();
+    let targets_ok = heading
+        .iter()
+        .enumerate()
+        .all(|(k, h)| *h > (k as f64 * n).exp() && *h <= ((k + 1) as f64 * n).exp() * 1.001);
+    check!(
+        "MV-084",
+        "5 one-notch wheel events in 5 frames: one retargeted zoom to e^(5*NOTCH), anchored",
+        moving_all
+            && targets_ok
+            && near(*heading.last().unwrap(), want5, 1e-3)
+            && z_mid < want5 * 0.9
+            && near(z, want5, 1e-3)
+            && drift < STILL,
+        format!(
+            "target after each event {:?}; zoom after the 5th {z_mid:.3}, final {z:.5} want {want5:.5}; drift {drift:.2e} pt, {frames} frames",
+            heading
+                .iter()
+                .map(|h| format!("{h:.3}"))
+                .collect::<Vec<_>>()
+        )
+    );
+    let spun = d.place();
+    d.key(Key::ArrowLeft, Modifiers::ALT);
+    d.idle();
+    let back1 = d.place();
+    d.key(Key::ArrowRight, Modifiers::ALT);
+    d.idle();
+    let fwd1 = d.place();
+    check!(
+        "MV-084",
+        "the spin is one place in history: one Back returns to the whole map, Forward to the spin's end",
+        back1.same(&before, 1e-9) && fwd1.same(&spun, 1e-6),
+        format!(
+            "back full {}, forward same {}",
+            back1.same(&before, 1e-9),
+            fwd1.same(&spun, 1e-6)
+        )
+    );
+
+    // ---- MV-082 pinch, Cmd+scroll and Ctrl+scroll ----
+    d.key(Key::Home, Modifiers::NONE);
+    d.idle();
+    let w0 = d.world_at(p);
+    d.pinch(p, 1.5);
+    let (drift, _) = d.track(p, w0);
+    let z = d.zoom_now();
+    check!(
+        "MV-082",
+        "pinch x1.5 (egui Zoom event) over the map: zoom x1.5, anchored at the pointer",
+        near(z, 1.5, 1e-3) && drift < STILL,
+        format!("zoom {z:.5}; drift {drift:.2e} pt")
+    );
+    // egui turns Cmd/Ctrl+scroll into zoom: 2 lines = 80 points, exp(80/200). Counting the same
+    // wheel event as a plain wheel step too would add 2*NOTCH.
+    let cmd_want = (2.0f64 * 40.0 / 200.0).exp();
+    let mut mods_seen = Vec::new();
+    for (name, m) in [
+        ("Cmd", Modifiers::MAC_CMD | Modifiers::COMMAND),
+        ("Ctrl", Modifiers::CTRL),
+    ] {
+        d.key(Key::Home, Modifiers::NONE);
+        d.idle();
+        let w0 = d.world_at(p);
+        d.wheel_with(p, 2.0, m);
+        d.settle(Duration::from_millis(600));
+        let (drift, _) = d.track(p, w0);
+        d.pending.push(Event::ModifiersChanged(Modifiers::NONE));
+        d.step();
+        let z = d.zoom_now();
+        mods_seen.push((name, z, drift));
+        check!(
+            "MV-082",
+            &format!(
+                "{name}+scroll 2 lines: zoom exp(80/200) once, not also a plain wheel step; anchored"
+            ),
+            near(z, cmd_want, 1e-3) && drift < STILL,
+            format!(
+                "zoom {z:.5} want {cmd_want:.5} (double-counted would be {:.5}); drift {drift:.2e} pt",
+                cmd_want * (2.0 * n).exp()
+            )
+        );
+    }
+
+    // ---- MV-083 / TS-010: + = − around the pointer or the map's centre, Home, Alt+←/→ ----
+    d.key(Key::Home, Modifiers::NONE);
+    d.idle();
+    d.pending.push(Event::PointerMoved(p));
+    d.step();
+    let w0 = d.world_at(p);
+    let mut keyz = Vec::new();
+    let mut kdrift: f64 = 0.0;
+    for k in [Key::Plus, Key::Equals, Key::Minus] {
+        d.key(k, Modifiers::NONE);
+        let (dr, _) = d.track(p, w0);
+        kdrift = kdrift.max(dr);
+        keyz.push(d.zoom_now());
+    }
+    let wantk = [(2.0 * n).exp(), (4.0 * n).exp(), (2.0 * n).exp()];
+    check!(
+        "MV-083",
+        "+ then = then − with the pointer on the map: zoom e^(2N), e^(4N), e^(2N) around the pointer",
+        keyz.iter().zip(wantk).all(|(z, w)| near(*z, w, 1e-3)) && kdrift < STILL,
+        format!("zooms {keyz:?} want {wantk:?}; drift {kdrift:.2e} pt")
+    );
+    d.pending.push(Event::PointerGone);
+    d.step();
+    let c = d.map_bounds().center();
+    let wc = d.world_at(c);
+    d.key(Key::Plus, Modifiers::NONE);
+    let (cdrift, _) = d.track(c, wc);
+    let zc = d.zoom_now();
+    let wp_after = d.drift_pts(p, w0);
+    check!(
+        "MV-083",
+        "pointer off the map: + zooms around the map's centre (not the last pointer position)",
+        near(zc, (4.0 * n).exp(), 1e-3) && cdrift < STILL && wp_after > 1.0,
+        format!(
+            "zoom {zc:.5}; centre drift {cdrift:.2e} pt; old pointer point moved {wp_after:.1} pt"
+        )
+    );
+    let zoomed = d.place();
+    d.key(Key::Home, Modifiers::NONE);
+    d.idle();
+    let home_full = d.app.map.camera.is_full() && d.app.zoom.is_empty();
+    d.key(Key::Minus, Modifiers::NONE);
+    d.idle();
+    let minus_full = d.app.map.camera.is_full() && d.app.zoom.is_empty();
+    d.key(Key::ArrowLeft, Modifiers::ALT);
+    d.idle();
+    let back_z = d.place().same(&zoomed, 1e-6);
+    d.key(Key::ArrowRight, Modifiers::ALT);
+    d.idle();
+    let fwd_full = d.app.map.camera.is_full();
+    check!(
+        "TS-010",
+        "treemap keys: + and − zoom (above), Home whole map, − at the whole map stays, Alt+← back to the zoomed place, Alt+→ forward",
+        home_full && minus_full && back_z && fwd_full,
+        format!(
+            "Home full {home_full}; − at full stays {minus_full}; Alt+← {back_z}; Alt+→ full {fwd_full}"
+        )
+    );
+
+    // ---- MV-085 zoom limit 1e7, zoom-out stops at the whole folder (inside sub) ----
+    // Double-click a file directly in sub (c.png) to open sub; on sub's middle (d.mp4 in
+    // sub/deep) it would open sub/deep.
+    let r = d.tile("sub/c.png").expect("sub/c.png tile");
+    d.double_click_at(r.center());
+    d.idle();
+    let in_sub = d.names(&d.app.zoom) == "sub";
+    let bs = d.map_bounds();
+    let ps = bs.min + Vec2::new(bs.width() * 0.4, bs.height() * 0.55);
+    let w0 = d.world_at(ps);
+    let mut worst: f64 = 0.0;
+    for _ in 0..4 {
+        d.wheel(ps, 20.0);
+        let (dr, _) = d.track(ps, w0);
+        worst = worst.max(dr);
+    }
+    let zmax = d.zoom_now();
+    d.wheel(ps, 5.0);
+    d.idle();
+    d.key(Key::Plus, Modifiers::NONE);
+    d.idle();
+    let zmax2 = d.zoom_now();
+    let max = crate::camera::MAX_ZOOM;
+    check!(
+        "MV-085",
+        "80 notches in (more than ln(1e7)/NOTCH = 60): zoom stops at 1e7; more wheel and + stay there; anchored",
+        in_sub && near(zmax, max, 1e-6) && near(zmax2, max, 1e-6) && worst < STILL,
+        format!(
+            "in sub {in_sub}; zoom {zmax:.6e}, after +5 notches and + {zmax2:.6e}; drift {worst:.2e} pt"
+        )
+    );
+    d.wheel(ps, -100.0);
+    d.idle();
+    let out_full =
+        d.app.map.camera.view() == d.app.map.camera.world() && d.app.map.camera.is_full();
+    d.wheel(ps, -3.0);
+    d.idle();
+    d.key(Key::Minus, Modifiers::NONE);
+    d.idle();
+    check!(
+        "MV-085",
+        "100 notches out: exactly the whole of sub; more wheel-out and − stay on sub (no move to the parent)",
+        out_full && d.app.map.camera.is_full() && d.names(&d.app.zoom) == "sub",
+        format!("whole {out_full}; folder now {:?}", d.names(&d.app.zoom))
+    );
+    d.key(Key::Home, Modifiers::NONE);
+    d.idle();
+
+    // ---- MV-086 zoom sensitivity ----
+    let set2 = d.set_nav(true, 2.0);
+    let mut sens = Vec::new();
+    d.key(Key::Home, Modifiers::NONE);
+    d.idle();
+    d.wheel(p, 1.0);
+    d.idle();
+    sens.push(("wheel x2", d.zoom_now(), (2.0 * n).exp()));
+    d.key(Key::Home, Modifiers::NONE);
+    d.idle();
+    d.pinch(p, 1.5);
+    d.idle();
+    sens.push(("pinch x2", d.zoom_now(), 1.5f64.powf(2f64.sqrt())));
+    d.key(Key::Home, Modifiers::NONE);
+    d.idle();
+    d.pending.push(Event::PointerMoved(p));
+    d.step();
+    d.key(Key::Plus, Modifiers::NONE);
+    d.idle();
+    sens.push(("+ x2", d.zoom_now(), (4.0 * n).exp()));
+    let set_half = d.set_nav(true, 0.5);
+    d.key(Key::Home, Modifiers::NONE);
+    d.idle();
+    d.wheel(p, 1.0);
+    d.idle();
+    sens.push(("wheel x0.5", d.zoom_now(), (0.5 * n).exp()));
+    let reset = d.set_nav(true, 1.0);
+    d.key(Key::Home, Modifiers::NONE);
+    d.idle();
+    d.wheel(p, 1.0);
+    d.idle();
+    sens.push(("wheel x1", d.zoom_now(), n.exp()));
+    check!(
+        "MV-086",
+        "Zoom sensitivity 2 / 0.5 / 1 (Settings draft set, OK clicked): wheel and + scale by it, pinch by its square root",
+        set2 && set_half && reset && sens.iter().all(|s| near(s.1, s.2, 1e-3)),
+        format!("OK applied {set2}/{set_half}/{reset}; {sens:?}")
+    );
+
+    // ---- MV-087 drag pans with a hand cursor and never selects ----
+    d.key(Key::Home, Modifiers::NONE);
+    d.idle();
+    d.pending.push(Event::PointerMoved(p));
+    d.step();
+    d.step();
+    let cur_full = d.cursor;
+    d.wheel(d.map_bounds().center(), 3.0);
+    d.idle();
+    d.pending.push(Event::PointerMoved(p));
+    d.step();
+    d.step();
+    let cur_hover = d.cursor;
+    let sel0 = d.app.selected.clone();
+    let on_tile = {
+        let tree = d.tree();
+        let bb = d.map_bounds();
+        d.app.map.hit(&tree, bb, p).map(|(rel, _)| rel)
+    };
+    let v0 = d.app.map.camera.view();
+    let scale0 = d.app.map.camera.scale();
+    let want_l = d.pan_expect(v0, -120.0, -80.0);
+    let seen = d.drag_with(PointerButton::Primary, p, Vec2::new(-12.0, -8.0), 10, true);
+    let after_release = (d.app.map.dragging, d.app.map.camera.is_moving(), d.cursor);
+    d.idle();
+    let v1 = d.app.map.camera.view();
+    let moved = ((v1.x0 - v0.x0) * scale0, (v1.y0 - v0.y0) * scale0);
+    check!(
+        "MV-087",
+        "left drag over an unselected tile: hand cursors (Grab hovering when zoomed in, Grabbing while dragging), pans by the drag, selects nothing",
+        cur_full != egui::CursorIcon::Grab
+            && cur_hover == egui::CursorIcon::Grab
+            && on_tile.is_some()
+            && seen
+                .iter()
+                .all(|s| s.0 && s.1 == egui::CursorIcon::Grabbing && !s.2)
+            && (moved.0 - want_l.0).abs() < 0.01
+            && (moved.1 - want_l.1).abs() < 0.01
+            && want_l.0.abs() + want_l.1.abs() > 50.0
+            && !after_release.0
+            && !after_release.1
+            && d.app.selected == sel0,
+        format!(
+            "cursor whole map {cur_full:?}, hovering zoomed {cur_hover:?}; drag started on tile {on_tile:?}; per move (dragging, cursor, carrying) {:?}; view moved {:.2},{:.2} pt for a -120,-80 drag (want {want_l:.2?}, clamped to the map); after release dragging/moving {:?}; selected {:?} -> {:?}",
+            seen.iter()
+                .map(|s| (s.0, format!("{:?}", s.1), s.2))
+                .collect::<Vec<_>>(),
+            moved.0,
+            moved.1,
+            after_release,
+            sel0,
+            d.app.selected
+        )
+    );
+    // The same tile does take a plain click (so the drag really started on something selectable).
+    d.settle(Duration::from_millis(700));
+    let tp = d.map_bounds().center();
+    let under = {
+        let tree = d.tree();
+        let bb = d.map_bounds();
+        d.app.map.hit(&tree, bb, tp).map(|(rel, _)| rel)
+    };
+    d.click_at(tp, Modifiers::NONE);
+    d.settle(Duration::from_millis(700));
+    let sel1 = d.app.selected.clone();
+    d.idle();
+    // Middle drag starting on the now selected tile still pans (only a left drag carries files).
+    let v0 = d.app.map.camera.view();
+    let scale0 = d.app.map.camera.scale();
+    let want_m = d.pan_expect(v0, 80.0, 48.0);
+    let seen_m = d.drag_with(PointerButton::Middle, tp, Vec2::new(10.0, 6.0), 8, true);
+    d.idle();
+    let v1 = d.app.map.camera.view();
+    let moved = ((v1.x0 - v0.x0) * scale0, (v1.y0 - v0.y0) * scale0);
+    check!(
+        "MV-087",
+        "middle drag starting on the selected tile: Grabbing, pans, carries nothing, selection unchanged",
+        under.is_some()
+            && sel1.is_some()
+            && seen_m
+                .iter()
+                .all(|s| s.0 && s.1 == egui::CursorIcon::Grabbing && !s.2)
+            && (moved.0 - want_m.0).abs() < 0.01
+            && (moved.1 - want_m.1).abs() < 0.01
+            && want_m.0.abs() + want_m.1.abs() > 30.0
+            && d.app.selected == sel1,
+        format!(
+            "click selected {:?}; per move {:?}; view moved {:.2},{:.2} pt for a 80,48 drag (want {want_m:.2?}, clamped to the map); selected now {:?}",
+            sel1.as_deref().map(|s| d.names(s)),
+            seen_m
+                .iter()
+                .map(|s| (s.0, format!("{:?}", s.1), s.2))
+                .collect::<Vec<_>>(),
+            moved.0,
+            moved.1,
+            d.app.selected.as_deref().map(|s| d.names(s))
+        )
+    );
+    // Let go while still moving: the map coasts (Smooth zoom on), then stops.
+    let v0 = d.app.map.camera.view();
+    let _ = d.drag_with(
+        PointerButton::Middle,
+        d.map_bounds().center(),
+        Vec2::new(-14.0, 0.0),
+        6,
+        false,
+    );
+    let v_rel = d.app.map.camera.view();
+    let coasting = d.app.map.camera.is_moving();
+    d.idle();
+    let v_end = d.app.map.camera.view();
+    check!(
+        "MV-087",
+        "released while moving with Smooth zoom on: the map coasts on, then stops",
+        coasting && (v_end.x0 - v_rel.x0).abs() > 1e-9 && v_rel.x0 > v0.x0,
+        format!(
+            "moving after release {coasting}; x0 {:.4} -> release {:.4} -> rest {:.4}",
+            v0.x0, v_rel.x0, v_end.x0
+        )
+    );
+
+    // ---- Smooth zoom off: steps apply at once (MV-081, MV-084, MV-087) ----
+    let off = d.set_nav(false, 1.0);
+    d.key(Key::Home, Modifiers::NONE);
+    let home_now = d.app.map.camera.is_full() && !d.app.map.camera.is_moving();
+    d.idle();
+    d.pending.push(Event::PointerMoved(p));
+    d.step();
+    let w0 = d.world_at(p);
+    let mut instant = Vec::new();
+    for _ in 0..3 {
+        d.pending.push(Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: Vec2::new(0.0, 1.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+        });
+        d.step();
+        instant.push((d.zoom_now(), d.app.map.camera.is_moving()));
+    }
+    let drift = d.drift_pts(p, w0);
+    let steps_ok = instant
+        .iter()
+        .enumerate()
+        .all(|(k, (z, m))| near(*z, ((k + 1) as f64 * n).exp(), 1e-9) && !m);
+    check!(
+        "MV-084",
+        "Smooth zoom off (OK clicked): each wheel step applies in its own frame, anchored, and steps still add up",
+        off && home_now && steps_ok && drift < STILL,
+        format!(
+            "Home instant {home_now}; per frame (zoom, moving) {instant:?}; drift {drift:.2e} pt"
+        )
+    );
+    d.idle();
+    let _ = d.drag_with(
+        PointerButton::Middle,
+        d.map_bounds().center(),
+        Vec2::new(-14.0, 0.0),
+        6,
+        false,
+    );
+    let glide_off = d.app.map.camera.is_moving();
+    check!(
+        "MV-087",
+        "Smooth zoom off: released while moving, the map stops at once (no coast)",
+        !glide_off,
+        format!("moving after release {glide_off}")
+    );
+
+    // ---- MV-100 with Smooth zoom off: the selection kept across a resize ----
+    d.note("state", "select s3.txt");
+    d.app.select(d.abs("sub/deep/s3.txt"));
+    d.settle(Duration::from_millis(300));
+    d.click(Some("Button"), ZOOM_SEL);
+    d.idle();
+    let f0 = d.frac(d.tile("sub/deep/s3.txt").unwrap());
+    d.screen = Vec2::new(980.0, 700.0);
+    d.settle(Duration::from_millis(600));
+    d.idle();
+    let t = d.tile("sub/deep/s3.txt");
+    let f1 = t.map(|r| d.frac(r));
+    check!(
+        "MV-100",
+        "Smooth zoom off: the selected s3.txt stays on screen about where it was across a resize",
+        t.is_some_and(|r| inside(d.map_bounds(), r))
+            && f1.is_some_and(|f| (f[0] - f0[0]).abs() < 0.12 && (f[1] - f0[1]).abs() < 0.12),
+        format!("{f0:?} -> {f1:?}")
+    );
+    d.screen = SCREEN;
+    d.settle(Duration::from_millis(600));
+    let on = d.set_nav(true, 1.0);
+    d.idle();
+
+    // ---- MV-100 the wheel target, then the centre, kept across a resize (nothing selected) ----
+    d.note("state", "clear the selection");
+    d.app.selected = None;
+    d.key(Key::Home, Modifiers::NONE);
+    d.settle(Duration::from_millis(600));
+    d.idle();
+    // The smallest file off the map's centre and clear of its edges, so that zoomed 2.25x about
+    // its own centre it is still small and all on screen (an item partly off screen is brought
+    // all on screen by design, `focus::place` with `whole`; a big one can't keep its place when
+    // the new layout gives it another shape).
+    let cands: Vec<String> = (0..30)
+        .map(|i| format!("f{i:02}.dat"))
+        .chain((0..10).map(|i| format!("sub/deep/s{i}.txt")))
+        .collect();
+    let pick = cands
+        .iter()
+        .filter_map(|nm| d.tile(nm).map(|r| (nm.clone(), d.frac(r))))
+        .filter(|(_, f)| {
+            (f[0] - 0.5).abs() + f[2] * 2.25 / 2.0 < 0.45
+                && (f[1] - 0.5).abs() + f[3] * 2.25 / 2.0 < 0.45
+                && (f[0] - 0.5).abs() + (f[1] - 0.5).abs() > 0.15
+        })
+        .min_by(|a, b| (a.1[2] * a.1[3]).total_cmp(&(b.1[2] * b.1[3])))
+        .unwrap_or_else(|| {
+            let all: Vec<_> = (0..30)
+                .map(|i| format!("f{i:02}.dat"))
+                .filter_map(|nm| d.tile(&nm).map(|r| (nm, d.frac(r))))
+                .collect();
+            panic!("no f*.dat tile clear of the edges: {all:?}")
+        });
+    let wt = d.tile(&pick.0).unwrap().center();
+    d.wheel(wt, 3.0);
+    d.idle();
+    let fz0 = d.frac(d.tile(&pick.0).unwrap());
+    let az0 = d.tile(&pick.0).unwrap().area();
+    // What a centre fallback would keep instead: the file under the map's centre.
+    let at_centre = {
+        let tree = d.tree();
+        let bb = d.map_bounds();
+        d.app.map.hit(&tree, bb, bb.center()).map(|(rel, _)| rel)
+    };
+    let pick_rel = d.abs(&pick.0);
+    d.screen = Vec2::new(960.0, 680.0);
+    d.settle(Duration::from_millis(600));
+    d.idle();
+    let tz = d.tile(&pick.0);
+    let fz1 = tz.map(|r| d.frac(r));
+    check!(
+        "MV-100",
+        "wheel target (an off-centre file, nothing selected or locked) kept on screen about where it was across a resize",
+        on && d.app.selected.is_none()
+            && at_centre.as_ref().is_some_and(|c| *c != pick_rel)
+            && (fz0[0] - 0.5).abs() + (fz0[1] - 0.5).abs() > 0.15
+            && tz.is_some_and(|r| inside(d.map_bounds(), r))
+            && fz1.is_some_and(|f| (f[0] - fz0[0]).abs() < 0.12 && (f[1] - fz0[1]).abs() < 0.12)
+            && tz.is_some_and(|r| ((r.area() / az0).sqrt() - 1.0).abs() < 0.15),
+        format!(
+            "{} {fz0:?} -> {fz1:?}; on-screen side {:.1} -> {:?} pt; under the centre instead {:?}",
+            pick.0,
+            az0.sqrt(),
+            tz.map(|r| r.area().sqrt()),
+            at_centre.as_deref().map(|c| d.names(c))
+        )
+    );
+    d.screen = SCREEN;
+    d.settle(Duration::from_millis(600));
+    d.key(Key::Home, Modifiers::NONE);
+    d.idle();
+    // Centre: zoom so far into b.jpg that it is bigger than the view (no longer a fair wheel
+    // target), so what's kept is the item in the middle of the view.
+    let bj = d.tile("b.jpg").expect("b.jpg tile").center();
+    d.wheel(bj, 12.0);
+    d.idle();
+    let bb = d.map_bounds();
+    let r0 = d.tile("b.jpg").unwrap();
+    let bigger = r0.width() > bb.width() && r0.height() > bb.height();
+    let side0 = (r0.width() * r0.height()).sqrt();
+    d.screen = Vec2::new(1000.0, 640.0);
+    d.settle(Duration::from_millis(600));
+    d.idle();
+    let bb1 = d.map_bounds();
+    let r1 = d.tile("b.jpg");
+    let side1 = r1.map(|r| (r.width() * r.height()).sqrt());
+    check!(
+        "MV-100",
+        "centre fallback: b.jpg (bigger than the view) under the map's centre stays there at about the same size across a resize",
+        bigger
+            && r1.is_some_and(|r| r.contains(bb1.center()))
+            && side1.is_some_and(|s| (s / side0 - 1.0).abs() < 0.15),
+        format!(
+            "bigger than view {bigger}; size {side0:.0} -> {side1:?}; contains centre {:?}",
+            r1.map(|r| r.contains(bb1.center()))
+        )
+    );
+    d.screen = SCREEN;
+    d.settle(Duration::from_millis(600));
+    d.key(Key::Home, Modifiers::NONE);
+    d.idle();
+
+    // ---- MV-103 the lock's painted marks: outline, lock badge, chip text ----
+    let tgt = "sub/deep/s3.txt";
+    d.app.select(d.abs(tgt));
+    d.settle(Duration::from_millis(300));
+    d.focus_action("Lock Focus");
+    d.settle(Duration::from_millis(300));
+    d.click(Some("Button"), ZOOM_SEL);
+    d.idle();
+    let tr = d.tile(tgt).unwrap();
+    let vis = tr.intersect(d.map_bounds());
+    let outline = d.strokes.iter().any(|s| {
+        (s.0.min - tr.min).length() < 0.6
+            && (s.0.max - tr.max).length() < 0.6
+            && s.2 == egui::Color32::from_white_alpha(170)
+    });
+    let badge_at = Pos2::new(vis.right() - 13.0, vis.top() + 13.0);
+    let badge = d.circles.iter().any(|c| {
+        (c.0 - badge_at).length() < 0.6
+            && (c.1 - 9.5).abs() < 0.01
+            && c.2 == egui::Color32::from_black_alpha(150)
+    });
+    let chip = d
+        .painted
+        .iter()
+        .any(|t| t.text == "Focus locked: s3.txt   ×");
+    d.dump(&out, "c02-locked");
+    check!(
+        "MV-103",
+        "locked tile: white outline on its edge, dark round lock badge in its top-right corner; chip reads 'Focus locked: s3.txt   ×'",
+        outline && badge && chip,
+        format!(
+            "tile {tr:?}; outline {outline}; badge {badge} (circles {:?}); chip text {chip}",
+            d.circles.iter().take(6).collect::<Vec<_>>()
+        )
+    );
+
+    // ---- MV-104 Only matches filters the locked item out: the lock moves to the nearest folder ----
+    d.key(Key::Home, Modifiers::NONE);
+    d.idle();
+    d.click(Some("Button"), "Filters");
+    d.settle(Duration::from_millis(400));
+    let img = d
+        .find_opt(Some("CheckBox"), "Images")
+        .or_else(|| d.find_opt(None, "Images"));
+    if let Some(nd) = &img {
+        d.click_at(nd.rect.unwrap().center(), Modifiers::NONE);
+    }
+    d.settle(Duration::from_millis(500));
+    let only = d.find_opt(None, "Only matches");
+    if let Some(nd) = &only {
+        d.click_at(nd.rect.unwrap().center(), Modifiers::NONE);
+    }
+    d.wait_for("only matches built", Duration::from_secs(30), |d| {
+        d.app.shown.is_some() && !d.app.filtering_busy()
+    });
+    d.settle(Duration::from_millis(600));
+    d.dump(&out, "c03-only-images");
+    let lock_names = d.app.focus_lock.clone().map(|l| d.names_of(&l));
+    let chip_sub = d.painted.iter().any(|t| t.text == "Focus locked: sub   ×");
+    check!(
+        "MV-104",
+        "Only matches (Images): locked s3.txt and sub/deep are filtered out, the lock moves to sub (nearest folder still shown) and the chip says so",
+        img.is_some() && only.is_some() && lock_names.as_deref() == Some("sub") && chip_sub,
+        format!(
+            "Images {} Only matches {}; lock now {lock_names:?}; chip 'sub' {chip_sub}",
+            img.is_some(),
+            only.is_some()
+        )
+    );
+    d.app.focus_lock = None;
+
+    // ---- TS-010 control: after a click in the file manager, + no longer zooms the map ----
+    d.key(Key::Home, Modifiers::NONE);
+    d.idle();
+    let fm = d.app.browser.rect.expect("file manager on screen");
+    // A press anywhere in the file manager panel moves the keys there (browser.rs file_manager).
+    let at = fm.left_bottom() + Vec2::new(24.0, -24.0);
+    let first = Some(format!("{at:?}"));
+    d.click_at(at, Modifiers::NONE);
+    d.settle(Duration::from_millis(400));
+    let fm_has = d.app.browser.focused;
+    d.pending.push(Event::PointerMoved(d.map_bounds().center()));
+    d.step();
+    d.key(Key::Plus, Modifiers::NONE);
+    d.idle();
+    let z_fm = d.zoom_now();
+    check!(
+        "TS-010",
+        "after a click in the file manager it has the keys: + over the map leaves the map as it was",
+        first.is_some() && fm_has && z_fm == 1.0,
+        format!("clicked at {first:?} in panel {fm:?}; file manager focused {fm_has}; zoom {z_fm}")
+    );
+
+    let v = serde_json::json!({"ok": ok, "checks": checks, "log": d.log});
     std::fs::write(
         out.join("result.json"),
         serde_json::to_string_pretty(&v).unwrap(),
