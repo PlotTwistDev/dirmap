@@ -977,10 +977,7 @@ impl App {
     }
 
     fn color_for_ext(&self, ext: &str) -> Color32 {
-        match self.colors.get(ext) {
-            Some(&c) => c,
-            None => self.colors.get(&ext.to_lowercase()).copied().unwrap_or(Color32::GRAY),
-        }
+        tint_of(&self.colors, ext)
     }
 
     fn color_of(&self, n: &Node) -> Color32 {
@@ -3829,6 +3826,15 @@ pub(crate) const PASTELS: [u32; 16] = [
     0x7fd9a0, 0xa68af0, 0xf28d72, 0x8fc7f0,
 ];
 
+/// The colour of files with extension `ext` in `colors` (the File types list's, keyed by lower
+/// case), so that `PHOTO.JPG` gets the `.jpg` swatch. Grey for a type the list doesn't have.
+pub(crate) fn tint_of(colors: &HashMap<String, Color32>, ext: &str) -> Color32 {
+    match colors.get(ext) {
+        Some(&c) => c,
+        None => colors.get(&ext.to_lowercase()).copied().unwrap_or(Color32::GRAY),
+    }
+}
+
 /// The biggest extensions get bright, well-separated hues; the long tail gets muted ones.
 pub(crate) fn ext_color(ext: &str, rank: usize, style: TileStyle) -> Color32 {
     if style == TileStyle::Modern {
@@ -4048,5 +4054,24 @@ mod refresh_rule_tests {
         assert!(job_rules(false, Some(&old), &new).scan_key() == new.scan_key(), "Scan and Rescan take up the change");
         assert!(job_rules(true, None, &new).scan_key() == new.scan_key(), "no recorded rules: the current ones, as F5 does");
         assert!(job_rules(true, Some(&old), &new).scan_key() == old.scan_key());
+    }
+}
+
+#[cfg(test)]
+mod tint_tests {
+    use super::*;
+
+    /// A file named in capitals is tinted like the File types list's lower-case entry, as on the
+    /// map, wherever an icon is tinted (preview folder tree, preview header, folder overview).
+    #[test]
+    fn upper_case_extensions_get_their_types_colour() {
+        let exts = ["jpg", "txt"];
+        let colors: HashMap<String, Color32> =
+            exts.iter().enumerate().map(|(i, e)| (e.to_string(), ext_color(e, i, TileStyle::Modern))).collect();
+        assert_eq!(tint_of(&colors, "JPG"), colors["jpg"]);
+        assert_eq!(tint_of(&colors, "Txt"), colors["txt"]);
+        assert_eq!(tint_of(&colors, "jpg"), colors["jpg"]);
+        assert_eq!(tint_of(&colors, "png"), Color32::GRAY);
+        assert_eq!(tint_of(&colors, ""), Color32::GRAY);
     }
 }

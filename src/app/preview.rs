@@ -2093,7 +2093,7 @@ impl App {
             return;
         }
         let ctx = ui.ctx().clone();
-        let tint = self.colors.get(e.ext()).copied().unwrap_or(Color32::GRAY);
+        let tint = tint_of(&self.colors, e.ext());
         if self.files.look.view_of.as_deref() != Some(path) {
             // Stepped here with Previous or Next: keep the zoom, pan and 3D angle, to compare
             // like with like. Picked any other way: start afresh.

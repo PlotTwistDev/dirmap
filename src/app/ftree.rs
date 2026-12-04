@@ -627,7 +627,7 @@ impl App {
         }
         let x0 = r.left() + row.depth as f32 * INDENT;
         let ir = Rect::from_center_size(pos2(x0 + 22.0, r.center().y), vec2(14.0, 14.0));
-        let tint = self.colors.get(e.ext()).copied().unwrap_or(Color32::GRAY);
+        let tint = tint_of(&self.colors, e.ext());
         self.icons.paint_on(&p, ir, false, e.ext(), tint);
         let mut right = r.right() - 4.0;
         let text = fmt_size(e.shown_size(), prefs.units);
