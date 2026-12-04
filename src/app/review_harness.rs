@@ -1441,6 +1441,17 @@ fn review_t3_nav() {
     d.step();
     d.step();
     let scaled = (d.app.map.camera.world(), d.app.map.camera.viewport());
+    // While the old layout is scaled (before it is laid out again), s3.txt is already kept.
+    let ts = d.tile(tgt);
+    let fs = ts.map(|r| d.frac(r));
+    check!(
+        "MV-100",
+        "while still scaled (old layout), selected s3.txt already on screen near where it was",
+        scaled.0 == w0
+            && ts.is_some_and(|r| inside(d.map_bounds(), r))
+            && fs.is_some_and(|f| (f[0] - f0[0]).abs() < 0.12 && (f[1] - f0[1]).abs() < 0.12),
+        format!("{f0:?} -> {fs:?} (world {:?})", scaled.0)
+    );
     d.settle(Duration::from_millis(600));
     d.idle();
     let relaid = (d.app.map.camera.world(), d.app.map.camera.viewport());
