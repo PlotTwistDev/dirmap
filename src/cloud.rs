@@ -394,17 +394,39 @@ fn mounts() -> Vec<Root> {
     out
 }
 
+/// Every mounted file system. getfsstat into a buffer of our own, not getmntinfo: that one
+/// reuses a buffer shared by the whole process, and two threads reading the table at once
+/// crash. MNT_NOWAIT uses cached figures, so an unresponsive server can't stall this.
+#[cfg(target_os = "macos")]
+fn mount_table() -> Vec<libc::statfs> {
+    let mut table: Vec<libc::statfs> = Vec::new();
+    // SAFETY: a null buffer asks only for the number of mounts.
+    let mut room = unsafe { libc::getfsstat(std::ptr::null_mut(), 0, libc::MNT_NOWAIT) }.max(0) as usize + 8;
+    for _ in 0..4 {
+        table = Vec::with_capacity(room);
+        let bytes = (room * std::mem::size_of::<libc::statfs>()).min(libc::c_int::MAX as usize) as libc::c_int;
+        // SAFETY: the buffer has room for `bytes` bytes; getfsstat writes at most that many
+        // whole entries and returns how many it wrote.
+        let n = unsafe { libc::getfsstat(table.as_mut_ptr(), bytes, libc::MNT_NOWAIT) };
+        if n < 0 {
+            return Vec::new();
+        }
+        // SAFETY: the first n entries were just written.
+        unsafe { table.set_len((n as usize).min(room)) };
+        if (n as usize) < room {
+            break; // a full buffer may have left mounts out: try again with more room
+        }
+        room *= 2;
+    }
+    table
+}
+
 #[cfg(target_os = "macos")]
 fn mounts() -> Vec<Root> {
     use std::ffi::CStr;
     let mut out = Vec::new();
-    let mut buf: *mut libc::statfs = std::ptr::null_mut();
-    // SAFETY: getmntinfo fills `buf` with an array it owns of the returned length; MNT_NOWAIT
-    // uses cached figures, so an unresponsive server can't stall this.
-    let n = unsafe { libc::getmntinfo(&mut buf, libc::MNT_NOWAIT) };
-    for i in 0..n.max(0) as usize {
-        // SAFETY: i < n, and the strings are NUL-terminated fixed arrays.
-        let s = unsafe { &*buf.add(i) };
+    for s in &mount_table() {
+        // SAFETY: the strings are NUL-terminated fixed arrays.
         let cs = |a: &[libc::c_char]| unsafe { CStr::from_ptr(a.as_ptr()) }.to_string_lossy().into_owned();
         let (fs, from, on) = (cs(&s.f_fstypename), cs(&s.f_mntfromname), cs(&s.f_mntonname));
         let t = fs.to_lowercase();
@@ -577,6 +599,27 @@ fn platform_roots() -> Vec<Root> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Several threads reading the mount table at once (detection at start while the first
+    /// scan looks for cloud folders, or again after a drive mounts) each get the whole table.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mount_table_read_from_many_threads_at_once() {
+        let threads: Vec<_> = (0..8)
+            .map(|_| {
+                std::thread::spawn(|| {
+                    for _ in 0..3000 {
+                        let _ = mounts();
+                    }
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        let on = |s: &libc::statfs| unsafe { std::ffi::CStr::from_ptr(s.f_mntonname.as_ptr()) }.to_string_lossy().into_owned();
+        assert!(mount_table().iter().any(|s| on(s) == "/"), "the startup disk is in the table");
+    }
 
     #[test]
     fn names_providers_from_folder_and_root_names() {
