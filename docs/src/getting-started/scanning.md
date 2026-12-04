@@ -41,6 +41,12 @@ in), only those items are read again and the map, the folder list and the totals
 themselves, a second or so later. Nothing is opened, so cloud files stay in the cloud, and the
 scan's own rules (skipped folders, hidden files, file filters) still apply.
 
+- On macOS and Windows the watch starts before the scan reads anything, so changes made while it
+  runs are caught up as soon as the result is on screen. If the watch can't start, the status bar
+  says **Changes may be missing** with a **Rescan** button. If changes come too fast to keep track
+  of one by one, the whole scanned folder is read again in the background.
+- On Linux the watch starts when the result is on screen; changes made during the scan show
+  after a **Rescan** (or **F5** on the folder).
 - Downloads still being written (Chrome's `.crdownload`, Firefox's `.part`, Safari's `.download`)
   are left out, and appear under their real name once they finish.
 - While duplicate results are showing, changes wait until you clear them, so the results stay valid.

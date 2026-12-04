@@ -104,6 +104,9 @@ struct Job {
     merge: bool,
     /// The settings the scan's rules come from, recorded with its result (see [`job_rules`]).
     with: Settings,
+    /// The watch begun before the walk, to keep the result up to date once it's on screen
+    /// (F-059). Dropping the job stops it.
+    watch: Option<livescan::LiveScan>,
 }
 
 /// Which files the maps show; everything else is blanked out. Doesn't need a rescan.
@@ -626,7 +629,15 @@ impl App {
         let merge = merge && self.tree.is_some() && path.starts_with(&self.scanned_path);
         let with = job_rules(merge, self.scanned_with.as_ref(), &self.settings);
         let (p, l, opts, root) = (progress.clone(), live.clone(), self.options_for(&with), path.clone());
+        // A new analysis: watch for changes before walking, so none made during the walk are missed.
+        let (watch, ready) = match (!merge && self.watchable(&path)).then(|| livescan::LiveScan::begin(path.clone(), opts.clone())).flatten() {
+            Some((w, r)) => (Some(w), Some(r)),
+            None => (None, None),
+        };
         std::thread::spawn(move || {
+            if let Some(r) = ready {
+                r.wait(&p.cancel);
+            }
             let tree = if crate::fsys::remote::is_remote(&root) { scan::scan_remote(&root, &p) } else { scan::scan(&root, &opts, &p, &l) };
             // Summarise here too, so the window doesn't stall when a big scan lands.
             let exts = scan::ext_stats(&tree);
@@ -635,7 +646,7 @@ impl App {
         self.live_open.clear();
         self.live_order.clear();
         self.live_open.insert(Arc::as_ptr(&live) as usize);
-        self.job = Some(Job { root: path, progress, live, rx, started: Instant::now(), expected: None, merge, metric: self.metric, with });
+        self.job = Some(Job { root: path, progress, live, rx, started: Instant::now(), expected: None, merge, metric: self.metric, with, watch });
     }
 
     /// `with`: the settings it was scanned with, not the ones now (they may have changed since).
@@ -3204,6 +3215,11 @@ impl eframe::App for App {
                         self.merge_scan(job.root, tree, unreadable);
                     } else {
                         self.finish_scan(job.root, tree, exts, job.started.elapsed().as_secs_f32(), job.metric, job.with, unreadable);
+                        // The watch that ran through the walk carries on with the result.
+                        if let Some(mut w) = job.watch {
+                            w.arm(self.scanned_at, &ctx);
+                            self.live = Some(w);
+                        }
                     }
                 } else {
                     std::thread::spawn(move || drop(tree));
@@ -3373,6 +3389,13 @@ impl eframe::App for App {
                     if stale {
                         ui.separator();
                         ui.colored_label(ui.visuals().warn_fg_color, "Scan settings changed.");
+                        rescan = ui.small_button("Rescan").clicked();
+                    }
+                    // The watch didn't start (in time): changes since the scan began may be missing.
+                    if !stale && self.live_incomplete() {
+                        ui.separator();
+                        ui.colored_label(ui.visuals().warn_fg_color, "Changes may be missing.")
+                            .on_hover_text("Filescape couldn't watch this folder for changes while scanning it, so changes made since may not be shown.");
                         rescan = ui.small_button("Rescan").clicked();
                     }
                 } else {
