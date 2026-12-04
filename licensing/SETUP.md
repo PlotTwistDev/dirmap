@@ -326,9 +326,10 @@ https://admin.filescape.app/downloads (owners only) pauses every download, for e
 broken build is replaced. Within a minute every dl.filescape.app link (website, the app's update
 notice, account.filescape.app) shows a "Downloads are paused" page with the message you typed,
 instead of the file, and the website hides its download buttons and shows the message. Nothing
-is redeployed; press **Turn downloads back on** to undo it. Paused requests aren't counted. A
-browser marked as internal (step 6 above) can still download while paused, to check a fixed
-build. Check it from a browser that isn't marked:
+is redeployed; press **Turn downloads back on** to undo it. Paused requests aren't counted. It
+applies to every browser, including ones marked as internal (step 6 above); to check a fixed
+build while paused, use its versioned address, e.g. `https://downloads.filescape.app/0.4.0/macos`.
+The website only hides its buttons once the site from this change is deployed (step 8). Check it:
 ```
 curl -s https://dl.filescape.app/status          # {"downloads":"on"} or {"downloads":"paused",...}
 curl -sI https://dl.filescape.app/macos | head -1 # HTTP/2 503 while paused
