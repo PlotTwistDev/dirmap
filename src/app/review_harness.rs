@@ -1095,7 +1095,10 @@ fn review_t3_nav() {
         d.app.selected.as_deref() == Some(&d.abs(mp4)[..]),
         format!("{:?}", d.app.selected.as_deref().map(|p| d.names(p)))
     );
-    let jpg_at = d.tile("b.jpg").unwrap().center();
+    // Where the click during the animation goes: the map's right edge, which in sub/deep's layout
+    // is the strip of small s*.txt files (d.mp4 fills most of the rest), so a click that wasn't
+    // ignored would select something other than d.mp4.
+    let jpg_at = d.map_bounds().right_center() - Vec2::new(8.0, 0.0);
     // egui counts a click within 0.6 s of the one before last as a triple click.
     d.settle(Duration::from_millis(700));
     d.double_click_at(r.center());
