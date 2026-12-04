@@ -261,13 +261,21 @@ fn reread_all(root: &Path, todo: HashMap<PathBuf, Seen>, opts: &Options) -> Batc
         if partial_download(rel) {
             continue;
         }
+        let root_again = rel.as_os_str().is_empty();
+        // An item the scan's rules now leave out (hidden, too small or too old, in a skipped
+        // folder, no longer a file or folder) comes out of the tree, as a fresh scan would
+        // leave it out; taking out what isn't in the tree does nothing.
         let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        if !rel.as_os_str().is_empty() && opts.skip_hidden && scan::is_hidden(&name, &md) {
+        if !root_again && opts.skip_hidden && scan::is_hidden(&name, &md) {
+            out.push((p, None));
             continue;
         }
         if md.is_dir() {
-            let root_again = rel.as_os_str().is_empty();
-            if !(seen.rescan || (seen.arrived && !root_again)) || (!root_again && !admit_folder(root, &p, &md, opts)) {
+            if !(seen.rescan || (seen.arrived && !root_again)) {
+                continue;
+            }
+            if !root_again && !admit_folder(root, &p, &md, opts) {
+                out.push((p, None));
                 continue;
             }
             scanning.push(p.clone());
@@ -276,10 +284,13 @@ fn reread_all(root: &Path, todo: HashMap<PathBuf, Seen>, opts: &Options) -> Batc
         } else if md.is_file() {
             let modified = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
             if opts.file_excluded(&name, md.len(), modified) {
+                out.push((p, None));
                 continue;
             }
             let n = super::menus::reread(&p, opts);
             out.push((p, n));
+        } else if !root_again {
+            out.push((p, None)); // now a symlink, socket or device, which the scan skips
         }
     }
     out
@@ -350,6 +361,65 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A fresh scratch folder for one test (its real path, so notices and the tree agree).
+    fn scratch(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("filescape-livescan-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.canonicalize().unwrap()
+    }
+
+    fn scan_of(dir: &Path, opts: &Options) -> Node {
+        scan::scan(dir, opts, &Progress::default(), &scan::new_live(dir))
+    }
+
+    /// Read `changed` again as the watch would and put the batch into `tree`, as the app does.
+    fn apply(tree: &mut Node, root: &Path, changed: &[PathBuf], opts: &Options) {
+        let todo = changed.iter().map(|p| (p.clone(), Seen::default())).collect();
+        let batch: Batch = reread_all(root, todo, opts).into_iter().filter(|(d, n)| !super::super::menus::unchanged(tree, root, d, n.as_ref())).collect();
+        super::super::menus::put_updates(tree, root, batch);
+    }
+
+    fn totals(n: &Node) -> (u64, u64, u64) {
+        (n.files, n.logical, n.alloc)
+    }
+
+    /// A file that stops passing the scan's rules (here: now under the smallest size counted)
+    /// leaves the tree, and comes back once it passes again: the tree matches a fresh scan.
+    #[test]
+    fn items_the_rules_now_leave_out_come_out() {
+        let dir = scratch("rules");
+        std::fs::create_dir(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("sub").join("f.bin"), vec![1u8; 8192]).unwrap();
+        std::fs::write(dir.join("keep.bin"), vec![1u8; 8192]).unwrap();
+        let opts = Options { min_file_size: 4096, ..Options::default() };
+        let mut tree = scan_of(&dir, &opts);
+        assert_eq!(tree.files, 2);
+
+        let f = dir.join("sub").join("f.bin");
+        std::fs::write(&f, vec![1u8; 1024]).unwrap();
+        apply(&mut tree, &dir, std::slice::from_ref(&f), &opts);
+        assert_eq!(totals(&tree), totals(&scan_of(&dir, &opts)));
+        assert_eq!(tree.files, 1);
+
+        std::fs::write(&f, vec![1u8; 8192]).unwrap();
+        apply(&mut tree, &dir, std::slice::from_ref(&f), &opts);
+        assert_eq!(totals(&tree), totals(&scan_of(&dir, &opts)));
+        assert_eq!(tree.files, 2);
+
+        // A file replaced by a symlink: the scan skips links.
+        #[cfg(unix)]
+        {
+            let k = dir.join("keep.bin");
+            std::fs::remove_file(&k).unwrap();
+            std::os::unix::fs::symlink(dir.join("sub"), &k).unwrap();
+            apply(&mut tree, &dir, std::slice::from_ref(&k), &opts);
+            assert_eq!(totals(&tree), totals(&scan_of(&dir, &opts)));
+            assert_eq!(tree.files, 1);
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn partial_downloads_are_left_out() {

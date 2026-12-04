@@ -1304,25 +1304,7 @@ impl App {
         if updates.is_empty() {
             return;
         }
-        self.rework_tree(false, |tree| {
-            for (disk, new) in updates {
-                let Ok(rel) = disk.strip_prefix(&root) else { continue };
-                let names: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
-                match new {
-                    _ if !names.is_empty() => {
-                        replace_at(tree, &names, new);
-                    }
-                    Some(mut n) => {
-                        n.name = tree.name.clone();
-                        *tree = n;
-                    }
-                    None => {
-                        tree.children.clear();
-                        resum(tree);
-                    }
-                }
-            }
-        });
+        self.rework_tree(false, |tree| put_updates(tree, &root, updates));
     }
 
     /// Change the tree with `f`, keeping the user's place: zoom, selection and open folders are
@@ -1481,6 +1463,27 @@ pub(super) fn reread(path: &Path, opts: &Options) -> Option<Node> {
     }
 }
 
+/// Put fresh copies of changed items into `tree` (scanned from `root`), or take them out.
+pub(super) fn put_updates(tree: &mut Node, root: &Path, updates: Vec<(PathBuf, Option<Node>)>) {
+    for (disk, new) in updates {
+        let Ok(rel) = disk.strip_prefix(root) else { continue };
+        let names: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+        match new {
+            _ if !names.is_empty() => {
+                replace_at(tree, &names, new);
+            }
+            Some(mut n) => {
+                n.name = tree.name.clone();
+                *tree = n;
+            }
+            None => {
+                tree.children.clear();
+                resum(tree);
+            }
+        }
+    }
+}
+
 /// Replace, add or remove (`new` = None) the item at `names` below `n`, then fix up the totals
 /// and order of every folder on the way.
 fn replace_at(n: &mut Node, names: &[String], new: Option<Node>) {
@@ -1510,7 +1513,7 @@ fn replace_at(n: &mut Node, names: &[String], new: Option<Node>) {
 /// Is the item at `disk` in `tree` (scanned from `root`) already as `new` has it? Compared by
 /// its totals, date and flags; a folder's date moves when anything in it is added, removed or
 /// renamed.
-fn unchanged(tree: &Node, root: &Path, disk: &Path, new: Option<&Node>) -> bool {
+pub(super) fn unchanged(tree: &Node, root: &Path, disk: &Path, new: Option<&Node>) -> bool {
     let Ok(rel) = disk.strip_prefix(root) else { return true };
     let mut n = tree;
     for c in rel.components() {
