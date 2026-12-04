@@ -11,9 +11,9 @@
 //! folder. Run the compiled test binary only inside the review sandbox, with a scratch HOME.
 
 use super::App;
-use super::{group, sizes_text, ColorMode};
-use eframe::egui::{self, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Vec2};
+use super::{ColorMode, group, sizes_text};
 use eframe::App as _;
+use eframe::egui::{self, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Vec2};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -47,6 +47,54 @@ struct Driver {
     pending: Vec<Event>,
     log: Vec<serde_json::Value>,
     screen: Vec2,
+    /// Text painted last frame (what the painter was asked to draw, visible part only).
+    painted: Vec<Paint>,
+    /// Filled rectangles painted last frame.
+    fills: Vec<(Rect, egui::Color32)>,
+    /// Text the app put on the clipboard (egui's CopyText output command).
+    copied: Vec<String>,
+}
+
+/// One piece of painted text: its words, on-screen rectangle (clipped) and colour.
+#[derive(Clone, Debug)]
+struct Paint {
+    text: String,
+    rect: Rect,
+    color: egui::Color32,
+}
+
+fn collect_shapes(
+    shape: &egui::epaint::Shape,
+    clip: Rect,
+    texts: &mut Vec<Paint>,
+    fills: &mut Vec<(Rect, egui::Color32)>,
+) {
+    use egui::epaint::Shape;
+    match shape {
+        Shape::Vec(v) => v.iter().for_each(|s| collect_shapes(s, clip, texts, fills)),
+        Shape::Text(t) => {
+            let r = t.galley.rect.translate(t.pos.to_vec2());
+            let vis = r.intersect(clip);
+            if vis.width() > 0.5 && vis.height() > 0.5 && !t.galley.text().is_empty() {
+                let color = t
+                    .override_text_color
+                    .or_else(|| t.galley.job.sections.first().map(|s| s.format.color))
+                    .unwrap_or(t.fallback_color);
+                texts.push(Paint {
+                    text: t.galley.text().to_owned(),
+                    rect: vis,
+                    color,
+                });
+            }
+        }
+        Shape::Rect(r) => {
+            let vis = r.rect.intersect(clip);
+            if vis.width() > 0.0 && vis.height() > 0.0 && r.fill.a() > 0 {
+                fills.push((r.rect, r.fill));
+            }
+        }
+        _ => {}
+    }
 }
 
 const SCREEN: Vec2 = Vec2::new(1280.0, 820.0);
@@ -67,6 +115,9 @@ impl Driver {
             pending: Vec::new(),
             log: Vec::new(),
             screen: SCREEN,
+            painted: Vec::new(),
+            fills: Vec::new(),
+            copied: Vec::new(),
         }
     }
 
@@ -88,6 +139,16 @@ impl Driver {
         let (app, frame) = (&mut self.app, &mut self.frame);
         let mut out = self.ctx.run_ui(input, |ui| app.ui(ui, frame));
         out.textures_delta.clear(); // no painter: textures are not uploaded anywhere
+        self.painted.clear();
+        self.fills.clear();
+        for c in &out.shapes {
+            collect_shapes(&c.shape, c.clip_rect, &mut self.painted, &mut self.fills);
+        }
+        for cmd in &out.platform_output.commands {
+            if let egui::OutputCommand::CopyText(t) = cmd {
+                self.copied.push(t.clone());
+            }
+        }
         if let Some(update) = out.platform_output.accesskit_update {
             self.nodes = update
                 .nodes
@@ -596,8 +657,14 @@ fn review_t3_summary() {
     ok &= check(
         "DU-003",
         "switch keeps the selected item and zoomed folder (by name), no rescan",
-        sel_n == sel0_n && zoom_n == zoom0_n && sel_n.as_deref() == Some("sub/deep/d.mp4") && d.app.job.is_none(),
-        format!("{sel_n:?}/{zoom_n:?} (indices {:?}/{:?}) vs {sel0_n:?}/{zoom0_n:?} (indices {sel0:?}/{zoom0:?})", d.app.selected, d.app.zoom),
+        sel_n == sel0_n
+            && zoom_n == zoom0_n
+            && sel_n.as_deref() == Some("sub/deep/d.mp4")
+            && d.app.job.is_none(),
+        format!(
+            "{sel_n:?}/{zoom_n:?} (indices {:?}/{:?}) vs {sel0_n:?}/{zoom0_n:?} (indices {sel0:?}/{zoom0:?})",
+            d.app.selected, d.app.zoom
+        ),
     );
     ok &= check(
         "DU-004",
@@ -948,7 +1015,10 @@ impl Driver {
     /// A middle-button drag (pans without starting drag and drop) of `steps` moves by `by`, about
     /// 16 ms apart. Returns how many of the moves happened while a folder animation was running.
     fn middle_drag(&mut self, from: Pos2, by: Vec2, steps: usize) -> usize {
-        self.note("middle drag", &format!("{steps}x{by:?}@{:.0},{:.0}", from.x, from.y));
+        self.note(
+            "middle drag",
+            &format!("{steps}x{by:?}@{:.0},{:.0}", from.x, from.y),
+        );
         self.pending.push(Event::PointerMoved(from));
         self.step();
         self.pending.push(Event::PointerButton {
@@ -1566,7 +1636,7 @@ fn review_t3_nav() {
         "MV-101",
         "while resizing the old layout is scaled; once settled it is laid out for the new size",
         scaled.0 == w0
-            && (scaled.1 .0 - b2.width() as f64).abs() < 0.5
+            && (scaled.1.0 - b2.width() as f64).abs() < 0.5
             && (relaid.0.w() - b2.width() as f64).abs() < 0.5
             && (relaid.0.h() - b2.height() as f64).abs() < 0.5,
         format!(
@@ -1808,6 +1878,1283 @@ fn review_t3_nav() {
     let _ = (start, deep_place, back_place);
 
     let result = serde_json::json!({"ok": ok, "checks": checks, "log": d.log});
+    std::fs::write(
+        out.join("result.json"),
+        serde_json::to_string_pretty(&result).unwrap(),
+    )
+    .unwrap();
+    assert!(
+        ok,
+        "{}",
+        serde_json::to_string_pretty(&result["checks"]).unwrap()
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// T-0003 H-013 scenarios types-filters and tree-list, on the real `App::ui`, against numbers the
+// runner worked out independently from lstat/du (`DIRMAP_REVIEW_EXPECT`). Painted text and
+// filled rectangles are read from egui's shape output (what the app asked to be drawn), not pixels.
+
+impl Driver {
+    fn global_bg(&self) -> egui::Color32 {
+        self.ctx.global_style().visuals.extreme_bg_color
+    }
+
+    /// Painted text exactly `text` inside `area`.
+    fn painted_in(&self, area: Rect, text: &str) -> Vec<Paint> {
+        self.painted
+            .iter()
+            .filter(|p| p.text == text && area.intersects(p.rect))
+            .cloned()
+            .collect()
+    }
+
+    /// Painted texts in `area` on the same line as `y` (centre within 4 px), left to right.
+    fn line_at(&self, area: Rect, y: f32) -> Vec<Paint> {
+        let mut v: Vec<Paint> = self
+            .painted
+            .iter()
+            .filter(|p| area.intersects(p.rect) && (p.rect.center().y - y).abs() < 4.0)
+            .cloned()
+            .collect();
+        v.sort_by(|a, b| a.rect.left().total_cmp(&b.rect.left()));
+        v
+    }
+
+    /// The first widget with this text (and role), if any.
+    fn find_opt(&self, role: Option<&str>, label: &str) -> Option<Node> {
+        self.nodes
+            .iter()
+            .find(|n| n.text() == label && role.is_none_or(|r| n.role == r) && n.rect.is_some())
+            .cloned()
+    }
+
+    fn right_click_at(&mut self, pos: Pos2) {
+        self.pending.push(Event::PointerMoved(pos));
+        self.step();
+        for pressed in [true, false] {
+            self.pending.push(Event::PointerButton {
+                pos,
+                button: PointerButton::Secondary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+            self.step();
+        }
+        self.step();
+        self.step();
+    }
+
+    fn cmd_click_at(&mut self, pos: Pos2) {
+        let m = Modifiers::COMMAND;
+        self.pending.push(Event::ModifiersChanged(m));
+        self.step();
+        self.click_at(pos, m);
+        self.pending.push(Event::ModifiersChanged(Modifiers::NONE));
+        self.step();
+    }
+
+    /// The tree path of a "/"-separated name path in the scanned tree.
+    fn path_of(&self, names: &str) -> Vec<u32> {
+        let tree = self.app.tree.clone().unwrap();
+        let mut n: &crate::scan::Node = &tree;
+        let mut p = Vec::new();
+        for name in names.split('/').filter(|s| !s.is_empty()) {
+            let i = n
+                .children
+                .iter()
+                .position(|c| &*c.name == name)
+                .unwrap_or_else(|| panic!("{names}: no {name}"));
+            p.push(i as u32);
+            n = &n.children[i];
+        }
+        p
+    }
+
+    fn names_of(&self, p: &[u32]) -> String {
+        let tree = self.app.shown_tree().unwrap();
+        let mut n: &crate::scan::Node = &tree;
+        let mut v = Vec::new();
+        for &i in p {
+            n = &n.children[i as usize];
+            v.push(n.name.to_string());
+        }
+        v.join("/")
+    }
+
+    fn picked(&self) -> Vec<String> {
+        ["mp4", "jpg", "txt", "png", "dat", "iso", ""]
+            .into_iter()
+            .chain(self.app.exts.iter().map(|e| e.ext.as_str()))
+            .filter(|e| self.app.highlight_ext.is_picked(e))
+            .map(str::to_owned)
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
+}
+
+fn pct1(part: u64, whole: u64) -> String {
+    format!("{:.1}", part as f64 * 100.0 / whole.max(1) as f64)
+}
+
+#[test]
+#[ignore = "drives the real app; needs DIRMAP_REVIEW_HARNESS=<scratch folder> and the review sandbox"]
+fn review_t3_types_tree() {
+    let Ok(root) = std::env::var("DIRMAP_REVIEW_HARNESS") else {
+        return;
+    };
+    let root = PathBuf::from(root);
+    assert!(
+        root.to_string_lossy()
+            .contains("/collab-scratch/filescape/"),
+        "refusing to run outside the scratch sandbox"
+    );
+    let want: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(std::env::var("DIRMAP_REVIEW_EXPECT").unwrap()).unwrap(),
+    )
+    .unwrap();
+    let tree_dir = root.join("t3");
+    let out = root.join("harness-out");
+    std::fs::create_dir_all(&out).unwrap();
+    let human = crate::scan::human;
+    let checks = std::cell::RefCell::new(Vec::<serde_json::Value>::new());
+    let check = |id: &str, what: &str, ok: bool, seen: String| {
+        checks
+            .borrow_mut()
+            .push(serde_json::json!({"row": id, "check": what, "ok": ok, "seen": seen}));
+        ok
+    };
+
+    let mut d = Driver::new(tree_dir.clone());
+    d.wait_for("backup notice", Duration::from_secs(20), |d| {
+        d.has_label("OK")
+    });
+    d.settle(Duration::from_millis(500));
+    d.click(Some("Button"), "OK");
+    d.wait_for("analysis finished", Duration::from_secs(90), |d| {
+        d.analysis_done() && d.app.summary().is_some()
+    });
+    d.settle(Duration::from_millis(800));
+    d.dump(&out, "01-analysis");
+    let standing = format!(
+        "{:?}",
+        d.app.licence.allows(crate::licence::Feature::Filters)
+    );
+    check(
+        "-",
+        "licence allows Filters (fresh scratch HOME)",
+        true,
+        standing,
+    );
+
+    let total = want["alloc"].as_u64().unwrap();
+    let exts: Vec<(String, u64, u64)> = want["exts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                e[0].as_str().unwrap().to_owned(),
+                e[1].as_u64().unwrap(),
+                e[2].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    let tree = d.app.tree.clone().unwrap();
+    check(
+        "DU-071",
+        "scan alloc = du",
+        tree.alloc == total,
+        format!("{} vs {total}", tree.alloc),
+    );
+
+    // ---- File types list (side panel, default tab) ----
+    let side = Rect::from_min_max(Pos2::new(918.0, 100.0), Pos2::new(1240.0, 800.0));
+    let hdr: Vec<String> = ["Type", "Size", "%", "Files"]
+        .iter()
+        .filter(|h| !d.painted_in(side, h).is_empty())
+        .map(|s| s.to_string())
+        .collect();
+    check(
+        "DU-071",
+        "headers Type, Size, %, Files painted",
+        hdr.len() == 4,
+        format!("{hdr:?}"),
+    );
+    let app_exts: Vec<(String, u64, u64)> = d
+        .app
+        .exts
+        .iter()
+        .map(|e| (e.ext.clone(), e.bytes, e.files))
+        .collect();
+    check(
+        "DU-071",
+        "list = per-extension du bytes and file counts, largest first",
+        app_exts == exts,
+        format!("{app_exts:?} vs {exts:?}"),
+    );
+    // Each visible row: ".ext" (or "(none)"), size, % of whole scan, files, on one line, in order.
+    let mut rows_ok = true;
+    let mut rows_seen = Vec::new();
+    let mut last_y = 0.0;
+    let mut visible = 0;
+    for (ext, bytes, files) in &exts {
+        let name = if ext.is_empty() {
+            "(none)".to_string()
+        } else {
+            format!(".{ext}")
+        };
+        let Some(p) = d.painted_in(side, &name).into_iter().next() else {
+            break;
+        };
+        visible += 1;
+        let line: Vec<String> = d
+            .line_at(side, p.rect.center().y)
+            .into_iter()
+            .map(|p| p.text)
+            .collect();
+        let wanted = vec![
+            name.clone(),
+            human(*bytes),
+            pct1(*bytes, total),
+            group(*files),
+        ];
+        rows_ok &= line == wanted && p.rect.center().y > last_y;
+        last_y = p.rect.center().y;
+        rows_seen.push(serde_json::json!({"want": wanted, "line": line}));
+    }
+    check(
+        "DU-071",
+        "painted rows: name, size, %, files, largest first",
+        rows_ok && visible >= 10,
+        serde_json::to_string(&rows_seen).unwrap(),
+    );
+    check(
+        "DU-019",
+        "File types % = bytes / whole-scan du (1 dp)",
+        rows_ok && visible >= 10,
+        format!("{visible} rows checked, denominator {total}"),
+    );
+    // Swatch colour = the type's map colour.
+    let jpg_row = d.painted_in(side, ".jpg")[0].rect;
+    let sw = d.fills.iter().find(|(r, _)| {
+        r.width() < 6.0
+            && r.height() > 10.0
+            && (r.center().y - jpg_row.center().y).abs() < 4.0
+            && r.left() < jpg_row.left()
+    });
+    check(
+        "DU-071",
+        "swatch colour = map colour of .jpg",
+        sw.map(|s| s.1) == Some(d.app.colors["jpg"]),
+        format!("{sw:?} vs {:?}", d.app.colors["jpg"]),
+    );
+
+    // DU-072: click a row highlights; Cmd-click adds; Clear highlight.
+    let row_pos = |d: &Driver, name: &str| d.painted_in(side, name)[0].rect.center();
+    let p = row_pos(&d, ".jpg");
+    d.click_at(p, Modifiers::NONE);
+    d.settle(Duration::from_millis(300));
+    check(
+        "DU-072",
+        "click .jpg row highlights jpg",
+        d.picked() == ["jpg"],
+        format!("{:?}", d.picked()),
+    );
+    let p = row_pos(&d, ".png");
+    d.cmd_click_at(p);
+    d.settle(Duration::from_millis(300));
+    check(
+        "DU-072",
+        "Cmd-click .png adds it",
+        d.picked() == ["jpg", "png"],
+        format!("{:?}", d.picked()),
+    );
+    d.dump(&out, "02-types-highlight");
+    let has_clear = d.find_opt(Some("Button"), "Clear highlight").is_some();
+    check(
+        "DU-072",
+        "Clear highlight button shown while something is highlighted",
+        has_clear,
+        String::new(),
+    );
+    if has_clear {
+        d.click(Some("Button"), "Clear highlight");
+        d.settle(Duration::from_millis(300));
+    }
+    check(
+        "DU-072",
+        "Clear highlight clears",
+        d.picked().is_empty() && d.find_opt(Some("Button"), "Clear highlight").is_none(),
+        format!("{:?}", d.picked()),
+    );
+
+    // DU-073..076: right-click menu on .png.
+    let p = row_pos(&d, ".png");
+    d.right_click_at(p);
+    d.settle(Duration::from_millis(300));
+    d.dump(&out, "03-ext-menu");
+    let items = [
+        "Find All .png files",
+        "Highlight in Map",
+        "Copy Extension",
+        "Add to Exclusion Filter",
+    ];
+    let found: Vec<&str> = items
+        .iter()
+        .copied()
+        .filter(|i| d.any_containing(i))
+        .collect();
+    check(
+        "DU-073",
+        "menu has Find All .png files, Highlight in Map, Copy Extension, Add to Exclusion Filter",
+        found.len() == 4,
+        format!("{found:?}"),
+    );
+    if let Some(n) = d
+        .nodes
+        .iter()
+        .find(|n| n.text().contains("Find All .png files") && n.rect.is_some())
+        .cloned()
+    {
+        d.click_at(n.rect.unwrap().center(), Modifiers::NONE);
+        d.settle(Duration::from_millis(500));
+    }
+    d.dump(&out, "04-find-png");
+    let find_png: Vec<(String, u64)> = want["find_png"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| (e[0].as_str().unwrap().to_owned(), e[1].as_u64().unwrap()))
+        .collect();
+    let win = d.app.review_type_files().map(|(e, t, f)| {
+        (
+            e,
+            t,
+            f.iter()
+                .map(|(p, s)| (d.names_of(p), *s))
+                .collect::<Vec<_>>(),
+        )
+    });
+    let png_total: u64 = find_png.iter().map(|f| f.1).sum();
+    check(
+        "DU-073",
+        "Find window: every .png (any case) with du size, largest first, and total",
+        win.as_ref()
+            .is_some_and(|(e, t, f)| e == "png" && *t == png_total && *f == find_png),
+        format!("{win:?} vs {find_png:?}"),
+    );
+    let head = format!(
+        "{} files · {}. Click one to select it.",
+        find_png.len(),
+        human(png_total)
+    );
+    check(
+        "DU-073",
+        "Find window titled .png files with count and total",
+        d.any_containing(".png files") && d.has_label(&head),
+        head.clone(),
+    );
+    // Clicking a file in the window selects it (and the tree reveals it later: MV-127 below).
+    let first = find_png[0].0.rsplit('/').next().unwrap().to_owned();
+    let wrow = d
+        .painted
+        .iter()
+        .find(|p| p.text == find_png[0].0)
+        .map(|p| p.rect.center());
+    if let Some(pos) = wrow {
+        d.click_at(pos, Modifiers::NONE);
+        d.settle(Duration::from_millis(300));
+    }
+    let sel = d.app.selected.clone().map(|p| d.names_of(&p));
+    check(
+        "DU-073",
+        "click a file in the Find window selects it",
+        sel.as_deref() == Some(find_png[0].0.as_str()),
+        format!("{sel:?} ({first})"),
+    );
+    d.app.review_close_type_files();
+    // Back to a closed tree with nothing selected for the Tree checks below.
+    d.app.expanded.retain(|p| p.is_empty());
+    d.app.rows = None;
+    d.app.selected = None;
+    d.settle(Duration::from_millis(200));
+
+    // Highlight in Map / Clear Highlight from the menu (DU-074).
+    let p = row_pos(&d, ".png");
+    d.right_click_at(p);
+    d.settle(Duration::from_millis(200));
+    if let Some(n) = d
+        .nodes
+        .iter()
+        .find(|n| n.text().contains("Highlight in Map") && n.rect.is_some())
+        .cloned()
+    {
+        d.click_at(n.rect.unwrap().center(), Modifiers::NONE);
+        d.settle(Duration::from_millis(300));
+    }
+    check(
+        "DU-074",
+        "menu Highlight in Map highlights png",
+        d.picked() == ["png"],
+        format!("{:?}", d.picked()),
+    );
+    let p = row_pos(&d, ".png");
+    d.right_click_at(p);
+    d.settle(Duration::from_millis(200));
+    let clear_item = d
+        .nodes
+        .iter()
+        .find(|n| n.text().contains("Clear Highlight") && n.rect.is_some())
+        .cloned();
+    check(
+        "DU-074",
+        "menu says Clear Highlight on a highlighted type",
+        clear_item.is_some(),
+        String::new(),
+    );
+    if let Some(n) = clear_item {
+        d.click_at(n.rect.unwrap().center(), Modifiers::NONE);
+        d.settle(Duration::from_millis(300));
+    }
+    check(
+        "DU-074",
+        "menu Clear Highlight clears",
+        d.picked().is_empty(),
+        format!("{:?}", d.picked()),
+    );
+
+    // Copy Extension (DU-075).
+    d.copied.clear();
+    let p = row_pos(&d, ".png");
+    d.right_click_at(p);
+    d.settle(Duration::from_millis(200));
+    if let Some(n) = d
+        .nodes
+        .iter()
+        .find(|n| n.text().contains("Copy Extension") && n.rect.is_some())
+        .cloned()
+    {
+        d.click_at(n.rect.unwrap().center(), Modifiers::NONE);
+        d.settle(Duration::from_millis(300));
+    }
+    check(
+        "DU-075",
+        "Copy Extension puts .png on the clipboard",
+        d.copied == [".png"],
+        format!("{:?}", d.copied),
+    );
+
+    // Add to Exclusion Filter (DU-076).
+    let before = d.app.settings.exclude_files.clone();
+    let p = row_pos(&d, ".png");
+    d.right_click_at(p);
+    d.settle(Duration::from_millis(200));
+    if let Some(n) = d
+        .nodes
+        .iter()
+        .find(|n| n.text().contains("Add to Exclusion Filter") && n.rect.is_some())
+        .cloned()
+    {
+        d.click_at(n.rect.unwrap().center(), Modifiers::NONE);
+        d.settle(Duration::from_millis(300));
+    }
+    let after = d.app.settings.exclude_files.clone();
+    check(
+        "DU-076",
+        "Add to Exclusion Filter adds *.png to the file exclusions, with a notice, no rescan",
+        after.lines().any(|l| l.trim() == "*.png")
+            && !before.lines().any(|l| l.trim() == "*.png")
+            && d.any_containing("Added *.png to the exclusion filter")
+            && d.app.job.is_none(),
+        format!("{before:?} -> {after:?}"),
+    );
+    d.app.settings.exclude_files = before; // keep the later rescan identical
+    // No-extension row: Copy and Exclude are disabled.
+    if let Some(p) = d
+        .painted_in(side, "(none)")
+        .first()
+        .map(|p| p.rect.center())
+    {
+        d.right_click_at(p);
+        d.settle(Duration::from_millis(200));
+        let dis = |l: &str| d.nodes.iter().any(|n| n.text().contains(l) && n.disabled);
+        check(
+            "DU-075",
+            "(none) row: Copy Extension and Add to Exclusion Filter disabled",
+            dis("Copy Extension")
+                && dis("Add to Exclusion Filter")
+                && d.any_containing("Find All files without an extension"),
+            String::new(),
+        );
+        d.key(Key::Escape, Modifiers::NONE);
+        d.settle(Duration::from_millis(200));
+    }
+
+    // ---- Legend under the map (MV-025/026/027) ----
+    let leg = |d: &Driver, ext: &str| -> Option<Node> {
+        let b = exts.iter().find(|e| e.0 == ext).unwrap().1;
+        d.find_opt(Some("Button"), &format!("{ext} {}", human(b)))
+    };
+    let top = exts[0].0.clone();
+    let second = exts[1].0.clone();
+    if let Some(n) = leg(&d, &second) {
+        d.pending
+            .push(Event::PointerMoved(n.rect.unwrap().center()));
+        d.step();
+        d.step();
+        let hov = d.app.highlight_ext.shows(&second)
+            && !d.app.highlight_ext.shows(&top)
+            && d.app.highlight_ext.active()
+            && !d.app.highlight_ext.any_picked();
+        d.dump(&out, "05-legend-hover");
+        check(
+            "MV-025",
+            "pointing at a legend type makes it the one shown (others dimmed), nothing picked",
+            hov,
+            format!("hover {second}"),
+        );
+        d.pending.push(Event::PointerMoved(Pos2::new(600.0, 10.0)));
+        d.settle(Duration::from_millis(200));
+        check(
+            "MV-025",
+            "moving away ends it",
+            !d.app.highlight_ext.active(),
+            String::new(),
+        );
+    } else {
+        check("MV-025", "legend entry found", false, format!("{second}"));
+    }
+    if let (Some(a), Some(b)) = (leg(&d, &top), leg(&d, &second)) {
+        d.click_at(a.rect.unwrap().center(), Modifiers::NONE);
+        d.settle(Duration::from_millis(200));
+        let one = d.picked() == [top.clone()];
+        d.cmd_click_at(b.rect.unwrap().center());
+        d.settle(Duration::from_millis(200));
+        let mut both = vec![top.clone(), second.clone()];
+        both.sort();
+        let two = d.picked() == both;
+        check(
+            "MV-026",
+            "click highlights one type; Cmd-click adds another",
+            one && two,
+            format!("{:?}", d.picked()),
+        );
+        let clear = d.find_opt(Some("Button"), "Clear");
+        check(
+            "MV-026",
+            "Clear shown while picked",
+            clear.is_some(),
+            String::new(),
+        );
+        if let Some(c) = clear {
+            d.click_at(c.rect.unwrap().center(), Modifiers::NONE);
+            d.settle(Duration::from_millis(200));
+        }
+        check(
+            "MV-026",
+            "Clear unpicks",
+            d.picked().is_empty(),
+            format!("{:?}", d.picked()),
+        );
+        // Plain click on the only picked type unpicks it.
+        let a = leg(&d, &top).unwrap();
+        d.click_at(a.rect.unwrap().center(), Modifiers::NONE);
+        d.settle(Duration::from_millis(200));
+        let a = leg(&d, &top).unwrap();
+        d.click_at(a.rect.unwrap().center(), Modifiers::NONE);
+        d.settle(Duration::from_millis(200));
+        check(
+            "MV-026",
+            "clicking the only picked type again unpicks it",
+            d.picked().is_empty(),
+            format!("{:?}", d.picked()),
+        );
+    }
+    // "All N types" grid, sorts, Fewer (MV-027).
+    let all = format!("All {} types", exts.len());
+    let opened = d.find_opt(Some("Button"), &all);
+    check(
+        "MV-027",
+        &format!("{all:?} pill shown"),
+        opened.is_some(),
+        format!("{:?}", d.starting("All ")),
+    );
+    if let Some(n) = opened {
+        d.click_at(n.rect.unwrap().center(), Modifiers::NONE);
+        d.settle(Duration::from_millis(400));
+        d.dump(&out, "06-legend-all");
+        let label = format!("{} types · sort by", exts.len());
+        check(
+            "MV-027",
+            "grid open: Fewer and sort switch",
+            d.find_opt(Some("Button"), "Fewer").is_some() && d.has_label(&label),
+            String::new(),
+        );
+        // The grid's entries, in reading order (row by row, left to right), by name.
+        let grid_order = |d: &Driver| -> Vec<String> {
+            let mut v: Vec<(f32, f32, String)> = d
+                .nodes
+                .iter()
+                .filter(|n| n.role == "Button" && n.rect.is_some())
+                .filter_map(|n| {
+                    exts.iter()
+                        .find(|(e, b, _)| {
+                            n.text()
+                                == format!(
+                                    "{} {}",
+                                    if e.is_empty() { "(none)" } else { e },
+                                    human(*b)
+                                )
+                        })
+                        .map(|(e, _, _)| (n.rect.unwrap().top(), n.rect.unwrap().left(), e.clone()))
+                })
+                .collect();
+            v.sort_by(|a, b| (a.0.round(), a.1).partial_cmp(&(b.0.round(), b.1)).unwrap());
+            v.into_iter().map(|x| x.2).collect()
+        };
+        let by_size: Vec<String> = exts.iter().map(|e| e.0.clone()).collect();
+        let g = grid_order(&d);
+        // The grid scrolls (140 px): what's visible must be a prefix of the expected order.
+        check(
+            "MV-027",
+            "grid by Size = largest first",
+            !g.is_empty() && by_size.starts_with(&g),
+            format!("{g:?}"),
+        );
+        let mut by_name: Vec<String> = by_size.clone();
+        by_name.sort_by(|a, b| (a.is_empty(), a).cmp(&(b.is_empty(), b)));
+        let mut by_count: Vec<(String, u64, u64)> = exts.clone();
+        by_count.sort_by(|a, b| b.2.cmp(&a.2).then(b.1.cmp(&a.1)));
+        let by_count: Vec<String> = by_count.into_iter().map(|e| e.0).collect();
+        for (seg, wanted, what) in [
+            ("Name", &by_name, "A-Z, no-extension last"),
+            ("Count", &by_count, "most files first"),
+        ] {
+            let s = d.find_opt(None, seg);
+            if let Some(s) = s {
+                d.click_at(s.rect.unwrap().center(), Modifiers::NONE);
+                d.settle(Duration::from_millis(300));
+            }
+            let g = grid_order(&d);
+            check(
+                "MV-027",
+                &format!("grid by {seg}: {what}"),
+                !g.is_empty() && wanted.starts_with(&g),
+                format!("{g:?} want {wanted:?}"),
+            );
+        }
+        if let Some(s) = d.find_opt(None, "Size") {
+            let _ = s;
+        }
+        if let Some(f) = d.find_opt(Some("Button"), "Fewer") {
+            d.click_at(f.rect.unwrap().center(), Modifiers::NONE);
+            d.settle(Duration::from_millis(300));
+        }
+        check(
+            "MV-027",
+            "Fewer closes the grid",
+            d.find_opt(Some("Button"), &all).is_some()
+                && d.find_opt(Some("Button"), "Fewer").is_none(),
+            String::new(),
+        );
+    }
+
+    // ---- Tree layout (GS-088, MV-120..128, DU-018) ----
+    d.click(Some("Button"), "🌲 Tree");
+    d.settle(Duration::from_millis(500));
+    d.dump(&out, "07-tree");
+    let treemap_top = d.find(Some("RadioButton"), "Treemap").rect.unwrap().top();
+    let tree_btn = d.find(Some("Button"), "🌲 Tree").rect.unwrap();
+    let area = Rect::from_min_max(
+        Pos2::new(0.0, tree_btn.bottom() + 2.0),
+        Pos2::new(916.0, treemap_top - 4.0),
+    );
+    check(
+        "GS-088",
+        "Tree layout chosen",
+        d.app.browser.layout() == super::browser::Layout::Tree,
+        String::new(),
+    );
+    let heads: Vec<String> = d
+        .painted
+        .iter()
+        .filter(|p| {
+            area.intersects(p.rect)
+                && ["Name", "On disk ⏷", "% of parent", "Files", "Last change"]
+                    .contains(&p.text.as_str())
+        })
+        .map(|p| p.text.clone())
+        .collect();
+    check(
+        "MV-121",
+        "columns Name, On disk (sorted ⏷), % of parent, Files, Last change",
+        heads.len() == 5,
+        format!("{heads:?}"),
+    );
+    check(
+        "DU-010",
+        "Size heading reads On disk under the On disk measure",
+        heads.iter().any(|h| h.starts_with("On disk")),
+        format!("{heads:?}"),
+    );
+    // Rows by y: names of the root's children as painted.
+    let kids: Vec<serde_json::Value> = want["root_children"].as_array().unwrap().clone();
+    let painted_order = |d: &Driver, names: &[String]| -> Vec<String> {
+        let mut v: Vec<(f32, String)> = d
+            .painted
+            .iter()
+            .filter(|p| area.intersects(p.rect) && names.contains(&p.text))
+            .map(|p| (p.rect.center().y, p.text.clone()))
+            .collect();
+        v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        v.dedup_by(|a, b| a.1 == b.1);
+        v.into_iter().map(|x| x.1).collect()
+    };
+    let kid_names: Vec<String> = kids
+        .iter()
+        .map(|k| k["name"].as_str().unwrap().to_owned())
+        .collect();
+    let by_size_names = {
+        let mut k = kids.clone();
+        k.sort_by(|a, b| b["alloc"].as_u64().cmp(&a["alloc"].as_u64()));
+        k.iter()
+            .map(|k| k["name"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let po = painted_order(&d, &kid_names);
+    check(
+        "GS-088",
+        "whole scan as a tree: root open, children largest first",
+        po == by_size_names,
+        format!("{po:?} vs {by_size_names:?}"),
+    );
+    // Root row 100.0%, each child's % of parent, files and last change on its line (DU-018/MV-121/DU-023).
+    let root_name = tree_dir.file_name().unwrap().to_string_lossy().to_string();
+    let rline: Vec<String> = d
+        .painted_in(area, &root_name)
+        .first()
+        .map(|p| {
+            d.line_at(area, p.rect.center().y)
+                .into_iter()
+                .map(|p| p.text)
+                .collect()
+        })
+        .unwrap_or_default();
+    check(
+        "DU-018",
+        "root row is 100.0% of parent",
+        rline.contains(&"100.0%".to_string()) && rline.contains(&human(total)),
+        format!("{rline:?}"),
+    );
+    let mut lines_ok = true;
+    let mut lines = Vec::new();
+    for k in &kids {
+        let name = k["name"].as_str().unwrap();
+        let alloc = k["alloc"].as_u64().unwrap();
+        let Some(p) = d.painted_in(area, name).into_iter().next() else {
+            continue;
+        };
+        let line: Vec<String> = d
+            .line_at(area, p.rect.center().y)
+            .into_iter()
+            .map(|p| p.text)
+            .collect();
+        let mut wanted = vec![
+            name.to_owned(),
+            human(alloc),
+            format!("{}%", pct1(alloc, total)),
+        ];
+        if k["is_dir"].as_bool().unwrap() {
+            wanted.push(group(k["files"].as_u64().unwrap()));
+        }
+        wanted.push(k["mtime"].as_str().unwrap().to_owned());
+        lines_ok &= line == wanted;
+        lines.push(serde_json::json!({"want": wanted, "line": line}));
+    }
+    check(
+        "DU-018",
+        "children: size, % of the root (1 dp), folder file counts, newest change",
+        lines_ok && lines.len() >= 6,
+        serde_json::to_string(&lines).unwrap(),
+    );
+    check(
+        "MV-121",
+        "every column filled per row",
+        lines_ok && lines.len() >= 6,
+        format!("{} rows", lines.len()),
+    );
+    // MV-123: bar fill: folders blue, files their type colour, width = share of the 56 px bar.
+    // The bar's grey background is 56 x 10 in the % column; the fill starts at its left edge.
+    let bar_of = |d: &Driver, name: &str| -> Option<(Rect, egui::Color32)> {
+        let y = d.painted_in(area, name).first()?.rect.center().y;
+        let bg = d.global_bg();
+        let back = d
+            .fills
+            .iter()
+            .find(|(r, c)| {
+                area.contains(r.center())
+                    && (r.center().y - y).abs() < 4.0
+                    && (r.width() - 56.0).abs() < 0.1
+                    && (r.height() - 10.0).abs() < 0.1
+                    && *c == bg
+            })?
+            .0;
+        d.fills
+            .iter()
+            .filter(|(r, c)| {
+                (r.left() - back.left()).abs() < 0.1
+                    && (r.center().y - back.center().y).abs() < 0.1
+                    && *c != bg
+            })
+            .cloned()
+            .next()
+    };
+    let mut bars = Vec::new();
+    let mut bars_ok = true;
+    for k in &kids {
+        let name = k["name"].as_str().unwrap();
+        let alloc = k["alloc"].as_u64().unwrap();
+        let want_c = if k["is_dir"].as_bool().unwrap() {
+            egui::Color32::from_rgb(90, 140, 220)
+        } else {
+            d.app.colors[&crate::scan::ext_of(name).to_lowercase()]
+        };
+        let want_w = 56.0 * alloc as f32 / total as f32;
+        let b = bar_of(&d, name);
+        let ok = if want_w < 0.5 {
+            true
+        } else {
+            b.is_some_and(|(r, c)| c == want_c && (r.width() - want_w).abs() < 0.6)
+        };
+        bars_ok &= ok;
+        bars.push(format!("{name}: {b:?} want {want_c:?} w {want_w:.2}"));
+    }
+    check(
+        "MV-123",
+        "% bar: folders blue, files their type colour, width proportional",
+        bars_ok,
+        format!("{bars:#?}"),
+    );
+
+    // MV-125: sort by heading.
+    let click_head = |d: &mut Driver, starts: &str| {
+        let p = d
+            .painted
+            .iter()
+            .find(|p| area.intersects(p.rect) && p.text.starts_with(starts))
+            .map(|p| p.rect.center());
+        if let Some(p) = p {
+            d.click_at(p, Modifiers::NONE);
+            d.settle(Duration::from_millis(300));
+        }
+        p.is_some()
+    };
+    let head_text = |d: &Driver, starts: &str| {
+        d.painted
+            .iter()
+            .find(|p| area.intersects(p.rect) && p.text.starts_with(starts))
+            .map(|p| p.text.clone())
+            .unwrap_or_default()
+    };
+    let mut az = kid_names.clone();
+    az.sort_by_key(|s| s.to_lowercase());
+    click_head(&mut d, "Name");
+    let o1 = painted_order(&d, &kid_names);
+    let h1 = head_text(&d, "Name");
+    click_head(&mut d, "Name");
+    let o2 = painted_order(&d, &kid_names);
+    let h2 = head_text(&d, "Name");
+    let mut za = az.clone();
+    za.reverse();
+    check(
+        "MV-125",
+        "Name sorts A-Z (⏶), again Z-A (⏷)",
+        o1 == az && h1 == "Name ⏶" && o2 == za && h2 == "Name ⏷",
+        format!("{o1:?} {h1:?} / {o2:?} {h2:?}"),
+    );
+    click_head(&mut d, "Files");
+    let o3 = painted_order(&d, &kid_names);
+    let files_of = |n: &str| {
+        kids.iter().find(|k| k["name"] == n).unwrap()["files"]
+            .as_u64()
+            .unwrap()
+    };
+    let desc = o3.windows(2).all(|w| files_of(&w[0]) >= files_of(&w[1]));
+    check(
+        "MV-125",
+        "Files sorts most first (⏷)",
+        desc && o3.len() == kid_names.len() && head_text(&d, "Files") == "Files ⏷",
+        format!("{o3:?} {:?}", head_text(&d, "Files")),
+    );
+    click_head(&mut d, "% of parent");
+    let o4 = painted_order(&d, &kid_names);
+    check(
+        "MV-125",
+        "% of parent sorts by size, biggest first; arrow on the size column only",
+        o4 == by_size_names
+            && head_text(&d, "% of parent") == "% of parent"
+            && head_text(&d, "On disk") == "On disk ⏷",
+        format!(
+            "{o4:?} {:?} {:?}",
+            head_text(&d, "% of parent"),
+            head_text(&d, "On disk")
+        ),
+    );
+
+    // MV-126: click selects, arrow toggles, double-click toggles, right-click menu.
+    let name_pos = |d: &Driver, n: &str| d.painted_in(area, n).first().map(|p| p.rect);
+    let sub = d.path_of("sub");
+    if let Some(r) = name_pos(&d, "sub") {
+        d.click_at(r.center(), Modifiers::NONE);
+        d.settle(Duration::from_millis(300));
+        check(
+            "MV-126",
+            "click a row selects it (not opened)",
+            d.app.selected.as_deref() == Some(&sub[..]) && !d.app.expanded.contains(&sub[..]),
+            format!("{:?}", d.app.selected),
+        );
+        // Arrow: 35 px left of the name's start, +6 (paint_line).
+        let arrow = Pos2::new(r.left() - 35.0 + 6.0, r.center().y);
+        d.click_at(arrow, Modifiers::NONE);
+        d.settle(Duration::from_millis(300));
+        let opened = d.app.expanded.contains(&sub[..]);
+        let sub_kids: Vec<String> = want["sub_children"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s.as_str().unwrap().to_owned())
+            .collect();
+        let shown_kids = painted_order(&d, &sub_kids);
+        check(
+            "MV-126",
+            "clicking the arrow opens the folder, its items listed",
+            opened && shown_kids.len() == sub_kids.len(),
+            format!("{shown_kids:?}"),
+        );
+        // Past egui's double-click window since the arrow click, so the two don't pair up.
+        d.settle(Duration::from_millis(800));
+        if let Some(r2) = name_pos(&d, "sub") {
+            d.double_click_at(r2.center());
+            d.settle(Duration::from_millis(300));
+        }
+        let closed = !d.app.expanded.contains(&sub[..]) && painted_order(&d, &sub_kids).is_empty();
+        if let Some(r2) = name_pos(&d, "sub") {
+            d.settle(Duration::from_millis(800));
+            d.double_click_at(r2.center());
+            d.settle(Duration::from_millis(300));
+        }
+        let reopened = d.app.expanded.contains(&sub[..])
+            && painted_order(&d, &sub_kids).len() == sub_kids.len();
+        check(
+            "MV-126",
+            "double-click closes it, double-click again opens it",
+            closed && reopened,
+            format!("closed {closed} reopened {reopened}"),
+        );
+    }
+    if let Some(r) = name_pos(&d, "a.txt") {
+        d.right_click_at(r.center());
+        d.settle(Duration::from_millis(300));
+        d.dump(&out, "08-tree-menu");
+        let a = d.path_of("a.txt");
+        check(
+            "MV-126",
+            "right-click selects and opens the item menu",
+            d.app.selected.as_deref() == Some(&a[..]) && d.any_containing("Open…"),
+            String::new(),
+        );
+        d.key(Key::Escape, Modifiers::NONE);
+        d.settle(Duration::from_millis(200));
+    }
+
+    // MV-127: a selection made elsewhere (the Find window) opens the tree to it and scrolls there.
+    let target = want["reveal"].as_str().unwrap().to_owned();
+    let tp = d.path_of(&target);
+    let leaf = target.rsplit('/').next().unwrap().to_owned();
+    check(
+        "MV-127",
+        "target row not painted before",
+        d.painted_in(area, &leaf).is_empty(),
+        String::new(),
+    );
+    d.app.ext_action(super::menus::ExtAction::Find, "zz".into());
+    d.settle(Duration::from_millis(400));
+    let wr = d
+        .painted
+        .iter()
+        .find(|p| p.text == target)
+        .map(|p| p.rect.center());
+    if let Some(pos) = wr {
+        d.click_at(pos, Modifiers::NONE);
+        d.settle(Duration::from_millis(500));
+    }
+    d.app.review_close_type_files();
+    d.settle(Duration::from_millis(400));
+    d.dump(&out, "09-reveal");
+    let open_anc = (0..tp.len()).all(|k| d.app.expanded.contains(&tp[..k]));
+    let vis = d.painted_in(area, &leaf);
+    check(
+        "MV-127",
+        "selection from the Find window: tree opens every folder above it and scrolls it into view",
+        d.app.selected.as_deref() == Some(&tp[..]) && open_anc && !vis.is_empty(),
+        format!(
+            "found in window {}; sel {:?}; painted {:?}",
+            wr.is_some(),
+            d.app.selected.as_ref().map(|p| d.names_of(p)),
+            vis.iter().map(|p| p.rect).collect::<Vec<_>>()
+        ),
+    );
+    // MV-128: only the rows on screen are drawn.
+    let many = d.path_of("many");
+    let n_many = want["many_files"].as_u64().unwrap() as usize;
+    let rows_total = d.app.rows.as_ref().map(|r| r.len()).unwrap_or(0);
+    let drawn = d
+        .painted
+        .iter()
+        .filter(|p| area.intersects(p.rect) && p.text.starts_with('f') && p.text.ends_with(".dat"))
+        .count();
+    check(
+        "MV-128",
+        "an open folder of N files: rows hold all, only a screenful painted",
+        d.app.expanded.contains(&many[..])
+            && rows_total > n_many
+            && drawn > 0
+            && drawn * 5 < n_many,
+        format!("rows {rows_total}, painted {drawn}, files {n_many}"),
+    );
+
+    // MV-124: Settings > Folder list hides columns (the draft previews live).
+    d.app.dialog.open(&d.app.settings.clone());
+    d.app.dialog.draft.col_percent = false;
+    d.app.dialog.draft.col_files = false;
+    d.app.dialog.draft.col_modified = false;
+    d.settle(Duration::from_millis(300));
+    // Only the tree's header line (the dialog draws its own "Files" etc. elsewhere).
+    let hy = d
+        .painted
+        .iter()
+        .find(|p| area.intersects(p.rect) && p.text.starts_with("Name"))
+        .map(|p| p.rect.center().y)
+        .unwrap_or(-100.0);
+    let heads2: Vec<String> = d.line_at(area, hy).into_iter().map(|p| p.text).collect();
+    let heads2: Vec<String> = heads2
+        .into_iter()
+        .filter(|t| {
+            ["% of parent", "Files", "Last change"]
+                .iter()
+                .any(|h| t == h || t.starts_with(&format!("{h} ")))
+        })
+        .collect();
+    check(
+        "MV-124",
+        "with % of parent, Files and Last change off, the tree shows Name and size only (settings state set directly; toggles not clicked)",
+        heads2.is_empty() && !head_text(&d, "Name").is_empty(),
+        format!("{heads2:?}"),
+    );
+    d.app.dialog.open = false;
+    d.settle(Duration::from_millis(300));
+
+    // ---- Filters: Highlight dims, Only matches lists matches (MV-129, DU-077, DU-020) ----
+    d.app.review_close_type_files();
+    d.app.expanded.retain(|p| p.is_empty());
+    d.app.rows = None;
+    d.app.selected = None;
+    d.app.zoom = Vec::new();
+    d.click(Some("Button"), "Filters");
+    d.settle(Duration::from_millis(400));
+    d.dump(&out, "10-filters");
+    let img = d
+        .find_opt(Some("CheckBox"), "Images")
+        .or_else(|| d.find_opt(None, "Images"));
+    check(
+        "DU-080",
+        "Images category offered",
+        img.is_some(),
+        String::new(),
+    );
+    if let Some(n) = img {
+        d.click_at(n.rect.unwrap().center(), Modifiers::NONE);
+    }
+    d.wait_for("Images counted", Duration::from_secs(20), |d| {
+        d.any_containing(" files · ") && !d.any_containing("Counting")
+    });
+    d.settle(Duration::from_millis(500));
+    d.dump(&out, "11-images-highlight");
+    let img_bytes = want["image_alloc"].as_u64().unwrap();
+    let img_files = want["image_files"].as_u64().unwrap();
+    let cnt = format!(
+        "{} files · {} ({}%)",
+        group(img_files),
+        human(img_bytes),
+        pct1(img_bytes, total)
+    );
+    check(
+        "DU-020",
+        "filter count: matching files and their share of the scan",
+        d.has_label(&cnt),
+        format!(
+            "want {cnt:?}; seen {:?}",
+            d.nodes
+                .iter()
+                .filter(|n| n.text().contains(" files · "))
+                .map(|n| n.text().to_owned())
+                .collect::<Vec<_>>()
+        ),
+    );
+    // Highlight: a.txt painted dim, b.jpg not.
+    let col = |d: &Driver, n: &str| d.painted_in(area, n).first().map(|p| p.color);
+    let normal = d.ctx.global_style().visuals.text_color();
+    let (ca, cb) = (col(&d, "a.txt"), col(&d, "b.jpg"));
+    check(
+        "MV-129",
+        "Highlight mode: non-matching rows dimmed, matching not",
+        ca.is_some() && cb == Some(normal) && ca != cb,
+        format!("a.txt {ca:?} b.jpg {cb:?} normal {normal:?}"),
+    );
+    if let Some(n) = d.find_opt(None, "Only matches") {
+        d.click_at(n.rect.unwrap().center(), Modifiers::NONE);
+    }
+    d.wait_for("only matches built", Duration::from_secs(30), |d| {
+        d.app.shown.is_some() && !d.app.filtering_busy()
+    });
+    d.settle(Duration::from_millis(600));
+    d.dump(&out, "12-only-matches");
+    let po = painted_order(&d, &kid_names);
+    let want_kids: Vec<String> = want["image_root_children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s.as_str().unwrap().to_owned())
+        .collect();
+    check(
+        "MV-129",
+        "Only matches: tree lists only matching items (and folders holding them)",
+        po == want_kids,
+        format!("{po:?} vs {want_kids:?}"),
+    );
+    let img_exts: Vec<(String, u64, u64)> = want["image_exts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                e[0].as_str().unwrap().to_owned(),
+                e[1].as_u64().unwrap(),
+                e[2].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    let shown_exts: Vec<(String, u64, u64)> = d
+        .app
+        .shown
+        .as_ref()
+        .map(|s| {
+            s.exts
+                .iter()
+                .map(|e| (e.ext.clone(), e.bytes, e.files))
+                .collect()
+        })
+        .unwrap_or_default();
+    let says =
+        !d.painted_in(side, "Matching files only").is_empty() || d.has_label("Matching files only");
+    let mut prow = true;
+    let mut pseen = Vec::new();
+    for (e, b, f) in &img_exts {
+        let Some(p) = d.painted_in(side, &format!(".{e}")).into_iter().next() else {
+            prow = false;
+            continue;
+        };
+        let line: Vec<String> = d
+            .line_at(side, p.rect.center().y)
+            .into_iter()
+            .map(|p| p.text)
+            .collect();
+        let w = vec![format!(".{e}"), human(*b), pct1(*b, img_bytes), group(*f)];
+        prow &= line == w;
+        pseen.push(serde_json::json!({"want": w, "line": line}));
+    }
+    check(
+        "DU-077",
+        "File types list covers the matches and says so",
+        says && shown_exts == img_exts && prow && d.painted_in(side, ".txt").is_empty(),
+        format!("{shown_exts:?}; {}", serde_json::to_string(&pseen).unwrap()),
+    );
+    check(
+        "DU-019",
+        "with Only matches, % is the share of the matches",
+        prow,
+        String::new(),
+    );
+    // Back to everything.
+    if let Some(n) = d.find_opt(Some("Button"), "Clear all") {
+        d.click_at(n.rect.unwrap().center(), Modifiers::NONE);
+    }
+    d.settle(Duration::from_millis(800));
+    check(
+        "MV-129",
+        "Clear all shows everything again",
+        d.app.shown.is_none() && !d.app.filter.active(),
+        String::new(),
+    );
+
+    // ---- DU-078: long-tail colours from the name, the same in another scan ----
+    let style = d.app.view().tile_style;
+    let tail: Vec<(String, egui::Color32)> = d
+        .app
+        .exts
+        .iter()
+        .enumerate()
+        .skip(16)
+        .map(|(i, e)| (e.ext.clone(), d.app.colors[&e.ext]).clone())
+        .inspect(|_| ())
+        .collect::<Vec<_>>()
+        .into_iter()
+        .take(6)
+        .collect();
+    let _ = style;
+    // A new, bigger type moves every other type one place down; rescan.
+    std::fs::write(tree_dir.join("pushdown.newbig"), vec![7u8; 900_000]).unwrap();
+    let old = std::sync::Arc::as_ptr(d.app.tree.as_ref().unwrap()) as usize;
+    d.click(Some("Button"), "Scan this folder again");
+    d.wait_for("rescan finished", Duration::from_secs(90), move |d| {
+        d.analysis_done()
+            && d.app
+                .tree
+                .as_ref()
+                .is_some_and(|t| std::sync::Arc::as_ptr(t) as usize != old)
+            && !d.app.colors.is_empty()
+    });
+    d.settle(Duration::from_millis(500));
+    let ranks_moved = tail.iter().all(|(e, _)| {
+        let r = d.app.exts.iter().position(|x| &x.ext == e);
+        r.is_some_and(|r| r >= 17)
+    });
+    let same: Vec<String> = tail
+        .iter()
+        .filter(|(e, c)| d.app.colors.get(e) != Some(c))
+        .map(|(e, c)| format!("{e} {c:?} -> {:?}", d.app.colors.get(e)))
+        .collect();
+    check(
+        "DU-078",
+        "long-tail types keep their colour in another scan where their rank moved",
+        tail.len() >= 4 && ranks_moved && same.is_empty(),
+        format!("tail {tail:?}; changed {same:?}"),
+    );
+    let distinct: std::collections::BTreeSet<[u8; 4]> =
+        tail.iter().map(|(_, c)| c.to_array()).collect();
+    // Observation, not a documented claim: how many distinct colours the long-tail types got.
+    check(
+        "DU-078",
+        "observation (always ok): distinct long-tail colours among those types",
+        true,
+        format!("{} distinct of {}: {tail:?}", distinct.len(), tail.len()),
+    );
+
+    let all_checks = checks.borrow().clone();
+    let ok = all_checks.iter().all(|c| c["ok"].as_bool().unwrap());
+    let result = serde_json::json!({"ok": ok, "checks": all_checks, "log": d.log});
     std::fs::write(
         out.join("result.json"),
         serde_json::to_string_pretty(&result).unwrap(),

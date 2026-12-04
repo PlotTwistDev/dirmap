@@ -1938,3 +1938,16 @@ pub(super) mod unreadable_tests {
         assert!(!count_unreadable(&mut bad, &root, vec![(PathBuf::from("/elsewhere"), vec![PathBuf::from("/elsewhere")])]));
     }
 }
+
+#[cfg(test)]
+impl App {
+    /// Test-only (agent review driver): the "Find All .ext files" window's contents, if open.
+    pub(super) fn review_type_files(&self) -> Option<(String, u64, Vec<(Vec<u32>, u64)>)> {
+        self.ops.type_files.as_ref().map(|t| (t.ext.clone(), t.total, t.files.clone()))
+    }
+
+    /// Test-only: close that window.
+    pub(super) fn review_close_type_files(&mut self) {
+        self.ops.type_files = None;
+    }
+}
