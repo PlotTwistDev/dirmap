@@ -77,6 +77,10 @@ impl Driver {
         let input = RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.screen)),
             time: Some(self.t),
+            // egui's default is 2048; the app's CPU tile fallback allows up to 8192 (the GPU path
+            // is not used here), so report the 8192 a Mac GPU supports rather than trip the
+            // debug assertion in load_texture on a wide map.
+            max_texture_side: Some(8192),
             focused: true,
             events: std::mem::take(&mut self.pending),
             ..Default::default()
@@ -941,6 +945,41 @@ impl Driver {
         self.step();
     }
 
+    /// A middle-button drag (pans without starting drag and drop) of `steps` moves by `by`, about
+    /// 16 ms apart. Returns how many of the moves happened while a folder animation was running.
+    fn middle_drag(&mut self, from: Pos2, by: Vec2, steps: usize) -> usize {
+        self.note("middle drag", &format!("{steps}x{by:?}@{:.0},{:.0}", from.x, from.y));
+        self.pending.push(Event::PointerMoved(from));
+        self.step();
+        self.pending.push(Event::PointerButton {
+            pos: from,
+            button: PointerButton::Middle,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        });
+        self.step();
+        let mut during = 0;
+        for k in 1..=steps {
+            if self.app.map.in_transition() {
+                during += 1;
+            }
+            self.pending.push(Event::PointerMoved(from + by * k as f32));
+            self.step();
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        // Hold still before letting go, so the release has no fling.
+        std::thread::sleep(Duration::from_millis(150));
+        self.step();
+        self.pending.push(Event::PointerButton {
+            pos: from + by * steps as f32,
+            button: PointerButton::Middle,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        });
+        self.step();
+        during
+    }
+
     fn wheel(&mut self, pos: Pos2, lines: f32) {
         self.note("wheel", &format!("{lines}@{:.0},{:.0}", pos.x, pos.y));
         self.pending.push(Event::PointerMoved(pos));
@@ -1435,6 +1474,59 @@ fn review_t3_nav() {
         String::new()
     );
 
+    // ---- MV-107 dragging during a folder animation (T3-DRAG-DOC) ----
+    // From the whole scan, Back returns to p2 (sub, zoomed in) through a folder animation. A
+    // middle-button drag made and released during that animation does not pan, so the map settles
+    // exactly at p2; Help said dragging always responds. Two things drop it: MapView::pan returns
+    // while a transition runs, and the end of the transition applies the place's view anyway
+    // (mutant D1, without the first, still settles at p2). The same drag once the map is still
+    // pans (the control).
+    d.key(Key::Home, Modifiers::NONE);
+    d.idle();
+    d.key(Key::ArrowLeft, Modifiers::ALT);
+    let animating = d.app.map.in_transition();
+    let corner = d.map_bounds().left_top() + Vec2::new(12.0, 12.0);
+    let during = d.middle_drag(corner, Vec2::new(8.0, 4.0), 6);
+    let still_animating = d.app.map.in_transition();
+    d.idle();
+    let q = d.place();
+    let during_after = d.middle_drag(corner, Vec2::new(8.0, 4.0), 6);
+    d.idle();
+    let q2 = d.place();
+    check!(
+        "MV-107",
+        "a drag during the folder animation is ignored; the same drag after it pans",
+        animating && during == 6 && still_animating && q.same(&p2, 1e-9) && !q2.same(&q, tol),
+        format!(
+            "animating at press {animating}, {during}/6 moves during it, still at release {still_animating}; \
+             during-drag moved view {} ({:?} vs p2 {:?}); control drag ({during_after} moves animating) moved view {}",
+            !q.same(&p2, tol),
+            [q.view.x0, q.view.y0],
+            [p2.view.x0, p2.view.y0],
+            !q2.same(&q, tol)
+        )
+    );
+    // A drag that starts during the animation and carries on after it moves the map (Help:
+    // "hold the button and keep dragging"). Back from the whole scan returns to q2 by animation.
+    d.key(Key::Home, Modifiers::NONE);
+    d.idle();
+    d.key(Key::ArrowLeft, Modifiers::ALT);
+    let animating = d.app.map.in_transition();
+    let during = d.middle_drag(corner, Vec2::new(2.0, 1.0), 60);
+    d.idle();
+    let q3 = d.place();
+    check!(
+        "MV-107",
+        "a drag started during the folder animation pans once it has finished",
+        animating && during > 0 && during < 60 && q3.zoom == q2.zoom && !q3.same(&q2, tol),
+        format!(
+            "animating at press {animating}, {during}/60 moves during it; moved view {} ({:?} vs {:?})",
+            !q3.same(&q2, tol),
+            [q3.view.x0, q3.view.y0],
+            [q2.view.x0, q2.view.y0]
+        )
+    );
+
     // ---- MV-100 / MV-101 resize keeps the selected item ----
     // The Back/Forward clicks above selected other tiles; select s3.txt again (app state).
     d.note("state", "select s3.txt");
@@ -1541,6 +1633,43 @@ fn review_t3_nav() {
         "Back after a resize shows s3.txt framed again",
         t.is_some_and(|r| inside(d.map_bounds(), r)) && f.is_some_and(|f| f[2].max(f[3]) > 0.6),
         format!("zoom {} frac {f:?}", d.names(&d.app.zoom))
+    );
+    d.screen = SCREEN;
+    d.settle(Duration::from_millis(600));
+    d.idle();
+    // Forward after a resize likewise: frame s3.txt (a place noting it), Back to the whole scan,
+    // change the map's shape, then Forward. s3.txt stays selected throughout: clearing the
+    // selection closes the preview pane, which changes the map's shape and records another place.
+    // The map is fully zoomed out when Forward is pressed, so the selection can't be what frames it.
+    d.note("state", "select s3.txt");
+    d.app.select(d.abs(tgt));
+    d.key(Key::Home, Modifiers::NONE);
+    d.idle();
+    let hp = d.place();
+    d.click(Some("Button"), ZOOM_SEL);
+    d.idle();
+    d.key(Key::ArrowLeft, Modifiers::ALT);
+    d.idle();
+    let home_back = d.place().same(&hp, 0.002) && d.app.map.camera.is_full();
+    d.screen = Vec2::new(940.0, 600.0);
+    d.settle(Duration::from_millis(600));
+    d.idle();
+    let full_resized = d.app.map.camera.is_full();
+    d.key(Key::ArrowRight, Modifiers::ALT);
+    d.idle();
+    let t = d.tile(tgt);
+    let f = t.map(|r| d.frac(r));
+    check!(
+        "MV-106",
+        "Forward after a resize shows s3.txt framed again",
+        home_back
+            && full_resized
+            && t.is_some_and(|r| inside(d.map_bounds(), r))
+            && f.is_some_and(|f| f[2].max(f[3]) > 0.6),
+        format!(
+            "Back to the whole map {home_back}, still whole after resize {full_resized}; zoom {} frac {f:?}",
+            d.names(&d.app.zoom)
+        )
     );
     d.screen = SCREEN;
     d.settle(Duration::from_millis(600));
