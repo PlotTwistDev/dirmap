@@ -615,8 +615,8 @@ impl MapView {
         self.camera.fly_to(to, feel);
     }
 
-    /// Animate to frame an entry (path from the scan root), changing folder first if it isn't
-    /// inside the one on screen.
+    /// Animate to frame an entry (path from the scan root). If it isn't inside the folder on
+    /// screen, first change to the nearest folder holding both, not the entry's own folder.
     pub fn frame_path(&mut self, tree: &Node, abs: &[u32], feel: &Feel) {
         self.frame_padded(tree, abs, FRAME_PAD, feel);
     }

@@ -53,8 +53,10 @@ it.
 ## Zooming to the selection
 
 **Zoom to selection** (⌖) in the toolbar brings the selected file or folder into view, as large as
-fits. If it's in a different folder from the one on screen, Filescape moves there first. Use it after
-selecting something in the file manager, the Duplicates or Sequences tab, or a **Find all** list.
+fits. If it isn't inside the folder on the map, Filescape first moves out to a folder that holds
+both, then zooms in to the selection; the breadcrumbs show that folder, not the selection's own.
+Double-click the selection to open its own folder. Use it after selecting something in the file
+manager, the Duplicates or Sequences tab, or a **Find all** list.
 
 ## Returning to the parent folder
 

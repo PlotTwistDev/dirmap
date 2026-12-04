@@ -1277,6 +1277,15 @@ fn review_t3_nav() {
                 && (f[1] - 0.5).abs() < 0.05),
         format!("zoom {:?}; frac {f:?}", d.names(&d.app.zoom))
     );
+    // F-062 / T3-ZOOM-DOC: Help says it moves to a folder holding both Tool.app and s3.txt
+    // (here the scan root t3), not to s3.txt's own folder sub/deep. Pin that, so a change of
+    // behaviour shows up as a Help mismatch.
+    check!(
+        "MV-095",
+        "Zoom to selection from Tool.app opens the common folder t3, as Help says",
+        d.app.zoom.is_empty(),
+        d.names(&d.app.zoom)
+    );
     d.dump(&out, "n03-zoom-sel");
 
     // ---- MV-105 focus actions ----
