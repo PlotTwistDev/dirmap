@@ -5235,7 +5235,9 @@ fn review_t3_camera() {
     d.key(Key::Plus, Modifiers::NONE);
     d.idle();
     let zmax2 = d.zoom_now();
-    let max = crate::camera::MAX_ZOOM;
+    // Help (treemap-navigation.md:17): "about ten million times". Compared with the documented
+    // number, not camera::MAX_ZOOM, so a changed constant shows up (mutant K10).
+    let max = 1e7;
     check!(
         "MV-085",
         "80 notches in (more than ln(1e7)/NOTCH = 60): zoom stops at 1e7; more wheel and + stay there; anchored",
