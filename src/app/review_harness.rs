@@ -66,6 +66,8 @@ struct Driver {
     cursor: egui::CursorIcon,
     /// Filled circles painted last frame: centre, radius, fill.
     circles: Vec<(Pos2, f32, egui::Color32)>,
+    /// Stroked paths painted last frame: bounding box, point count, solid stroke colour.
+    paths: Vec<(Rect, usize, egui::Color32)>,
 }
 
 /// What `collect_shapes` gathers from one frame's shapes.
@@ -77,6 +79,7 @@ struct Shapes {
     strokes: Vec<(Rect, Rect, egui::Color32, f32)>,
     images: Vec<(Rect, Rect, egui::TextureId)>,
     circles: Vec<(Pos2, f32, egui::Color32)>,
+    paths: Vec<(Rect, usize, egui::Color32)>,
 }
 
 /// One piece of painted text: its words, on-screen rectangle (clipped) and colour.
@@ -117,6 +120,14 @@ fn collect_shapes(shape: &egui::epaint::Shape, clip: Rect, out: &mut Shapes) {
         }
         Shape::Circle(c) if c.fill.a() > 0 && clip.contains(c.center) => {
             out.circles.push((c.center, c.radius, c.fill));
+        }
+        Shape::Path(p) if p.points.len() >= 2 => {
+            if let egui::epaint::ColorMode::Solid(color) = p.stroke.color {
+                let r = Rect::from_points(&p.points);
+                if r.expand(0.5).intersects(clip) {
+                    out.paths.push((r, p.points.len(), color));
+                }
+            }
         }
         Shape::Rect(r) => {
             let vis = r.rect.intersect(clip);
@@ -163,6 +174,7 @@ impl Driver {
             textures: Default::default(),
             cursor: egui::CursorIcon::Default,
             circles: Vec::new(),
+            paths: Vec::new(),
         }
     }
 
@@ -206,6 +218,7 @@ impl Driver {
         self.strokes = shapes.strokes;
         self.images = shapes.images;
         self.circles = shapes.circles;
+        self.paths = shapes.paths;
         self.cursor = out.platform_output.cursor_icon;
         for cmd in &out.platform_output.commands {
             if let egui::OutputCommand::CopyText(t) = cmd {
@@ -5302,6 +5315,126 @@ fn review_t3_camera() {
         format!("OK applied {set2}/{set_half}/{reset}; {sens:?}")
     );
 
+    // ---- MV-086 the real Zoom sensitivity slider: pointer on its rail changes the draft, OK applies it ----
+    d.key(Key::Home, Modifiers::NONE);
+    d.idle();
+    d.click(Some("Button"), "⚙ Settings");
+    d.settle(Duration::from_millis(300));
+    let opened = d.app.dialog.open;
+    // The sidebar entry (the main window's view switch is a RadioButton with the same name).
+    let side: Vec<Node> = d
+        .nodes
+        .iter()
+        .filter(|n| n.text() == "Treemap" && n.role != "RadioButton" && n.rect.is_some())
+        .cloned()
+        .collect();
+    let side_ok = side.len() == 1;
+    if side_ok {
+        d.click_at(side[0].rect.unwrap().center(), Modifiers::NONE);
+    }
+    d.settle(Duration::from_millis(300));
+    // The slider is the first Slider below the "Zoom sensitivity" label; scroll the page until it
+    // is clear above the dialog's footer (OK, Cancel), which the page scrolls under.
+    let footer = d
+        .find_opt(Some("Button"), "OK")
+        .and_then(|b| b.rect)
+        .map(|r| r.top())
+        .unwrap_or(0.0);
+    let slider_of = |d: &Driver| -> Option<(Node, Node)> {
+        let lab = d
+            .nodes
+            .iter()
+            .find(|n| n.text() == "Zoom sensitivity" && n.rect.is_some())?;
+        let ly = lab.rect.unwrap().top();
+        let s = d
+            .nodes
+            .iter()
+            .filter(|n| n.role == "Slider" && n.rect.is_some_and(|r| r.top() > ly))
+            .min_by(|a, b| a.rect.unwrap().top().total_cmp(&b.rect.unwrap().top()))?;
+        Some((lab.clone(), s.clone()))
+    };
+    let mut scrolls = 0;
+    while let Some((lab, sl)) = slider_of(&d) {
+        let r = sl.rect.unwrap();
+        if (r.bottom() < footer - 40.0 && r.top() > 120.0) || scrolls >= 30 {
+            break;
+        }
+        let at = Pos2::new(lab.rect.unwrap().center().x, footer - 120.0);
+        d.wheel(at, if r.top() > 120.0 { -1.0 } else { 1.0 });
+        d.settle(Duration::from_millis(150));
+        scrolls += 1;
+    }
+    let found = slider_of(&d);
+    d.dump(&out, "c04a-slider-open");
+    let mut steps: Vec<(String, f32)> = Vec::new();
+    let mut applied = (false, 0.0f32, 0.0f64, 0.0f64);
+    if let Some((_, sl)) = &found {
+        let r = sl.rect.unwrap();
+        let y = r.center().y;
+        d.press(PointerButton::Primary, Pos2::new(r.right() - 1.0, y));
+        d.settle(Duration::from_millis(150));
+        steps.push(("right end".into(), d.app.dialog.draft.zoom_sensitivity));
+        d.press(PointerButton::Primary, Pos2::new(r.left() + 1.0, y));
+        d.settle(Duration::from_millis(150));
+        steps.push(("left end".into(), d.app.dialog.draft.zoom_sensitivity));
+        // Drag the handle from the left end to 60 % along the slider.
+        let to = Pos2::new(r.left() + 0.6 * r.width(), y);
+        d.drag_with(
+            PointerButton::Primary,
+            Pos2::new(r.left() + 1.0, y),
+            (to - Pos2::new(r.left() + 1.0, y)) / 8.0,
+            8,
+            true,
+        );
+        d.settle(Duration::from_millis(150));
+        steps.push(("drag to 60%".into(), d.app.dialog.draft.zoom_sensitivity));
+        let v = d.app.dialog.draft.zoom_sensitivity;
+        let okb = d.find_opt(Some("Button"), "OK");
+        if let Some(okb) = okb {
+            d.click_at(okb.rect.unwrap().center(), Modifiers::NONE);
+        }
+        d.settle(Duration::from_millis(400));
+        d.key(Key::Home, Modifiers::NONE);
+        d.idle();
+        d.wheel(p, 1.0);
+        d.idle();
+        applied = (
+            !d.app.dialog.open && d.app.settings.zoom_sensitivity == v,
+            v,
+            d.zoom_now(),
+            (v as f64 * n).exp(),
+        );
+    }
+    d.dump(&out, "c04-slider");
+    let mid = steps.get(2).map(|s| s.1).unwrap_or(0.0);
+    check!(
+        "MV-086",
+        "the Zoom sensitivity slider itself: a press at its right end sets the draft to 3.00, at its left end to 0.25, a drag to 60% sets an in-between value; OK applies it and one wheel notch zooms by exp(value x 0.27)",
+        opened
+            && side_ok
+            && found
+                .as_ref()
+                .is_some_and(|f| f.1.rect.unwrap().bottom() < footer)
+            && found.is_some()
+            && steps.len() == 3
+            && steps[0].1 == 3.0
+            && steps[1].1 == 0.25
+            && mid > 1.5
+            && mid < 2.2
+            && applied.0
+            && near(applied.2, applied.3, 1e-3),
+        format!(
+            "Settings button opened it {opened}; sidebar entry {side_ok}; footer top {footer}; slider {:?}; scrolls {scrolls}; draft {steps:?}; applied {} value {} zoom {:.6} want {:.6}",
+            found.as_ref().map(|f| f.1.rect),
+            applied.0,
+            applied.1,
+            applied.2,
+            applied.3
+        )
+    );
+    let reset1 = d.set_nav(true, 1.0);
+    d.note("settings", &format!("reset to 1.0: {reset1}"));
+
     // ---- MV-087 drag pans with a hand cursor and never selects ----
     d.key(Key::Home, Modifiers::NONE);
     d.idle();
@@ -5615,18 +5748,65 @@ fn review_t3_camera() {
             && (c.1 - 9.5).abs() < 0.01
             && c.2 == egui::Color32::from_black_alpha(150)
     });
-    let chip = d
+    let chip_text = d
         .painted
         .iter()
-        .any(|t| t.text == "Focus locked: s3.txt   ×");
+        .find(|t| t.text == "Focus locked: s3.txt   ×")
+        .cloned();
+    let chip = chip_text.is_some();
+    // The lock glyph (kit::icons Icon::Lock on a 16-unit grid): a rounded body outline from (3, 7)
+    // to (13, 14.5), a shackle arc of radius 3 round (8, 7) over the top, and a keyhole dot of
+    // radius 0.9 at (8, 10.8). `icon` is the rectangle it was asked to fill.
+    let glyph = |d: &Driver, icon: Rect, color: egui::Color32| -> [bool; 3] {
+        let u = icon.width().min(icon.height()) / 16.0;
+        let g = |x: f32, y: f32| Pos2::new(icon.min.x + x * u, icon.min.y + y * u);
+        let body = d.strokes.iter().any(|s| {
+            (s.0.min - g(3.0, 7.0)).length() < 0.05
+                && (s.0.max - g(13.0, 14.5)).length() < 0.05
+                && s.2 == color
+        });
+        let shackle = d.paths.iter().any(|q| {
+            q.1 == 19
+                && (q.0.min - g(5.0, 4.0)).length() < 0.05
+                && (q.0.max - g(11.0, 7.0)).length() < 0.05
+                && q.2 == color
+        });
+        let dot = d.circles.iter().any(|c| {
+            (c.0 - g(8.0, 10.8)).length() < 0.05 && (c.1 - 0.9 * u).abs() < 0.01 && c.2 == color
+        });
+        [body, shackle, dot]
+    };
+    let badge_icon = Rect::from_min_size(
+        Pos2::new(vis.right() - 22.0, vis.top() + 4.0),
+        Vec2::splat(18.0),
+    )
+    .shrink(3.5);
+    let badge_glyph = glyph(&d, badge_icon, egui::Color32::from_white_alpha(235));
+    // The chip's text starts 23 pt in and 3 pt down; its lock is at 6, 3, 13 pt square.
+    let chip_glyph = chip_text
+        .as_ref()
+        .map(|t| {
+            let min = t.rect.min - Vec2::new(23.0, 3.0);
+            glyph(
+                &d,
+                Rect::from_min_size(min + Vec2::new(6.0, 3.0), Vec2::splat(13.0)),
+                egui::Color32::from_white_alpha(225),
+            )
+        })
+        .unwrap_or([false; 3]);
     d.dump(&out, "c02-locked");
     check!(
         "MV-103",
-        "locked tile: white outline on its edge, dark round lock badge in its top-right corner; chip reads 'Focus locked: s3.txt   ×'",
-        outline && badge && chip,
+        "locked tile: white outline on its edge, dark round badge in its top-right corner with the lock glyph (body, shackle, keyhole) inside it; chip reads 'Focus locked: s3.txt   ×' after its own lock glyph",
+        outline && badge && chip && badge_glyph.iter().all(|x| *x) && chip_glyph.iter().all(|x| *x),
         format!(
-            "tile {tr:?}; outline {outline}; badge {badge} (circles {:?}); chip text {chip}",
-            d.circles.iter().take(6).collect::<Vec<_>>()
+            "tile {tr:?}; outline {outline}; badge {badge} (circles {:?}); badge glyph body/shackle/dot {badge_glyph:?}; chip text {chip}; chip glyph {chip_glyph:?}; paths {:?}",
+            d.circles.iter().take(6).collect::<Vec<_>>(),
+            d.paths
+                .iter()
+                .filter(|q| q.1 == 19)
+                .take(6)
+                .collect::<Vec<_>>()
         )
     );
 
