@@ -794,7 +794,7 @@ impl App {
             }
             let name = it.rel.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
             let ext = crate::scan::ext_of(&name).to_string();
-            let tint = if it.is_dir { Color32::GRAY } else { self.colors.get(ext.as_str()).copied().unwrap_or(Color32::GRAY) };
+            let tint = if it.is_dir { Color32::GRAY } else { tint_of(&self.colors, &ext) };
             let ir = Rect::from_center_size(pos2(r.left() + 10.0, r.center().y), vec2(14.0, 14.0));
             self.icons.paint_on(&p, ir, it.is_dir, &ext, tint);
             let small = FontId::proportional(11.5);
@@ -962,12 +962,12 @@ mod tests {
     use super::*;
 
     fn file(name: &str, size: u64) -> crate::scan::Node {
-        crate::scan::Node { name: name.into(), size, logical: size, alloc: size, files: 1, modified: 0, is_dir: false, flags: 0, children: Vec::new() }
+        crate::scan::Node { name: name.into(), size, logical: size, alloc: size, files: 1, modified: 0, is_dir: false, flags: 0, linked: false, children: Vec::new() }
     }
 
     fn dir(name: &str, children: Vec<crate::scan::Node>) -> crate::scan::Node {
         let (size, files) = children.iter().fold((0, 0), |(s, f), c| (s + c.size, f + c.files));
-        crate::scan::Node { name: name.into(), size, logical: size, alloc: size, files, modified: 0, is_dir: true, flags: 0, children }
+        crate::scan::Node { name: name.into(), size, logical: size, alloc: size, files, modified: 0, is_dir: true, flags: 0, linked: false, children }
     }
 
     #[test]

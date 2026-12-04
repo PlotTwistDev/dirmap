@@ -358,8 +358,8 @@ impl App {
             if self.scan_secs > 0.0 {
                 ui.label(small(format!("· scanned in {:.1}s", self.scan_secs)));
             }
-            if self.scan_errors > 0 {
-                let text = if self.scan_errors == 1 { "· 1 item couldn't be read".to_string() } else { format!("· {} items couldn't be read", group(self.scan_errors)) };
+            if self.scan_errors() > 0 {
+                let text = if self.scan_errors() == 1 { "· 1 item couldn't be read".to_string() } else { format!("· {} items couldn't be read", group(self.scan_errors())) };
                 ui.label(RichText::new(text).size(12.0).color(t.warn)).on_hover_text("Their space isn't counted. Press F1 for why and what to do.");
             }
             if self.filter.active() {

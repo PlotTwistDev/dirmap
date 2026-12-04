@@ -615,8 +615,8 @@ impl MapView {
         self.camera.fly_to(to, feel);
     }
 
-    /// Animate to frame an entry (path from the scan root), changing folder first if it isn't
-    /// inside the one on screen.
+    /// Animate to frame an entry (path from the scan root). If it isn't inside the folder on
+    /// screen, first change to the nearest folder holding both, not the entry's own folder.
     pub fn frame_path(&mut self, tree: &Node, abs: &[u32], feel: &Feel) {
         self.frame_padded(tree, abs, FRAME_PAD, feel);
     }
@@ -1581,6 +1581,30 @@ impl MapView {
 }
 
 /// The view of a set's own world that matches `view` of the scene's world.
+/// Review driver only: what the current scene holds.
+#[cfg(test)]
+#[derive(Clone, Debug)]
+pub(crate) struct ReviewSet {
+    pub detail: bool,
+    pub id: u64,
+    pub cover: DRect,
+    pub world: DRect,
+    pub ppu: f64,
+    pub tiles: usize,
+}
+
+#[cfg(test)]
+impl MapView {
+    /// The current scene's built tile sets (base first) and whether a base or detail build is
+    /// still running on a builder thread.
+    pub(crate) fn review_sets(&self) -> (Vec<ReviewSet>, bool, bool) {
+        let Some(s) = &self.scene else { return (Vec::new(), false, false) };
+        let one = |t: &TileSet, detail: bool| ReviewSet { detail, id: t.id, cover: t.cover, world: t.world, ppu: t.ppu, tiles: t.instances.len() };
+        let sets = s.base.iter().map(|t| one(t, false)).chain(s.detail.iter().map(|t| one(t, true))).collect();
+        (sets, s.base_job.is_some(), s.detail_job.is_some())
+    }
+}
+
 fn set_view(set: &TileSet, scene_world: &DRect, view: &DRect) -> DRect {
     if set.world == *scene_world {
         *view
@@ -2173,12 +2197,12 @@ mod tests {
         // A folder drawn large, holding big files that don't match and one tiny file that does:
         // the tiny file can't be drawn, and its folder's patch is covered by the big files, so
         // the marker must sit where the tiny file is (not only when the folder itself is small).
-        let file = |name: &str, size: u64| Node { name: name.into(), size, logical: size, alloc: size, flags: 0, files: 1, modified: 0, is_dir: false, children: Vec::new() };
+        let file = |name: &str, size: u64| Node { name: name.into(), size, logical: size, alloc: size, flags: 0, files: 1, modified: 0, is_dir: false, linked: false, children: Vec::new() };
         let mut kids: Vec<Node> = (0..6).map(|i| file(&format!("big{i}.bin"), 1 << 30)).collect();
         kids.push(file("tiny.onnx", 10));
         let size = kids.iter().map(|k| k.size).sum();
-        let dir = Node { name: "d".into(), size, logical: size, alloc: size, flags: 0, files: kids.len() as u64, modified: 0, is_dir: true, children: kids };
-        let tree = Arc::new(Node { name: "root".into(), size, logical: size, alloc: size, flags: 0, files: dir.files, modified: 0, is_dir: true, children: vec![dir] });
+        let dir = Node { name: "d".into(), size, logical: size, alloc: size, flags: 0, files: kids.len() as u64, modified: 0, is_dir: true, linked: false, children: kids };
+        let tree = Arc::new(Node { name: "root".into(), size, logical: size, alloc: size, flags: 0, files: dir.files, modified: 0, is_dir: true, linked: false, children: vec![dir] });
         let world = DRect { x0: 0.0, y0: 0.0, x1: 400.0, y1: 300.0 };
         let mark = Color32::from_rgb(250, 10, 10);
         let mut r = req(&tree, world, world, 1.0);
@@ -2200,10 +2224,10 @@ mod tests {
     fn small_match_is_marked_until_it_is_big_enough_to_see() {
         // A match only a pixel or two across would be a speck that looks like it vanished, so
         // it's shown as a marker until its tile is MIN_TILE_PT across.
-        let file = |name: &str, size: u64| Node { name: name.into(), size, logical: size, alloc: size, flags: 0, files: 1, modified: 0, is_dir: false, children: Vec::new() };
+        let file = |name: &str, size: u64| Node { name: name.into(), size, logical: size, alloc: size, flags: 0, files: 1, modified: 0, is_dir: false, linked: false, children: Vec::new() };
         let kids = vec![file("big.bin", 120_000 * 1000 - 4000), file("small.onnx", 4000)];
         let size = kids.iter().map(|k| k.size).sum();
-        let tree = Arc::new(Node { name: "root".into(), size, logical: size, alloc: size, flags: 0, files: 2, modified: 0, is_dir: true, children: kids });
+        let tree = Arc::new(Node { name: "root".into(), size, logical: size, alloc: size, flags: 0, files: 2, modified: 0, is_dir: true, linked: false, children: kids });
         let world = DRect { x0: 0.0, y0: 0.0, x1: 400.0, y1: 300.0 };
         let mark = Color32::from_rgb(250, 10, 10);
         let tile = Color32::from_rgb(10, 250, 10);

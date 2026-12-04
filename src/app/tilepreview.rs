@@ -1237,7 +1237,7 @@ mod tests {
 
     #[test]
     fn cloud_files_are_never_read_for_tiles() {
-        let mut n = Node { name: "a.png".into(), size: 10, logical: 10, alloc: 0, files: 1, modified: 0, is_dir: false, flags: 0, children: vec![] };
+        let mut n = Node { name: "a.png".into(), size: 10, logical: 10, alloc: 0, files: 1, modified: 0, is_dir: false, flags: 0, linked: false, children: vec![] };
         assert!(readable_here(&n));
         n.flags = scan::store::CLOUD;
         assert!(readable_here(&n), "a downloaded cloud file is on this computer");

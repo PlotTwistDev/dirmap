@@ -76,7 +76,7 @@ fn inside(in_app: bool, c: &Node) -> bool {
 }
 
 fn empty_like(dir: &Node) -> Node {
-    Node { name: dir.name.clone(), size: 0, logical: 0, alloc: 0, flags: 0, files: 0, modified: 0, is_dir: true, children: Vec::new() }
+    Node { name: dir.name.clone(), size: 0, logical: 0, alloc: 0, flags: 0, files: 0, modified: 0, is_dir: true, linked: false, children: Vec::new() }
 }
 
 /// The filtered folder and its map, or None inside if nothing in it matched. None if cancelled.
@@ -272,11 +272,11 @@ mod tests {
     use crate::pattern::{Filter, Options};
 
     fn file(name: &str, size: u64) -> Node {
-        Node { name: name.into(), size, logical: size, alloc: size, flags: 0, files: 1, modified: size as i64, is_dir: false, children: Vec::new() }
+        Node { name: name.into(), size, logical: size, alloc: size, flags: 0, files: 1, modified: size as i64, is_dir: false, linked: false, children: Vec::new() }
     }
     fn dir(name: &str, mut children: Vec<Node>) -> Node {
         children.sort_unstable_by(|a, b| b.size.cmp(&a.size).then_with(|| a.name.cmp(&b.name)));
-        let mut n = Node { name: name.into(), size: 0, logical: 0, alloc: 0, flags: 0, files: 0, modified: 0, is_dir: true, children };
+        let mut n = Node { name: name.into(), size: 0, logical: 0, alloc: 0, flags: 0, files: 0, modified: 0, is_dir: true, linked: false, children };
         n.resum();
         n
     }

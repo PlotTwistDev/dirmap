@@ -83,6 +83,8 @@ pub(super) struct Past {
     pub with: Option<Settings>,
     /// The size the tree is sorted by.
     pub metric: scan::Metric,
+    /// What in it couldn't be read.
+    pub unreadable: BTreeSet<PathBuf>,
 }
 
 /// Keep at most this many earlier analyses, and only ones up to this size (each costs memory).
@@ -237,7 +239,7 @@ impl App {
             && let Some(i) = self.dock.past_for(dir)
         {
             let p = self.dock.past.remove(i);
-            self.adopt_analysis(p.root, p.tree, p.exts, p.secs, p.at, p.with, p.metric);
+            self.adopt_analysis(p.root, p.tree, p.exts, p.secs, p.at, p.with, p.metric, p.unreadable);
             cover = self.cover_of(target.as_deref());
             // A new tree: work the key out again next frame against it.
             self.dock.key = None;
@@ -318,8 +320,9 @@ impl App {
     }
 
     /// A refresh of a folder inside the analysis finished: swap it in.
-    pub(super) fn merge_scan(&mut self, root: PathBuf, tree: Node) {
-        self.apply_updates(vec![(root.clone(), Some(tree))]);
+    /// `unreadable`: what the refresh couldn't read; it replaces what was counted in `root`.
+    pub(super) fn merge_scan(&mut self, root: PathBuf, tree: Node, unreadable: Vec<PathBuf>) {
+        self.apply_updates(menus::Updates { items: vec![(root.clone(), Some(tree))], unreadable: vec![(root.clone(), unreadable)] });
         self.dock.refreshed.retain(|(p, _)| !p.starts_with(&root));
         self.dock.refreshed.push((root, unix_now()));
         self.dock.invalidate();
@@ -983,13 +986,13 @@ mod tests {
     use super::*;
 
     fn file(name: &str, size: u64) -> Node {
-        Node { name: name.into(), size, logical: size, alloc: size, flags: 0, files: 1, modified: 100, is_dir: false, children: vec![] }
+        Node { name: name.into(), size, logical: size, alloc: size, flags: 0, files: 1, modified: 100, is_dir: false, linked: false, children: vec![] }
     }
 
     fn dir(name: &str, children: Vec<Node>) -> Node {
         let size = children.iter().map(|c| c.size).sum();
         let files = children.iter().map(|c| c.files).sum();
-        Node { name: name.into(), size, logical: size, alloc: size, flags: 0, files, modified: 100, is_dir: true, children }
+        Node { name: name.into(), size, logical: size, alloc: size, flags: 0, files, modified: 100, is_dir: true, linked: false, children }
     }
 
     fn entry(name: &str, size: u64, is_dir: bool, modified: i64) -> Entry {
@@ -1029,7 +1032,7 @@ mod tests {
     #[test]
     fn earlier_analyses_are_kept_and_found() {
         let mut d = Dock::default();
-        let past = |root: &str, files: u64| Past { root: root.into(), tree: Arc::new(Node { files, ..dir("r", vec![]) }), exts: vec![], secs: 0.0, at: 0, with: None, metric: scan::Metric::Disk };
+        let past = |root: &str, files: u64| Past { root: root.into(), tree: Arc::new(Node { files, ..dir("r", vec![]) }), exts: vec![], secs: 0.0, at: 0, with: None, metric: scan::Metric::Disk, unreadable: BTreeSet::new() };
         d.remember(past("/a", 10), Path::new("/b"));
         d.remember(past("/c", 10), Path::new("/d"));
         d.remember(past("/e", 10), Path::new("/f"));

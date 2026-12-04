@@ -53,8 +53,10 @@ it.
 ## Zooming to the selection
 
 **Zoom to selection** (⌖) in the toolbar brings the selected file or folder into view, as large as
-fits. If it's in a different folder from the one on screen, Filescape moves there first. Use it after
-selecting something in the file manager, the Duplicates or Sequences tab, or a **Find all** list.
+fits. If it isn't inside the folder on the map, Filescape first moves out to a folder that holds
+both, then zooms in to the selection; the breadcrumbs show that folder, not the selection's own.
+Double-click the selection to open its own folder. Use it after selecting something in the file
+manager, the Duplicates or Sequences tab, or a **Find all** list.
 
 ## Returning to the parent folder
 
@@ -125,7 +127,8 @@ old layout.
 ## Clicking during an animation
 
 Clicks are ignored while a folder is opening or closing (a fraction of a second), so a quick
-double-click can't land on the wrong tile. Wheel zooming and dragging always respond.
+double-click can't land on the wrong tile. Wheel zooming still responds. Dragging moves the map
+once the folder has finished opening or closing: hold the button and keep dragging.
 
 ## Related topics
 

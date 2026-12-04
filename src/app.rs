@@ -19,11 +19,13 @@ use crate::treemap::{self, Cushion};
 use crate::treemap::Tile;
 use custom::{CustomUi, FilterJob, SeqState, Shown};
 mod menus;
+#[cfg(test)]
+mod review_harness;
 
 use eframe::egui::{
     self, ecolor::Hsva, pos2, vec2, Align2, Color32, FontId, Rect, Sense, Stroke,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::{mpsc, Arc};
@@ -102,6 +104,11 @@ struct Job {
     /// Refreshing a folder inside the current analysis: swap the result into the tree instead
     /// of replacing it.
     merge: bool,
+    /// The settings the scan's rules come from, recorded with its result (see [`job_rules`]).
+    with: Settings,
+    /// The watch begun before the walk, to keep the result up to date once it's on screen
+    /// (F-059). Dropping the job stops it.
+    watch: Option<livescan::LiveScan>,
 }
 
 /// Which files the maps show; everything else is blanked out. Doesn't need a rescan.
@@ -395,9 +402,10 @@ pub struct App {
     help: help::Help,
     /// Where each part of the window was drawn last frame, with its help page, for F1.
     help_regions: Vec<(egui::Rect, &'static str)>,
-    /// Folders and files the last scan couldn't read.
-    scan_errors: u64,
-    /// macOS: the last scan had unreadable items and Filescape lacks Full Disk Access.
+    /// Folders and files in the analysis that couldn't be read, by path: a refresh of part of
+    /// it replaces only that part's (F-060).
+    unreadable: BTreeSet<PathBuf>,
+    /// macOS: the analysis has unreadable items and Filescape lacks Full Disk Access.
     needs_full_disk_access: bool,
     /// The renderer in use, for About.
     renderer: &'static str,
@@ -536,7 +544,7 @@ impl App {
             ctx_copy: None,
             help: Default::default(),
             help_regions: Vec::new(),
-            scan_errors: 0,
+            unreadable: BTreeSet::new(),
             metric,
             diff_metric: metric,
             cloud_ask: None,
@@ -561,7 +569,8 @@ impl App {
             let tree = treemap::synthetic(n, 5);
             let exts = scan::ext_stats(&tree);
             let m = app.metric;
-            app.finish_scan(PathBuf::from("synthetic"), tree, exts, 0.0, m);
+            let with = app.settings.clone();
+            app.finish_scan(PathBuf::from("synthetic"), tree, exts, 0.0, m, with, Vec::new());
             return app;
         }
         // DIRMAP_FILTER=pattern starts with the Custom filter set, e.g. for screenshots.
@@ -595,25 +604,8 @@ impl App {
         if self.dialog.open { &self.dialog.draft } else { &self.settings }
     }
 
-    fn scan_options(&self) -> Options {
-        self.options_for(&self.settings)
-    }
-
     fn options_for(&self, s: &Settings) -> Options {
-        let lines = |t: &str| t.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect::<Vec<_>>();
-        let now = chrono::Utc::now().timestamp();
-        Options {
-            one_file_system: s.one_file_system && !self.force_all_fs,
-            skip_hidden: s.skip_hidden,
-            exclude_folders: lines(&s.exclude_folders),
-            exclude_files: lines(&s.exclude_files),
-            include_files: lines(&s.include_files),
-            min_file_size: s.min_file_size,
-            min_modified: if s.max_age_days > 0 { now - s.max_age_days as i64 * 86_400 } else { 0 },
-            threads: s.threads,
-            metric: self.metric,
-            cloud_mounts: s.cloud_mounts,
-        }
+        options_from(s, self.force_all_fs, self.metric)
     }
 
     fn start_scan(&mut self) {
@@ -635,8 +627,19 @@ impl App {
         let progress = Arc::new(Progress::default());
         let live = scan::new_live(&path);
         let (tx, rx) = mpsc::channel();
-        let (p, l, opts, root) = (progress.clone(), live.clone(), self.scan_options(), path.clone());
+        // A refresh inside the analysis keeps the analysis's own rules (Rich's Q-025 decision).
+        let merge = merge && self.tree.is_some() && path.starts_with(&self.scanned_path);
+        let with = job_rules(merge, self.scanned_with.as_ref(), &self.settings);
+        let (p, l, opts, root) = (progress.clone(), live.clone(), self.options_for(&with), path.clone());
+        // A new analysis: watch for changes before walking, so none made during the walk are missed.
+        let (watch, ready) = match (!merge && self.watchable(&path)).then(|| livescan::LiveScan::begin(path.clone(), opts.clone())).flatten() {
+            Some((w, r)) => (Some(w), Some(r)),
+            None => (None, None),
+        };
         std::thread::spawn(move || {
+            if let Some(r) = ready {
+                r.wait(&p.cancel);
+            }
             let tree = if crate::fsys::remote::is_remote(&root) { scan::scan_remote(&root, &p) } else { scan::scan(&root, &opts, &p, &l) };
             // Summarise here too, so the window doesn't stall when a big scan lands.
             let exts = scan::ext_stats(&tree);
@@ -645,18 +648,40 @@ impl App {
         self.live_open.clear();
         self.live_order.clear();
         self.live_open.insert(Arc::as_ptr(&live) as usize);
-        self.job = Some(Job { root: path, progress, live, rx, started: Instant::now(), expected: None, merge, metric: self.metric });
+        self.job = Some(Job { root: path, progress, live, rx, started: Instant::now(), expected: None, merge, metric: self.metric, with, watch });
     }
 
-    fn finish_scan(&mut self, root: PathBuf, tree: Node, exts: Vec<ExtStat>, secs: f32, metric: Metric) {
-        let with = Some(self.settings.clone());
-        self.adopt_analysis(root, Arc::new(tree), exts, secs, dock::unix_now(), with, metric);
+    /// `with`: the settings it was scanned with, not the ones now (they may have changed since).
+    /// `unreadable`: what the scan couldn't read.
+    #[allow(clippy::too_many_arguments)]
+    fn finish_scan(&mut self, root: PathBuf, tree: Node, exts: Vec<ExtStat>, secs: f32, metric: Metric, with: Settings, unreadable: Vec<PathBuf>) {
+        self.adopt_analysis(root, Arc::new(tree), exts, secs, dock::unix_now(), Some(with), metric, unreadable.into_iter().collect());
+    }
+
+    /// Items that couldn't be read in the analysis on screen.
+    fn scan_errors(&self) -> u64 {
+        self.unreadable.len() as u64
+    }
+
+    /// The analysis's unreadable items changed: ask again whether Full Disk Access would help.
+    pub(super) fn unreadable_changed(&mut self) {
+        self.needs_full_disk_access = !self.unreadable.is_empty() && crate::elevate::missing_full_disk_access();
     }
 
     /// Make `tree` the analysis on screen. The one it replaces is kept for a while (see
     /// `dock::Past`), so going back to a folder it covers doesn't need a rescan.
     #[allow(clippy::too_many_arguments)]
-    fn adopt_analysis(&mut self, root: PathBuf, mut tree: Arc<Node>, mut exts: Vec<ExtStat>, secs: f32, at: i64, with: Option<Settings>, metric: Metric) {
+    fn adopt_analysis(
+        &mut self,
+        root: PathBuf,
+        mut tree: Arc<Node>,
+        mut exts: Vec<ExtStat>,
+        secs: f32,
+        at: i64,
+        with: Option<Settings>,
+        metric: Metric,
+        unreadable: BTreeSet<PathBuf>,
+    ) {
         // Sorted by another size (the switch moved while it was scanning or put away): re-sort.
         if metric != self.metric {
             let t = Arc::make_mut(&mut tree);
@@ -672,9 +697,13 @@ impl App {
                 at: self.scanned_at,
                 with: self.scanned_with.take(),
                 metric: self.metric,
+                unreadable: std::mem::take(&mut self.unreadable),
             };
             self.dock.remember(past, &root);
         }
+        // Only after the old analysis's list went with it into the past.
+        self.unreadable = unreadable;
+        self.unreadable_changed();
         self.scanned_path = root;
         self.scanned_with = with;
         self.scanned_at = at;
@@ -948,10 +977,7 @@ impl App {
     }
 
     fn color_for_ext(&self, ext: &str) -> Color32 {
-        match self.colors.get(ext) {
-            Some(&c) => c,
-            None => self.colors.get(&ext.to_lowercase()).copied().unwrap_or(Color32::GRAY),
-        }
+        tint_of(&self.colors, ext)
     }
 
     fn color_of(&self, n: &Node) -> Color32 {
@@ -3178,16 +3204,21 @@ impl eframe::App for App {
             if let Ok((tree, exts)) = job.rx.try_recv() {
                 let job = self.job.take().unwrap();
                 if !job.progress.cancel.load(Ordering::Relaxed) {
-                    self.scan_errors = job.progress.errors.load(Ordering::Relaxed);
-                    self.needs_full_disk_access = self.scan_errors > 0 && crate::elevate::missing_full_disk_access();
+                    let unreadable = job.progress.take_unreadable();
                     let mut tree = tree;
-                    if job.merge && self.tree.is_some() && job.root.starts_with(&self.scanned_path) {
+                    let same_rules = job_rules(true, self.scanned_with.as_ref(), &self.settings).scan_key() == job.with.scan_key();
+                    if job.merge && same_rules && self.tree.is_some() && job.root.starts_with(&self.scanned_path) {
                         if job.metric != self.metric {
                             scan::set_metric(&mut tree, self.metric);
                         }
-                        self.merge_scan(job.root, tree);
+                        self.merge_scan(job.root, tree, unreadable);
                     } else {
-                        self.finish_scan(job.root, tree, exts, job.started.elapsed().as_secs_f32(), job.metric);
+                        self.finish_scan(job.root, tree, exts, job.started.elapsed().as_secs_f32(), job.metric, job.with, unreadable);
+                        // The watch that ran through the walk carries on with the result.
+                        if let Some(mut w) = job.watch {
+                            w.arm(self.scanned_at, &ctx);
+                            self.live = Some(w);
+                        }
                     }
                 } else {
                     std::thread::spawn(move || drop(tree));
@@ -3331,11 +3362,11 @@ impl eframe::App for App {
                     if self.selected.is_none() {
                         ui.weak("Click a tile to select it, double-click to open a folder, right-click to zoom out.");
                     }
-                    if self.scan_errors > 0 {
-                        let text = if self.scan_errors == 1 {
+                    if self.scan_errors() > 0 {
+                        let text = if self.scan_errors() == 1 {
                             "1 item couldn't be read.".to_string()
                         } else {
-                            format!("{} items couldn't be read.", group(self.scan_errors))
+                            format!("{} items couldn't be read.", group(self.scan_errors()))
                         };
                         ui.colored_label(ui.visuals().warn_fg_color, text).on_hover_text(
                             "Folders or files Filescape wasn't allowed to open (or that vanished during the scan). \
@@ -3359,6 +3390,13 @@ impl eframe::App for App {
                         ui.colored_label(ui.visuals().warn_fg_color, "Scan settings changed.");
                         rescan = ui.small_button("Rescan").clicked();
                     }
+                    // The watch didn't start (in time): changes since the scan began may be missing.
+                    if !stale && self.live_incomplete() {
+                        ui.separator();
+                        ui.colored_label(ui.visuals().warn_fg_color, "Changes may be missing.")
+                            .on_hover_text("Filescape couldn't watch this folder for changes while scanning it, so changes made since may not be shown.");
+                        rescan = ui.small_button("Rescan").clicked();
+                    }
                 } else {
                     ui.label("Pick a folder and press Scan.");
                 }
@@ -3368,7 +3406,7 @@ impl eframe::App for App {
                 }
             });
         });
-        self.help_regions.push((r.response.rect, if self.scan_errors > 0 { topics::UNREADABLE } else { topics::RESULTS }));
+        self.help_regions.push((r.response.rect, if self.scan_errors() > 0 { topics::UNREADABLE } else { topics::RESULTS }));
         if rescan {
             self.path_input = self.scanned_path.shown();
             self.start_scan();
@@ -3788,6 +3826,15 @@ pub(crate) const PASTELS: [u32; 16] = [
     0x7fd9a0, 0xa68af0, 0xf28d72, 0x8fc7f0,
 ];
 
+/// The colour of files with extension `ext` in `colors` (the File types list's, keyed by lower
+/// case), so that `PHOTO.JPG` gets the `.jpg` swatch. Grey for a type the list doesn't have.
+pub(crate) fn tint_of(colors: &HashMap<String, Color32>, ext: &str) -> Color32 {
+    match colors.get(ext) {
+        Some(&c) => c,
+        None => colors.get(&ext.to_lowercase()).copied().unwrap_or(Color32::GRAY),
+    }
+}
+
 /// The biggest extensions get bright, well-separated hues; the long tail gets muted ones.
 pub(crate) fn ext_color(ext: &str, rank: usize, style: TileStyle) -> Color32 {
     if style == TileStyle::Modern {
@@ -3803,6 +3850,35 @@ pub(crate) fn ext_color(ext: &str, rank: usize, style: TileStyle) -> Color32 {
     } else {
         let h = ext.bytes().fold(5381u32, |h, b| h.wrapping_mul(33) ^ b as u32);
         Hsva::new((h % 360) as f32 / 360.0, 0.3, 0.65, 1.0).into()
+    }
+}
+
+/// The scan rules `s` gives (sizes sorted and totalled by `metric`). `force_all_fs`: this scan
+/// was asked to cross into other drives whatever the setting says.
+fn options_from(s: &Settings, force_all_fs: bool, metric: Metric) -> Options {
+    let lines = |t: &str| t.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect::<Vec<_>>();
+    let now = chrono::Utc::now().timestamp();
+    Options {
+        one_file_system: s.one_file_system && !force_all_fs,
+        skip_hidden: s.skip_hidden,
+        exclude_folders: lines(&s.exclude_folders),
+        exclude_files: lines(&s.exclude_files),
+        include_files: lines(&s.include_files),
+        min_file_size: s.min_file_size,
+        min_modified: if s.max_age_days > 0 { now - s.max_age_days as i64 * 86_400 } else { 0 },
+        threads: s.threads,
+        metric,
+        cloud_mounts: s.cloud_mounts,
+    }
+}
+
+/// The settings a scan takes its rules from. A refresh of a folder inside the analysis (`merge`)
+/// uses the rules the analysis was scanned with, as F5 and live updates do, so one analysis never
+/// mixes results from different rules; a new scan uses the current settings.
+fn job_rules(merge: bool, scanned_with: Option<&Settings>, current: &Settings) -> Settings {
+    match scanned_with {
+        Some(w) if merge => w.clone(),
+        _ => current.clone(),
     }
 }
 
@@ -3904,4 +3980,98 @@ fn window_handle(cc: &eframe::CreationContext) -> isize {
     }
     let _ = cc;
     0
+}
+
+/// Rich's Q-025 decision (F-061): refreshing part of an analysis keeps the rules it was scanned
+/// with; only a new scan (or Rescan) takes up changed settings.
+#[cfg(test)]
+mod refresh_rule_tests {
+    use super::*;
+    use std::path::Path;
+
+    /// Two folders, each holding one 1024-byte file.
+    fn fixture(tag: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("dirmap-refresh-rules-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for d in ["a", "b"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+            std::fs::write(root.join(d).join("f.bin"), vec![7u8; 1024]).unwrap();
+        }
+        root
+    }
+
+    fn scan_with(path: &Path, s: &Settings) -> Node {
+        scan::scan(path, &options_from(s, false, Metric::default()), &Progress::default(), &scan::new_live(path))
+    }
+
+    /// A refresh of `folder` started the way `start_scan_of` starts one, swapped in the way
+    /// `merge_scan` does.
+    fn refresh(tree: &mut Node, root: &Path, folder: &Path, analysis: &Settings, now: &Settings) {
+        let with = job_rules(true, Some(analysis), now);
+        let fresh = scan_with(folder, &with);
+        let opts = options_from(analysis, false, Metric::default());
+        menus::put_updates(tree, root, vec![(folder.to_path_buf(), Some(fresh))], Metric::default(), &opts);
+    }
+
+    fn totals(n: &Node) -> (u64, u64) {
+        (n.files, n.logical)
+    }
+
+    #[test]
+    fn refreshing_keeps_the_rules_the_analysis_was_scanned_with() {
+        let root = fixture("keep");
+        let old = Settings::default();
+        assert_eq!(old.min_file_size, 0);
+        let new = Settings { min_file_size: 4096, ..Settings::default() };
+        assert!(old.scan_key() != new.scan_key(), "the change needs a rescan");
+
+        let mut tree = scan_with(&root, &old);
+        assert_eq!(totals(&tree), (2, 2048));
+        assert_eq!(totals(&scan_with(&root, &new)), (0, 0), "a scan under the new rules finds nothing");
+
+        // Refresh Analysis on one folder after the settings changed: still the old rules,
+        // so the analysis isn't half old rules and half new.
+        refresh(&mut tree, &root, &root.join("a"), &old, &new);
+        assert_eq!(totals(&tree), (2, 2048));
+
+        // Refresh Analysis on the top folder: the old rules again, and so the same as a fresh
+        // scan under them, and a later F5 of one file agrees with it.
+        refresh(&mut tree, &root, &root, &old, &new);
+        assert_eq!(totals(&tree), totals(&scan_with(&root, &old)));
+        let file = root.join("b").join("f.bin");
+        let opts = options_from(&old, false, Metric::default());
+        let again = menus::reread(&file, &opts).node();
+        menus::put_updates(&mut tree, &root, vec![(file, again)], Metric::default(), &opts);
+        assert_eq!(totals(&tree), (2, 2048));
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_new_scan_uses_the_current_settings() {
+        let old = Settings::default();
+        let new = Settings { min_file_size: 4096, ..Settings::default() };
+        assert!(job_rules(false, Some(&old), &new).scan_key() == new.scan_key(), "Scan and Rescan take up the change");
+        assert!(job_rules(true, None, &new).scan_key() == new.scan_key(), "no recorded rules: the current ones, as F5 does");
+        assert!(job_rules(true, Some(&old), &new).scan_key() == old.scan_key());
+    }
+}
+
+#[cfg(test)]
+mod tint_tests {
+    use super::*;
+
+    /// A file named in capitals is tinted like the File types list's lower-case entry, as on the
+    /// map, wherever an icon is tinted (preview folder tree, preview header, folder overview).
+    #[test]
+    fn upper_case_extensions_get_their_types_colour() {
+        let exts = ["jpg", "txt"];
+        let colors: HashMap<String, Color32> =
+            exts.iter().enumerate().map(|(i, e)| (e.to_string(), ext_color(e, i, TileStyle::Modern))).collect();
+        assert_eq!(tint_of(&colors, "JPG"), colors["jpg"]);
+        assert_eq!(tint_of(&colors, "Txt"), colors["txt"]);
+        assert_eq!(tint_of(&colors, "jpg"), colors["jpg"]);
+        assert_eq!(tint_of(&colors, "png"), Color32::GRAY);
+        assert_eq!(tint_of(&colors, ""), Color32::GRAY);
+    }
 }

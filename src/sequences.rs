@@ -280,9 +280,9 @@ mod tests {
     fn dir(name: &str, files: &[&str]) -> Node {
         let children = files
             .iter()
-            .map(|f| Node { name: (*f).into(), size: 10, logical: 10, alloc: 10, flags: 0, files: 1, modified: 0, is_dir: false, children: Vec::new() })
+            .map(|f| Node { name: (*f).into(), size: 10, logical: 10, alloc: 10, flags: 0, files: 1, modified: 0, is_dir: false, linked: false, children: Vec::new() })
             .collect::<Vec<_>>();
-        Node { name: name.into(), size: 10 * files.len() as u64, logical: 10 * files.len() as u64, alloc: 10 * files.len() as u64, flags: 0, files: files.len() as u64, modified: 0, is_dir: true, children }
+        Node { name: name.into(), size: 10 * files.len() as u64, logical: 10 * files.len() as u64, alloc: 10 * files.len() as u64, flags: 0, files: files.len() as u64, modified: 0, is_dir: true, linked: false, children }
     }
 
     fn detect_in(files: &[&str]) -> Vec<Sequence> {
@@ -366,6 +366,7 @@ mod tests {
             files: 6,
             modified: 0,
             is_dir: true,
+            linked: false,
             children: vec![dir("x", &["f.1.png", "f.2.png", "f.3.png"]), dir("y", &["f.1.png", "f.2.png", "f.3.png"])],
         };
         let s = detect(&root, 3, &AtomicBool::new(false)).unwrap();

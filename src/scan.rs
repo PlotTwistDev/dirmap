@@ -25,6 +25,9 @@ pub struct Node {
     pub is_dir: bool,
     /// [`store`] bits: a file's own storage state; for a folder, every state found inside it.
     pub flags: u8,
+    /// A file with other names (hard links) when it was read. A scan counts its space under one
+    /// of them only; [`relink`] keeps it that way when names are read again on their own.
+    pub linked: bool,
     pub children: Vec<Node>,
 }
 
@@ -152,19 +155,19 @@ pub fn set_shown_metric(m: Metric) {
 impl Node {
     /// A file with both its sizes; `size` follows `m`.
     pub fn file(name: Box<str>, logical: u64, alloc: u64, flags: u8, modified: i64, m: Metric) -> Node {
-        Node { name, size: m.pick(logical, alloc, flags), logical, alloc, files: 1, modified, is_dir: false, flags, children: Vec::new() }
+        Node { name, size: m.pick(logical, alloc, flags), logical, alloc, files: 1, modified, is_dir: false, flags, linked: false, children: Vec::new() }
     }
 
     /// A file whose size on disk isn't known (servers, old snapshots, tests): both sizes are `size`.
     pub fn plain(name: Box<str>, size: u64, modified: i64) -> Node {
-        Node { name, size, logical: size, alloc: size, files: 1, modified, is_dir: false, flags: store::NO_ALLOC, children: Vec::new() }
+        Node { name, size, logical: size, alloc: size, files: 1, modified, is_dir: false, flags: store::NO_ALLOC, linked: false, children: Vec::new() }
     }
 
     /// A folder holding `children`, sorted and totalled as the scan does.
     pub fn folder(name: Box<str>, mut children: Vec<Node>) -> Node {
         sort_children(&mut children);
         children.shrink_to_fit();
-        let mut n = Node { name, size: 0, logical: 0, alloc: 0, files: 0, modified: 0, is_dir: true, flags: 0, children };
+        let mut n = Node { name, size: 0, logical: 0, alloc: 0, files: 0, modified: 0, is_dir: true, flags: 0, linked: false, children };
         n.resum();
         n
     }
@@ -246,12 +249,31 @@ pub struct Progress {
     pub bytes: AtomicU64,
     /// Bytes on disk found so far.
     pub alloc: AtomicU64,
+    /// Items that couldn't be read. `unreadable` names each one.
     pub errors: AtomicU64,
+    /// The folders and files counted in `errors`, so a refresh of part of an analysis can
+    /// replace that part's count instead of the whole analysis's (F-060).
+    pub unreadable: Mutex<Vec<PathBuf>>,
     pub cancel: AtomicBool,
     /// Set once the walk is done and the result is being assembled.
     pub finishing: AtomicBool,
     /// A folder currently being read, for display only.
     pub current: Mutex<PathBuf>,
+}
+
+impl Progress {
+    /// `path` couldn't be read.
+    pub fn failed(&self, path: PathBuf) {
+        self.errors.fetch_add(1, Ordering::Relaxed);
+        if let Ok(mut v) = self.unreadable.lock() {
+            v.push(path);
+        }
+    }
+
+    /// The items that couldn't be read, taken out.
+    pub fn take_unreadable(&self) -> Vec<PathBuf> {
+        self.unreadable.lock().map(|mut v| std::mem::take(&mut *v)).unwrap_or_default()
+    }
 }
 
 /// A folder as the scan sees it while still running. The UI reads these concurrently to show
@@ -282,6 +304,8 @@ pub struct LiveFile {
     pub alloc: u64,
     pub flags: u8,
     pub modified: i64,
+    /// Has other names (hard links).
+    pub linked: bool,
 }
 
 impl LiveDir {
@@ -442,7 +466,7 @@ pub fn scan_remote(root: &Path, progress: &Progress) -> Node {
         by_dir.insert(rel.to_string(), items.to_vec());
     });
     if walked.is_err() {
-        progress.errors.fetch_add(1, Ordering::Relaxed);
+        progress.failed(root.to_path_buf());
     }
     progress.finishing.store(true, Ordering::Relaxed);
     fn build(name: Box<str>, rel: &str, by_dir: &HashMap<String, Vec<(String, remote::Meta)>>) -> Node {
@@ -505,7 +529,7 @@ fn scan_dir(path: PathBuf, dir: &LiveDir, up: Option<&Chain>, opts: &Options, sf
     let entries: Vec<fs::DirEntry> = match fs::read_dir(&path) {
         Ok(rd) => rd.filter_map(|e| e.ok()).collect(),
         Err(_) => {
-            p.errors.fetch_add(1, Ordering::Relaxed);
+            p.failed(path.clone());
             Vec::new()
         }
     };
@@ -522,7 +546,7 @@ fn scan_dir(path: PathBuf, dir: &LiveDir, up: Option<&Chain>, opts: &Options, sf
             let md = match e.metadata() {
                 Ok(m) => m,
                 Err(_) => {
-                    p.errors.fetch_add(1, Ordering::Relaxed);
+                    p.failed(e.path());
                     return None;
                 }
             };
@@ -556,10 +580,11 @@ fn scan_dir(path: PathBuf, dir: &LiveDir, up: Option<&Chain>, opts: &Options, sf
                 // Metadata only: nothing here opens the file, so cloud files stay in the cloud.
                 let (mut alloc, mut flags) = on_disk(&md, || e.path(), sfs.cluster);
                 flags |= cloud;
-                if sfs.linked_again(&md) {
+                let linked = has_links(&md);
+                if linked && sfs.linked_again(&md) {
                     alloc = 0; // another name for a file already counted: the disk holds it once
                 }
-                Some(Entry::File(LiveFile { name, size, alloc, flags, modified }))
+                Some(Entry::File(LiveFile { name, size, alloc, flags, modified, linked }))
             } else {
                 None // symlinks, sockets, devices
             }
@@ -599,7 +624,7 @@ fn scan_dir(path: PathBuf, dir: &LiveDir, up: Option<&Chain>, opts: &Options, sf
 fn freeze(live: &LiveDir, m: Metric) -> Node {
     let kids = std::mem::take(&mut *live.kids.lock().unwrap());
     let mut children: Vec<Node> = kids.dirs.par_iter().map(|d| freeze(d, m)).collect();
-    children.extend(kids.files.into_iter().map(|f| Node::file(f.name, f.size, f.alloc, f.flags, f.modified, m)));
+    children.extend(kids.files.into_iter().map(|f| Node { linked: f.linked, ..Node::file(f.name, f.size, f.alloc, f.flags, f.modified, m) }));
     Node::folder(live.name.clone(), children)
 }
 
@@ -698,6 +723,137 @@ pub fn on_disk(md: &fs::Metadata, _path: impl FnOnce() -> PathBuf, _cluster: u64
     (md.len(), store::ESTIMATED)
 }
 
+/// Does this file have other names (hard links) whose space the scan counts only once? Only on
+/// Unix: Windows counts every name, as Explorer does.
+#[cfg(unix)]
+pub fn has_links(md: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    md.nlink() > 1
+}
+
+#[cfg(not(unix))]
+pub fn has_links(_md: &fs::Metadata) -> bool {
+    false
+}
+
+/// Count each hard-linked file's space once in the whole of `tree` (scanned from `root`, sizes
+/// shown by `m`), as a full scan does, after parts of it were read again on their own: a name
+/// read again gets its whole size on disk, a folder read again counts its links by itself, and
+/// a name deleted may have been the one carrying the space, and a file written through one name
+/// changed under all of them. Reads the metadata of files marked [`Node::linked`] again, and of
+/// files whose size is in `also` (sizes of names that just got another name: the older name
+/// isn't marked yet), and gives every name the file's current length and modification time.
+/// A name whose new length or time the scan's rules `opts` now leave out comes out of the tree,
+/// as a fresh scan would leave it out. Each file keeps its space on the name that had it, if
+/// that's still there.
+#[cfg(unix)]
+pub fn relink(tree: &mut Node, root: &Path, also: &[u64], m: Metric, opts: &Options) {
+    use std::collections::HashMap;
+    use std::os::unix::fs::MetadataExt;
+    fn find(n: &Node, at: &mut Vec<u32>, disk: &mut PathBuf, also: &[u64], out: &mut Vec<(Vec<u32>, PathBuf, bool)>) {
+        for (i, c) in n.children.iter().enumerate() {
+            at.push(i as u32);
+            disk.push(&*c.name);
+            if c.is_dir {
+                find(c, at, disk, also, out);
+            } else if c.linked || (c.logical > 0 && also.contains(&c.logical)) {
+                out.push((at.clone(), disk.clone(), c.alloc > 0));
+            }
+            disk.pop();
+            at.pop();
+        }
+    }
+    let mut found = Vec::new();
+    find(tree, &mut Vec::new(), &mut root.to_path_buf(), also, &mut found);
+    // The names of each file, in tree order: (tree position, metadata, carried its space).
+    type Names = Vec<(Vec<u32>, fs::Metadata, bool)>;
+    let mut files: HashMap<(u64, u64), Names> = HashMap::new();
+    let mut order = Vec::new();
+    for (at, disk, had) in found {
+        let Ok(md) = fs::symlink_metadata(&disk) else { continue };
+        if !md.is_file() {
+            continue;
+        }
+        let key = (md.dev(), md.ino());
+        if !files.contains_key(&key) {
+            order.push(key);
+        }
+        files.entry(key).or_default().push((at, md, had));
+    }
+    // What each name gets: (space on disk, still linked, length, modified), or `None` when the
+    // scan's rules now leave it out (too small or too old: the length and time are the file's,
+    // so every name of it, unless a name rule kept the others out to begin with).
+    type Got = Option<(u64, bool, u64, i64)>;
+    let mut set: HashMap<Vec<u32>, Got> = HashMap::new();
+    let view: &Node = tree;
+    for key in order {
+        let names = &files[&key];
+        let out = |at: &Vec<u32>, md: &fs::Metadata| {
+            let name = node_name(view, at);
+            opts.file_excluded(&name, md.len(), mtime(md))
+        };
+        let kept: Vec<_> = names.iter().filter(|(at, md, _)| !out(at, md)).collect();
+        let keep = kept.iter().position(|n| n.2).unwrap_or(0);
+        for (at, _, _) in names.iter().filter(|(at, md, _)| out(at, md)) {
+            set.insert(at.clone(), None);
+        }
+        for (i, (at, md, _)) in kept.into_iter().enumerate() {
+            let alloc = if i == keep { on_disk(md, PathBuf::new, 0).0 } else { 0 };
+            set.insert(at.clone(), Some((alloc, has_links(md), md.len(), mtime(md))));
+        }
+    }
+    fn node_name(tree: &Node, at: &[u32]) -> String {
+        let mut n = tree;
+        for &i in at {
+            n = &n.children[i as usize];
+        }
+        n.name.to_string()
+    }
+    fn put(n: &mut Node, at: &mut Vec<u32>, set: &HashMap<Vec<u32>, Got>, m: Metric) -> bool {
+        let mut changed = false;
+        let mut gone = Vec::new();
+        for i in 0..n.children.len() {
+            at.push(i as u32);
+            let c = &mut n.children[i];
+            if c.is_dir {
+                changed |= put(c, at, set, m);
+            } else if let Some(got) = set.get(at.as_slice()) {
+                match *got {
+                    None => gone.push(i),
+                    Some((alloc, linked, logical, modified)) => {
+                        c.linked = linked;
+                        if (c.alloc, c.logical, c.modified) != (alloc, logical, modified) {
+                            (c.alloc, c.logical, c.modified) = (alloc, logical, modified);
+                            c.size = m.pick(logical, alloc, c.flags);
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            at.pop();
+        }
+        if !gone.is_empty() {
+            let mut i = 0;
+            n.children.retain(|_| {
+                i += 1;
+                !gone.contains(&(i - 1))
+            });
+            changed = true;
+        }
+        if changed {
+            sort_children(&mut n.children);
+            n.resum();
+        }
+        changed
+    }
+    if !set.is_empty() {
+        put(tree, &mut Vec::new(), &set, m);
+    }
+}
+
+#[cfg(not(unix))]
+pub fn relink(_tree: &mut Node, _root: &Path, _also: &[u64], _m: Metric, _opts: &Options) {}
+
 /// The allocation unit of the drive holding `path` (Windows rounds every file up to it).
 #[cfg(windows)]
 pub fn cluster_of(path: &Path) -> u64 {
@@ -787,7 +943,7 @@ impl SameFs {
     #[cfg(unix)]
     fn linked_again(&self, md: &fs::Metadata) -> bool {
         use std::os::unix::fs::MetadataExt;
-        md.nlink() > 1 && !self.links.lock().unwrap().insert((md.dev(), md.ino()))
+        has_links(md) && !self.links.lock().unwrap().insert((md.dev(), md.ino()))
     }
 
     #[cfg(not(unix))]
