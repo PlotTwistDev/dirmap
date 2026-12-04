@@ -376,9 +376,13 @@ mod tests {
 
     /// Read `changed` again as the watch would and put the batch into `tree`, as the app does.
     fn apply(tree: &mut Node, root: &Path, changed: &[PathBuf], opts: &Options) {
-        let todo = changed.iter().map(|p| (p.clone(), Seen::default())).collect();
+        apply_seen(tree, root, changed, Seen::default(), opts);
+    }
+
+    fn apply_seen(tree: &mut Node, root: &Path, changed: &[PathBuf], seen: Seen, opts: &Options) {
+        let todo = changed.iter().map(|p| (p.clone(), seen)).collect();
         let batch: Batch = reread_all(root, todo, opts).into_iter().filter(|(d, n)| !super::super::menus::unchanged(tree, root, d, n.as_ref())).collect();
-        super::super::menus::put_updates(tree, root, batch);
+        super::super::menus::put_updates(tree, root, batch, opts.metric);
     }
 
     fn totals(n: &Node) -> (u64, u64, u64) {
@@ -418,6 +422,62 @@ mod tests {
             assert_eq!(totals(&tree), totals(&scan_of(&dir, &opts)));
             assert_eq!(tree.files, 1);
         }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Two names of one file in different folders count its space once, as a full scan does,
+    /// whichever name or folder is read again, after the name carrying the space is deleted,
+    /// after a new name is made, and after a name is replaced by a different file.
+    #[cfg(unix)]
+    #[test]
+    fn hard_links_count_once_through_live_updates() {
+        let dir = scratch("links");
+        let (d1, d2) = (dir.join("d1"), dir.join("d2"));
+        std::fs::create_dir(&d1).unwrap();
+        std::fs::create_dir(&d2).unwrap();
+        let data: Vec<u8> = (0..65536u32).map(|i| (i * 7 + 1) as u8).collect();
+        let (a, b) = (d1.join("a.bin"), d2.join("b.bin"));
+        std::fs::write(&a, &data).unwrap();
+        std::fs::hard_link(&a, &b).unwrap();
+        std::fs::write(d2.join("other.bin"), vec![3u8; 3000]).unwrap();
+        let opts = Options::default();
+        let fresh = |dir: &Path| totals(&scan_of(dir, &opts));
+        let mut tree = scan_of(&dir, &opts);
+        let one = std::fs::symlink_metadata(&a).map(|m| scan::on_disk(&m, PathBuf::new, 0).0).unwrap();
+        assert!(one >= 65536);
+        assert_eq!(totals(&tree), fresh(&dir));
+
+        // Each name read again on its own; then the second folder scanned again on its own.
+        for p in [&a, &b] {
+            apply(&mut tree, &dir, std::slice::from_ref(p), &opts);
+            assert_eq!(totals(&tree), fresh(&dir), "after reading {p:?} again");
+        }
+        apply_seen(&mut tree, &dir, std::slice::from_ref(&d2), Seen { arrived: false, rescan: true }, &opts);
+        assert_eq!(totals(&tree), fresh(&dir), "after scanning d2 again");
+
+        // The name carrying the space is deleted: the other one carries it now.
+        let charged = |tree: &Node| -> PathBuf {
+            let d1n = tree.children.iter().find(|c| &*c.name == "d1").unwrap();
+            if d1n.children[0].alloc > 0 { a.clone() } else { b.clone() }
+        };
+        let (gone, left) = if charged(&tree) == a { (a.clone(), b.clone()) } else { (b.clone(), a.clone()) };
+        std::fs::remove_file(&gone).unwrap();
+        apply(&mut tree, &dir, std::slice::from_ref(&gone), &opts);
+        assert_eq!(totals(&tree), fresh(&dir), "after deleting the counted name");
+        assert_eq!(tree.alloc, fresh(&dir).2);
+
+        // A new name for it made after the scan.
+        let c = d1.join("c.bin");
+        std::fs::hard_link(&left, &c).unwrap();
+        apply(&mut tree, &dir, std::slice::from_ref(&c), &opts);
+        assert_eq!(totals(&tree), fresh(&dir), "after a new name");
+
+        // One name replaced by a different file (as an editor saves): the other keeps the space.
+        let tmp = dir.join("tmp.bin");
+        std::fs::write(&tmp, vec![9u8; 65536]).unwrap();
+        std::fs::rename(&tmp, &left).unwrap();
+        apply(&mut tree, &dir, &[left.clone(), tmp.clone()], &opts);
+        assert_eq!(totals(&tree), fresh(&dir), "after replacing one name");
         std::fs::remove_dir_all(&dir).ok();
     }
 

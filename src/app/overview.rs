@@ -962,12 +962,12 @@ mod tests {
     use super::*;
 
     fn file(name: &str, size: u64) -> crate::scan::Node {
-        crate::scan::Node { name: name.into(), size, logical: size, alloc: size, files: 1, modified: 0, is_dir: false, flags: 0, children: Vec::new() }
+        crate::scan::Node { name: name.into(), size, logical: size, alloc: size, files: 1, modified: 0, is_dir: false, flags: 0, linked: false, children: Vec::new() }
     }
 
     fn dir(name: &str, children: Vec<crate::scan::Node>) -> crate::scan::Node {
         let (size, files) = children.iter().fold((0, 0), |(s, f), c| (s + c.size, f + c.files));
-        crate::scan::Node { name: name.into(), size, logical: size, alloc: size, files, modified: 0, is_dir: true, flags: 0, children }
+        crate::scan::Node { name: name.into(), size, logical: size, alloc: size, files, modified: 0, is_dir: true, flags: 0, linked: false, children }
     }
 
     #[test]

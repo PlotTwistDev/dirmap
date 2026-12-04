@@ -1304,7 +1304,8 @@ impl App {
         if updates.is_empty() {
             return;
         }
-        self.rework_tree(false, |tree| put_updates(tree, &root, updates));
+        let metric = self.metric;
+        self.rework_tree(false, |tree| put_updates(tree, &root, updates, metric));
     }
 
     /// Change the tree with `f`, keeping the user's place: zoom, selection and open folders are
@@ -1457,17 +1458,26 @@ pub(super) fn reread(path: &Path, opts: &Options) -> Option<Node> {
         let modified = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(0);
         let (alloc, mut flags) = scan::on_disk(&md, || path.to_path_buf(), scan::cluster_of(path));
         flags |= crate::cloud::root_of(&crate::cloud::known(), path).map_or(0, |r| r.bits());
-        Some(Node::file(scan::root_name(path), md.len(), alloc, flags, modified, opts.metric))
+        Some(Node { linked: scan::has_links(&md), ..Node::file(scan::root_name(path), md.len(), alloc, flags, modified, opts.metric) })
     } else {
         None
     }
 }
 
-/// Put fresh copies of changed items into `tree` (scanned from `root`), or take them out.
-pub(super) fn put_updates(tree: &mut Node, root: &Path, updates: Vec<(PathBuf, Option<Node>)>) {
+/// Put fresh copies of changed items into `tree` (scanned from `root`, sizes shown by `m`), or
+/// take them out. Hard-linked files among them are counted once across the tree again.
+pub(super) fn put_updates(tree: &mut Node, root: &Path, updates: Vec<(PathBuf, Option<Node>)>, m: scan::Metric) {
+    // Sizes of names read with other names: an older name of the same file may not be marked.
+    let mut also = Vec::new();
+    let mut links = false;
     for (disk, new) in updates {
         let Ok(rel) = disk.strip_prefix(root) else { continue };
         let names: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+        links |= node_at(tree, &names).is_some_and(any_linked);
+        if let Some(n) = &new {
+            linked_sizes(n, &mut also);
+            links |= any_linked(n);
+        }
         match new {
             _ if !names.is_empty() => {
                 replace_at(tree, &names, new);
@@ -1482,6 +1492,29 @@ pub(super) fn put_updates(tree: &mut Node, root: &Path, updates: Vec<(PathBuf, O
             }
         }
     }
+    if links {
+        also.sort_unstable();
+        also.dedup();
+        scan::relink(tree, root, &also, m);
+    }
+}
+
+fn node_at<'a>(mut n: &'a Node, names: &[String]) -> Option<&'a Node> {
+    for name in names {
+        n = n.children.iter().find(|c| *c.name == **name)?;
+    }
+    Some(n)
+}
+
+fn any_linked(n: &Node) -> bool {
+    n.linked || (n.is_dir && n.children.iter().any(any_linked))
+}
+
+fn linked_sizes(n: &Node, out: &mut Vec<u64>) {
+    if n.linked && n.logical > 0 {
+        out.push(n.logical);
+    }
+    n.children.iter().for_each(|c| linked_sizes(c, out));
 }
 
 /// Replace, add or remove (`new` = None) the item at `names` below `n`, then fix up the totals
@@ -1511,8 +1544,8 @@ fn replace_at(n: &mut Node, names: &[String], new: Option<Node>) {
 }
 
 /// Is the item at `disk` in `tree` (scanned from `root`) already as `new` has it? Compared by
-/// its totals, date and flags; a folder's date moves when anything in it is added, removed or
-/// renamed.
+/// its totals, date, flags and whether it has other names (a name replaced by a different file
+/// of the same size); a folder's date moves when anything in it is added, removed or renamed.
 pub(super) fn unchanged(tree: &Node, root: &Path, disk: &Path, new: Option<&Node>) -> bool {
     let Ok(rel) = disk.strip_prefix(root) else { return true };
     let mut n = tree;
@@ -1524,8 +1557,8 @@ pub(super) fn unchanged(tree: &Node, root: &Path, disk: &Path, new: Option<&Node
         }
     }
     let Some(new) = new else { return false };
-    (n.size, n.logical, n.alloc, n.files, n.modified, n.is_dir, n.flags, n.children.len())
-        == (new.size, new.logical, new.alloc, new.files, new.modified, new.is_dir, new.flags, new.children.len())
+    (n.size, n.logical, n.alloc, n.files, n.modified, n.is_dir, n.flags, n.linked, n.children.len())
+        == (new.size, new.logical, new.alloc, new.files, new.modified, new.is_dir, new.flags, new.linked, new.children.len())
 }
 
 /// Recompute a folder's totals from its children and sort them as the scan does.
@@ -1539,11 +1572,11 @@ mod tests {
     use super::*;
 
     fn file(name: &str, size: u64) -> Node {
-        Node { name: name.into(), size, logical: size, alloc: size, flags: 0, files: 1, modified: size as i64, is_dir: false, children: Vec::new() }
+        Node { name: name.into(), size, logical: size, alloc: size, flags: 0, files: 1, modified: size as i64, is_dir: false, linked: false, children: Vec::new() }
     }
 
     fn dir(name: &str, mut children: Vec<Node>) -> Node {
-        let mut n = Node { name: name.into(), size: 0, logical: 0, alloc: 0, flags: 0, files: 0, modified: 0, is_dir: true, children: Vec::new() };
+        let mut n = Node { name: name.into(), size: 0, logical: 0, alloc: 0, flags: 0, files: 0, modified: 0, is_dir: true, linked: false, children: Vec::new() };
         n.children.append(&mut children);
         resum(&mut n);
         n

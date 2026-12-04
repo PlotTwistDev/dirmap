@@ -983,13 +983,13 @@ mod tests {
     use super::*;
 
     fn file(name: &str, size: u64) -> Node {
-        Node { name: name.into(), size, logical: size, alloc: size, flags: 0, files: 1, modified: 100, is_dir: false, children: vec![] }
+        Node { name: name.into(), size, logical: size, alloc: size, flags: 0, files: 1, modified: 100, is_dir: false, linked: false, children: vec![] }
     }
 
     fn dir(name: &str, children: Vec<Node>) -> Node {
         let size = children.iter().map(|c| c.size).sum();
         let files = children.iter().map(|c| c.files).sum();
-        Node { name: name.into(), size, logical: size, alloc: size, flags: 0, files, modified: 100, is_dir: true, children }
+        Node { name: name.into(), size, logical: size, alloc: size, flags: 0, files, modified: 100, is_dir: true, linked: false, children }
     }
 
     fn entry(name: &str, size: u64, is_dir: bool, modified: i64) -> Entry {

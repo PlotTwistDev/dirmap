@@ -1009,7 +1009,7 @@ pub(crate) mod tests {
         use crate::scan::Node;
         fn node(name: &str, size: u64, children: Vec<Node>) -> Node {
             let is_dir = name.ends_with('/');
-            let mut n = Node { name: name.trim_end_matches('/').into(), size, logical: size, alloc: size, flags: 0, files: 1, modified: 0, is_dir, children };
+            let mut n = Node { name: name.trim_end_matches('/').into(), size, logical: size, alloc: size, flags: 0, files: 1, modified: 0, is_dir, linked: false, children };
             if is_dir {
                 n.resum();
             }

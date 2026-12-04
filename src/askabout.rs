@@ -784,7 +784,7 @@ mod tests {
 
     #[test]
     fn tree_facts_have_types() {
-        let file = |n: &str, b: u64| Node { name: n.into(), size: b, logical: b, alloc: b, files: 1, modified: 0, is_dir: false, flags: 0, children: vec![] };
+        let file = |n: &str, b: u64| Node { name: n.into(), size: b, logical: b, alloc: b, files: 1, modified: 0, is_dir: false, flags: 0, linked: false, children: vec![] };
         let root = Node {
             name: "Media".into(),
             size: 3000,
@@ -794,6 +794,7 @@ mod tests {
             modified: 0,
             is_dir: true,
             flags: 0,
+            linked: false,
             children: vec![file("a.MP4", 2000), file("b.mp4", 500), file("c.jpg", 500)],
         };
         let f = from_tree(&[(PathBuf::from("/x/Media"), &root)], 4000);

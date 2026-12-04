@@ -657,6 +657,7 @@ pub fn structure(d: &Inspection) -> Structure {
         modified: 0,
         is_dir: !children.is_empty(),
         flags: 0,
+        linked: false,
         children,
     };
     let kids = order
