@@ -1,4 +1,4 @@
-//! Test-only review driver (T-0003, R3-1/R3-3): scans the fixture folder named by
+//! Test-only review driver: scans the fixture folder named by
 //! `DIRMAP_REVIEW_SIZES` with the real scanner under several scan rules and writes every node's
 //! sizes, counts and dates, the File types list and the unit formatting to `<fixture>/../out.json`,
 //! for an independent oracle (lstat and `du`) to compare. Writes nothing else. Run with

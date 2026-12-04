@@ -1,6 +1,6 @@
 #![allow(dead_code)]
-//! Test-only, in-process GUI driver for the agent review programme (agent-collab T-0002,
-//! reused for T-0003's Storage Analysis coverage).
+//! Test-only, in-process GUI driver for review runs (file operations and Storage Analysis
+//! coverage).
 //!
 //! Compiled only under `cfg(test)`; nothing here is in the app. It builds the real `App`,
 //! runs its real `ui()` each frame on an `egui::Context` with AccessKit turned on, finds
@@ -539,9 +539,10 @@ fn want_u64(v: &serde_json::Value, k: &str) -> u64 {
         .unwrap_or_else(|| panic!("expected.json has no {k}"))
 }
 
-/// T-0003 coverage: the totals strip, legend, details row, size switch, Applications total and
+/// Storage Analysis coverage: the totals strip, legend, details row, size switch, Applications total and
 /// narrow-window dropping, on the real `App::ui`, against numbers worked out independently from
 /// `du`/`lstat` by the runner (`DIRMAP_REVIEW_EXPECT`, a JSON file).
+
 #[test]
 #[ignore = "drives the real app; needs DIRMAP_REVIEW_HARNESS=<scratch folder> and the review sandbox"]
 fn review_t3_summary() {
@@ -549,11 +550,7 @@ fn review_t3_summary() {
         return;
     };
     let root = PathBuf::from(root);
-    assert!(
-        root.to_string_lossy()
-            .contains("/collab-scratch/filescape/"),
-        "refusing to run outside the scratch sandbox"
-    );
+    assert_in_review_sandbox(&root);
     let want: serde_json::Value = serde_json::from_slice(
         &std::fs::read(std::env::var("DIRMAP_REVIEW_EXPECT").unwrap()).unwrap(),
     )
@@ -981,7 +978,7 @@ fn review_t3_summary() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// T-0003 treemap navigation (MV-094..107), on the real `App::ui`.
+// Treemap navigation (MV-094..107), on the real `App::ui`.
 
 /// Where the map is: the folder on it and the camera's view of that folder's layout.
 #[derive(Clone, Debug)]
@@ -1227,7 +1224,7 @@ fn inside(b: Rect, r: Rect) -> bool {
     b.expand(0.5).contains_rect(r)
 }
 
-/// T-0003 coverage: treemap navigation (breadcrumbs, opening folders, zoom to selection, up, whole
+/// Coverage: treemap navigation (breadcrumbs, opening folders, zoom to selection, up, whole
 /// map, Back/Forward and its 200-place limit, resizing, Lock Focus and the focus actions, clicks
 /// during an animation), driven through real pointer and key events on the real `App::ui`.
 #[test]
@@ -1237,11 +1234,7 @@ fn review_t3_nav() {
         return;
     };
     let root = PathBuf::from(root);
-    assert!(
-        root.to_string_lossy()
-            .contains("/collab-scratch/filescape/"),
-        "refusing to run outside the scratch sandbox"
-    );
+    assert_in_review_sandbox(&root);
     let tree_dir = root.join("t3");
     let out = root.join("harness-out");
     std::fs::create_dir_all(&out).unwrap();
@@ -1978,7 +1971,7 @@ fn review_t3_nav() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// T-0003 H-013 scenarios types-filters and tree-list, on the real `App::ui`, against numbers the
+// Scenarios types-filters and tree-list, on the real `App::ui`, against numbers the
 // runner worked out independently from lstat/du (`DIRMAP_REVIEW_EXPECT`). Painted text and
 // filled rectangles are read from egui's shape output (what the app asked to be drawn), not pixels.
 
@@ -2092,11 +2085,7 @@ fn review_t3_types_tree() {
         return;
     };
     let root = PathBuf::from(root);
-    assert!(
-        root.to_string_lossy()
-            .contains("/collab-scratch/filescape/"),
-        "refusing to run outside the scratch sandbox"
-    );
+    assert_in_review_sandbox(&root);
     let want: serde_json::Value = serde_json::from_slice(
         &std::fs::read(std::env::var("DIRMAP_REVIEW_EXPECT").unwrap()).unwrap(),
     )
@@ -3329,7 +3318,7 @@ fn review_t3_types_tree() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// T-0003 map layout (H-013 scenario "map-layout"): layout, colours, applications, hover,
+// Map layout (scenario "map-layout"): layout, colours, applications, hover,
 // selection, labels/detail, zoom chip and background tile building, on the real `App::ui`
 // against expectations the runner worked out from lstat/du (`DIRMAP_REVIEW_EXPECT`).
 // Tile colours are read from the image the CPU tile fallback rendered (the texture the app
@@ -3416,11 +3405,7 @@ fn review_t3_map() {
         return;
     };
     let root = PathBuf::from(root);
-    assert!(
-        root.to_string_lossy()
-            .contains("/collab-scratch/filescape/"),
-        "refusing to run outside the scratch sandbox"
-    );
+    assert_in_review_sandbox(&root);
     let want: serde_json::Value = serde_json::from_slice(
         &std::fs::read(std::env::var("DIRMAP_REVIEW_EXPECT").unwrap()).unwrap(),
     )
@@ -4620,11 +4605,7 @@ fn review_t3_types_virt() {
         return;
     };
     let root = PathBuf::from(root);
-    assert!(
-        root.to_string_lossy()
-            .contains("/collab-scratch/filescape/"),
-        "refusing to run outside the scratch sandbox"
-    );
+    assert_in_review_sandbox(&root);
     let want: serde_json::Value = serde_json::from_slice(
         &std::fs::read(std::env::var("DIRMAP_REVIEW_EXPECT").unwrap()).unwrap(),
     )
@@ -4783,7 +4764,7 @@ fn review_t3_types_virt() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// T-0003 P-043 scenario camera-focus (MV-081..087, MV-100, MV-103, MV-104, TS-010), on the real
+// Scenario camera-focus (MV-081..087, MV-100, MV-103, MV-104, TS-010), on the real
 // `App::ui` with real egui wheel, pinch, key and pointer events. Camera numbers are read from the
 // app's own camera; expected zooms are worked out here from the documented constants
 // (camera::NOTCH per notch, egui's 40 points per line and 1/200 Cmd+scroll zoom speed).
@@ -4945,11 +4926,7 @@ fn review_t3_camera() {
         return;
     };
     let root = PathBuf::from(root);
-    assert!(
-        root.to_string_lossy()
-            .contains("/collab-scratch/filescape/"),
-        "refusing to run outside the scratch sandbox"
-    );
+    assert_in_review_sandbox(&root);
     let tree_dir = root.join("t3");
     let out = root.join("harness-out");
     std::fs::create_dir_all(&out).unwrap();
@@ -5890,9 +5867,9 @@ fn review_t3_camera() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// T-0003 sunburst (GS-053, MV-108..110, MV-113..119), on the real `App::ui`.
+// Sunburst (GS-053, MV-108..110, MV-113..119), on the real `App::ui`.
 //
-// The fixture (agent-collab research/T-0003/claude-turn36/run.sh) is built under <root>/sb from
+// The fixture (built by the review runner) is built under <root>/sb from
 // these sizes. Every file is whole 4096-byte blocks of random data, so on disk = logical. The
 // expected angles, rings, omissions, centre texts and navigation targets below come from these
 // numbers and the documentation (docs/src/views/sunburst.md), not from the app's own layout.
@@ -5998,7 +5975,7 @@ impl Driver {
     }
 }
 
-/// T-0003 coverage: the sunburst view, driven by real pointer events on the real `App::ui`.
+/// Coverage: the sunburst view, driven by real pointer events on the real `App::ui`.
 #[test]
 #[ignore = "drives the real app; needs DIRMAP_REVIEW_HARNESS=<scratch folder> and the review sandbox"]
 fn review_t3_sunburst() {
@@ -6007,10 +5984,7 @@ fn review_t3_sunburst() {
         return;
     };
     let root = PathBuf::from(root);
-    assert!(
-        root.to_string_lossy().contains("/collab-scratch/filescape/"),
-        "refusing to run outside the scratch sandbox"
-    );
+    assert_in_review_sandbox(&root);
     let sb = root.join("sb");
     let out = root.join("harness-out");
     std::fs::create_dir_all(&out).unwrap();
@@ -6471,7 +6445,7 @@ fn review_t3_sunburst() {
     assert!(ok, "failed: {failed:#?}");
 }
 
-/// T-0003 turn 36 reproduction (a defect signature, not a fixed-behaviour expectation): a
+/// Reproduction (a defect signature, not a fixed-behaviour expectation): a
 /// double-click on the map when nothing is selected. Its first click selects, which opens the
 /// unpinned Preview pane (rails.rs rails_update); the map narrows before the second click, so the
 /// second click lands on another place. Control: the same with the pane pinned shut.
@@ -6481,7 +6455,7 @@ fn review_t3_dblclick_repro() {
     use std::f32::consts::TAU;
     let Ok(root) = std::env::var("DIRMAP_REVIEW_HARNESS") else { return };
     let root = PathBuf::from(root);
-    assert!(root.to_string_lossy().contains("/collab-scratch/filescape/"));
+    assert_in_review_sandbox(&root);
     let sb = root.join("sb");
     let out = root.join("harness-out");
     std::fs::create_dir_all(&out).unwrap();
@@ -6551,3 +6525,13 @@ fn review_t3_dblclick_repro() {
     assert!(sig, "signature not reproduced: {cases:#?}");
 }
 
+/// The review drivers write fixtures and output only under the scratch sandbox named by
+/// `DIRMAP_REVIEW_SANDBOX`; anything else is refused.
+fn assert_in_review_sandbox(root: &std::path::Path) {
+    let sandbox = std::env::var_os("DIRMAP_REVIEW_SANDBOX")
+        .expect("set DIRMAP_REVIEW_SANDBOX to the scratch sandbox folder");
+    assert!(
+        !sandbox.is_empty() && root.starts_with(&sandbox),
+        "refusing to run outside the scratch sandbox"
+    );
+}

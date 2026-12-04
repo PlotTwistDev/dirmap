@@ -1581,7 +1581,7 @@ impl MapView {
 }
 
 /// The view of a set's own world that matches `view` of the scene's world.
-/// Review driver only (agent-collab T-0003): what the current scene holds.
+/// Review driver only: what the current scene holds.
 #[cfg(test)]
 #[derive(Clone, Debug)]
 pub(crate) struct ReviewSet {
