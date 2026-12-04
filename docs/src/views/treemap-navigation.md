@@ -127,7 +127,8 @@ old layout.
 ## Clicking during an animation
 
 Clicks are ignored while a folder is opening or closing (a fraction of a second), so a quick
-double-click can't land on the wrong tile. Wheel zooming and dragging always respond.
+double-click can't land on the wrong tile. Wheel zooming still responds. Dragging moves the map
+once the folder has finished opening or closing: hold the button and keep dragging.
 
 ## Related topics
 
