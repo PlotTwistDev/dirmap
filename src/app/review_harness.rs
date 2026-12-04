@@ -6470,3 +6470,84 @@ fn review_t3_sunburst() {
     eprintln!("{} checks, {} failed", checks.len(), failed.len());
     assert!(ok, "failed: {failed:#?}");
 }
+
+/// T-0003 turn 36 reproduction (a defect signature, not a fixed-behaviour expectation): a
+/// double-click on the map when nothing is selected. Its first click selects, which opens the
+/// unpinned Preview pane (rails.rs rails_update); the map narrows before the second click, so the
+/// second click lands on another place. Control: the same with the pane pinned shut.
+#[test]
+#[ignore = "drives the real app; needs DIRMAP_REVIEW_HARNESS=<scratch folder> and the review sandbox"]
+fn review_t3_dblclick_repro() {
+    use std::f32::consts::TAU;
+    let Ok(root) = std::env::var("DIRMAP_REVIEW_HARNESS") else { return };
+    let root = PathBuf::from(root);
+    assert!(root.to_string_lossy().contains("/collab-scratch/filescape/"));
+    let sb = root.join("sb");
+    let out = root.join("harness-out");
+    std::fs::create_dir_all(&out).unwrap();
+    let d1 = SB_DEEP + SB_F2;
+    let total = SB_HUGE + d1 + SB_A + SB_B + SB_KEEP + SB_TINY;
+    let ang = |b: u64| b as f32 / total as f32 * TAU;
+    let d_mid = ang(SB_HUGE) + ang(d1) / 2.0;
+    let mut d = Driver::new(sb.clone());
+    d.screen = Vec2::new(1280.0, 1500.0);
+    d.wait_for("backup notice", Duration::from_secs(20), |d| d.has_label("OK"));
+    d.settle(Duration::from_millis(500));
+    d.click(Some("Button"), "OK");
+    d.wait_for("analysis finished", Duration::from_secs(60), |d| d.analysis_done());
+    d.idle();
+    let mut cases = Vec::new();
+    for (kind, pinned) in [("Sunburst", false), ("Treemap", false), ("Sunburst", true), ("Treemap", true)] {
+        d.view_switch(kind);
+        d.note("state", &format!("nothing selected; Preview pane closed, pinned {pinned}"));
+        d.app.selected = None;
+        d.app.files.prefs.map_preview_pin = pinned;
+        d.app.files.prefs.map_preview = false;
+        d.settle(Duration::from_millis(800));
+        d.idle();
+        // Sunburst: d2's segment (ring 2), wanted centre d1/d2. Treemap: the tile 90% across,
+        // wanted the folder holding it.
+        let (map0, pos, want) = if kind == "Sunburst" {
+            let g = d.sun_geom(6).unwrap();
+            (g.rect, g.at(2, d_mid), "d1/d2".to_string())
+        } else {
+            // A point near the map's right edge, where the pane will open: whatever is there.
+            let b = d.map_bounds();
+            let pos = b.min + Vec2::new(b.width() * 0.9, b.height() * 0.5);
+            let tree = d.tree();
+            let hit = d.app.map.hit(&tree, b, pos).map(|(rel, _)| rel).expect("a tile at 90% across");
+            let mut folder = hit.clone();
+            if !tree.at(&hit).is_some_and(|n| n.is_dir) {
+                folder.pop();
+            }
+            (b, pos, d.names_of(&folder))
+        };
+        let under0 = d.sun_hover(pos);
+        d.double_click_at(pos);
+        let under1 = d.app.hover_status.clone();
+        let map1 = if kind == "Sunburst" { d.sun_geom(6).map(|g| g.rect) } else { Some(d.map_bounds()) };
+        d.settle(Duration::from_millis(500));
+        d.idle();
+        let got = d.names_of(&d.app.zoom);
+        // Treemap: a double-click on a file directly in the folder shown frames it (zooms in).
+        let framed = kind == "Treemap" && !d.app.map.camera.is_full();
+        let tail = |s: Option<String>| s.map(|s| s.split("  ·  ").next().unwrap_or("").rsplit("/sb/").next().unwrap_or("").to_string());
+        let v = serde_json::json!({"view": kind, "preview_pinned_shut": pinned, "map_before": format!("{map0:?}"), "map_after": format!("{map1:?}"),
+            "pointer": format!("{pos:?}"), "under_pointer_before": tail(under0), "under_pointer_after": tail(under1),
+            "selected": d.app.selected.as_deref().map(|p| d.names_of(p)), "preview_open": d.app.files.prefs.map_preview, "centre_or_folder_after": got, "treemap_framed": framed, "wanted": want});
+        eprintln!("CASE {v}");
+        cases.push(v);
+        d.click(Some("Button"), WHOLE);
+        d.idle();
+    }
+    // Defect signature: unpinned, the map narrows and the second click misses (sunburst: no new
+    // centre; treemap: the pointer is over the pane now). Pinned shut: the sunburst centres d1/d2
+    // and the treemap pointer is still on the same tile.
+    let sig = cases[0]["centre_or_folder_after"] == "" && cases[0]["map_before"] != cases[0]["map_after"]
+        && cases[1]["map_before"] != cases[1]["map_after"] && cases[1]["under_pointer_after"].is_null()
+        && cases[2]["centre_or_folder_after"] == cases[2]["wanted"] && cases[3]["under_pointer_after"] == cases[3]["under_pointer_before"];
+    let v = serde_json::json!({"signature_reproduced": sig, "cases": cases, "log": d.log});
+    std::fs::write(out.join("result.json"), serde_json::to_string_pretty(&v).unwrap()).unwrap();
+    assert!(sig, "signature not reproduced: {cases:#?}");
+}
+
